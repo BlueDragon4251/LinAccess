@@ -265,6 +265,20 @@ void testNativeSelectionValueKinds(MainWindow& window,QSqlDatabase db) {
         select(3,col);refresh();exclude->trigger();QApplication::processEvents();assert(view->model()->rowCount()==2);
         commands->member("RunCommand",{VbaValue::integer(144)});assert(view->model()->rowCount()==3);
     }
+    // A real physical table also supports the shared Filter By Form row
+    // layout, typed predicates across fields and native saved criteria.
+    auto* byForm=records->findChild<QAction*>("native-filter-by-form");assert(byForm);select(1,5);refresh();assert(byForm->isEnabled());
+    const auto criteriaView=[&](bool initial,bool apply){QTimer::singleShot(0,&window,[&,initial,apply]{auto* dialog=qobject_cast<QDialog*>(QApplication::activeModalWidget());assert(dialog&&dialog->objectName()=="access-filter-by-form");auto* tabs=dialog->findChild<QTabWidget*>("access-filter-by-form-tabs");assert(tabs&&tabs->count()>=2);
+        auto* money=tabs->widget(0)->findChild<QLineEdit*>("access-filter-by-form-money");auto* flag=tabs->widget(0)->findChild<QLineEdit*>("access-filter-by-form-flag");auto* id=tabs->widget(1)->findChild<QLineEdit*>("access-filter-by-form-id");assert(money&&flag&&id&&money->width()==qMax(20,view->columnWidth(5)));
+        if(initial){assert(money->text().isEmpty()&&flag->text().isEmpty()&&id->text().isEmpty());money->setText(">1.2345");flag->setText("False");id->setText("1");assert(tabs->count()==3);}
+        else {assert(money->text()==">1.2345"&&flag->text()=="False"&&id->text()=="1");id->setText("3");}
+        if(apply)dialog->findChild<QPushButton*>("access-filter-by-form-apply")->click();else dialog->reject();});};
+    const auto displayed=[&]{QSet<int> ids;for(int r=0;r<view->model()->rowCount();++r)ids.insert(view->model()->index(r,0).data().toInt());return ids;};
+    criteriaView(true,true);byForm->trigger();assert(displayed()==QSet<int>({1,2})&&digest()==before&&!model->isDirty());
+    select(1,5);refresh();assert(byForm->isEnabled());criteriaView(false,false);byForm->trigger();assert(displayed()==QSet<int>({1,2}));
+    select(1,5);criteriaView(false,true);commands->member("RunCommand",{VbaValue::integer(207)});assert(displayed()==QSet<int>({2,3}));
+    commands->member("RunCommand",{VbaValue::integer(144)});assert(view->model()->rowCount()==3);
+    commands->member("ApplyFilter",{VbaValue::missing(),VbaValue::string("[id]=1")});refresh();assert(!byForm->isEnabled());commands->member("RunCommand",{VbaValue::integer(144)});
     assert(!model->isDirty()&&digest()==before);commands->member("Close",{VbaValue::integer(0),VbaValue::string("typed_selection_values")});
     // Read-only query result transports exact Decimal as canonical text,
     // yet the menu must still form an exact typed predicate.

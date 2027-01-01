@@ -37,6 +37,7 @@
 #include "native_query_view.hpp"
 #include "native_physical_table_filter.hpp"
 #include "native_selection_filter.hpp"
+#include "native_filter_criteria_window.hpp"
 #include "native_input_box.hpp"
 #include "native_index_designer.hpp"
 #include "native_field_designer.hpp"
@@ -208,6 +209,11 @@ bool canRunNativeDataFilterCommand(QWidget* page,int command) {
     const auto filter=page->property("la_datasheet_filter").toString();
     auto* table=dynamic_cast<linaccess::AccessTableView*>(nativeDataFilterView(page));
     const auto* model=table?qobject_cast<linaccess::AccessTableModel*>(table->model()):nullptr;
+    if(command==207) {
+        const auto saved=page->property("la_table_filter_by_form_state").toMap();
+        return page->property("la_project_object_kind").toString()=="table"&&model&&model->tableName()==page->property("la_project_object_name").toString()&&
+            (filter.trimmed().isEmpty()||(saved.value("filter").toString()==filter&&saved.value("table").toString()==model->tableName()));
+    }
     if(command==144)return !filter.isEmpty()||(model&&model->nativeSortState().first>=0);
     if(command==93)return filter.isEmpty()&&(!page->property("la_datasheet_last_filter").toString().isEmpty()||
         (model&&page->property("la_datasheet_last_sort_column").isValid()&&page->property("la_datasheet_last_sort_column").toInt()>=0));
@@ -1108,7 +1114,7 @@ MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent) {
                     const auto cell=table->currentIndex();const bool valid=cell.isValid();
                     for(const auto& item:recordCommands) {
                         const int code=item.second;bool enabled=false;
-                        if(code==208||code==277||code==93||code==144)enabled=canRunNativeDataFilterCommand(activeDataPage_,code);
+                        if(code==207||code==208||code==277||code==93||code==144)enabled=canRunNativeDataFilterCommand(activeDataPage_,code);
                         else if(code==163||code==164)enabled=valid;
                         else if(code==67||code==68)enabled=model->rowCount()>0;
                         else if(code==66)enabled=valid&&cell.row()>0;
@@ -1572,6 +1578,43 @@ QVariantMap MainWindow::dispatchTableCommand(int command) {
     const QPointer<QWidget> page=activeDataPage_;
     if(!db_.isOpen() || activePreviewDocument() || !AccessFormPreview::databaseWindowActive(this) || !page || tabs_->indexOf(page)<0 || tabs_->currentWidget()!=page) return {};
     if(QApplication::activeModalWidget()) return tableCommandFailure(2046,"Tabellenbefehl ist durch ein modales Fenster blockiert.");
+    if(command==207) {
+        if(!canRunNativeDataFilterCommand(page,command))return tableCommandFailure(2046,"Formularbasierter Filter ist für dieses Datenblatt nicht verfügbar.");
+        const QPointer<MainWindow> self=this;const QPointer<linaccess::AccessTableView> table=dynamic_cast<linaccess::AccessTableView*>(nativeDataFilterView(page));
+        const QPointer<linaccess::AccessTableModel> model=table?qobject_cast<linaccess::AccessTableModel*>(table->model()):nullptr;
+        if(!model||!table)return tableCommandFailure(2046,"Tabellenansicht nicht verfügbar.");
+        try {
+            using namespace linaccess;
+            const auto name=model->tableName(),database=db_.databaseName(),connection=db_.connectionName(),schema=editableSourceSchema(db_,name);
+            const auto schemaVersion=[&]{QSqlQuery q(db_);if(!q.exec("PRAGMA main.schema_version")||!q.next())throw VbaRuntimeError(3420,"Cannot validate table schema generation");return q.value(0).toLongLong();};
+            const auto version=schemaVersion();if(model->database().connectionName()!=connection||model->database().databaseName()!=database)throw VbaRuntimeError(3420,"Table filter database changed");
+            const auto initial=page->property("la_datasheet_filter").toString();const auto generation=property("la_project_generation");
+            const auto savedState=page->property("la_table_filter_by_form_state").toMap();
+            if(!initial.trimmed().isEmpty()&&(savedState.value("schema").toString()!=schema||savedState.value("schema_version").toLongLong()!=version))throw VbaRuntimeError(3420,"Saved table filter field schema changed");
+            const auto fieldsRecord=model->record();auto* header=table->horizontalHeader();const int h=qMax(20,header->height());const int rowHeight=qMax(24,table->verticalHeader()->defaultSectionSize());int x=0;
+            QVector<NativeCriteriaField> fields;QVector<NativeCriteriaLabel> labels;QSet<QString> used;
+            for(int visual=0;visual<header->count();++visual) {
+                const int logical=header->logicalIndex(visual);if(table->isColumnHidden(logical))continue;
+                const int width=qMax(20,header->sectionSize(logical));if(x+width>16384)throw VbaRuntimeError(3251,"Filter By Form surface exceeds bounds");
+                labels.append({model->headerData(logical,Qt::Horizontal,Qt::DisplayRole).toString(),QRect(x,0,width,h),header->font(),Qt::AlignVCenter|Qt::AlignLeft,false});
+                if(logical>=0&&logical<fieldsRecord.count()&&model->isSearchableColumn(logical)) {
+                    const auto field=fieldsRecord.fieldName(logical),key=field.toCaseFolded();const auto type=nativeCriteriaDaoType(model->fieldSqlType(logical).toUpper());
+                    if(type&&!used.contains(key)){used.insert(key);fields.append({key,field,QRect(x,h,width,rowHeight),table->font(),type,true});}
+                }
+                x+=width;
+            }
+            const auto rows=initial.trimmed().isEmpty()?QVariantList{}:savedState.value("rows").toList();
+            const auto result=nativeFilterCriteriaWindow(this,name,QSize(x,h+rowHeight+8),fields,labels,rows);
+            if(!result.applied)return {{"handled",true},{"error",0}};
+            if(!self||!page||!table||!model||!db_.isOpen()||db_.databaseName()!=database||db_.connectionName()!=connection||property("la_project_generation")!=generation||
+               activeDataPage_!=page||tabs_->currentWidget()!=page||table->model()!=model||model->tableName()!=name||!nativeDataFilterReady(page)||
+               page->property("la_datasheet_filter").toString()!=initial||editableSourceSchema(db_,name)!=schema||schemaVersion()!=version)throw VbaRuntimeError(3420,"Filter By Form source changed");
+            const auto applied=filterDatasheetInternal(result.filter,result.filter.isEmpty(),{});
+            if(page&&applied.value("error").toInt()==0)page->setProperty("la_table_filter_by_form_state",QVariantMap{{"filter",result.filter},{"table",name},{"schema",schema},{"schema_version",version},{"rows",result.rows}});
+            return applied;
+        }catch(const linaccess::VbaRuntimeError& error){return tableCommandFailure(error.number,QString::fromUtf8(error.what()));}
+        catch(const std::exception&){return tableCommandFailure(3146,"Formularbasierter Tabellenfilter fehlgeschlagen.");}
+    }
     if(command==208||command==277||command==93||command==144) {
         if(!canRunNativeDataFilterCommand(page,command))return tableCommandFailure(2046,"Filterbefehl ist für diese Auswahl nicht verfügbar.");
         auto* table=dynamic_cast<linaccess::AccessTableView*>(nativeDataFilterView(page));
