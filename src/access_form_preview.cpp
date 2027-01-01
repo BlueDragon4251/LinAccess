@@ -6479,6 +6479,7 @@ void AccessFormPreview::setAdditionPolicy(bool enabled) {
 }
 
 void AccessFormPreview::setOrderState(const QString& orderBy,bool enabled,const std::optional<ReadOnlySortAnchor>& anchor) {
+    if(property("la_user_filter_proposal").isValid())throw linaccess::VbaRuntimeError(3251,"Reentrant sort during ApplyFilter is unsupported");
     if(linkedSubform_ && (enabled))throw linaccess::VbaRuntimeError(3251,"Linked browsing subform cannot change source, edit policy or overlay");
     if(enabled && layout_.nativeQueryUpdateOnly && layout_.dataEntry &&
        (!layout_.nativeQueryFullWrites||recordParameters_||!queryWritePredicate_.isEmpty()))
@@ -6609,6 +6610,7 @@ void AccessFormPreview::applyUserFilterPolicy() {
 }
 
 void AccessFormPreview::setFilterState(const QString& filter,bool enabled,const std::function<void()>& afterSaveProof,const std::optional<ReadOnlySortAnchor>& anchor) {
+    if(property("la_user_filter_proposal").isValid())throw linaccess::VbaRuntimeError(3251,"Reentrant filter application during ApplyFilter is unsupported");
     if(pendingNamedFilter_ && pendingNamedFilter_->fromCaller &&
        (!enabled || filter!=pendingNamedFilter_->filter))
         throw linaccess::VbaRuntimeError(3251,"Conflicting opening filter with caller-named selection");
@@ -10437,8 +10439,9 @@ int AccessFormPreview::normalFormRecordColumn(QLineEdit* editor) const {
 }
 
 int AccessFormPreview::normalFormFilterColumn(QLineEdit* editor) const {
+    const auto binding=layout_.events.value("onapplyfilter").trimmed();
     if(!layout_.allowFilters||dirty_||insertionStarted_||!pendingControls_.isEmpty()||!bufferedTextControls_.isEmpty()||!recordFieldEdits_.isEmpty()||
-       !layout_.events.value("onapplyfilter").trimmed().isEmpty())return -1;
+       property("la_user_filter_proposal").isValid()||(!binding.isEmpty()&&(!eventProcedure(binding)||orderByOn_)))return -1;
     // Access 2003 Filter is a filter-window event, not the selection
     // command. With no ApplyFilter binding, the existing typed controller
     // already executes the ordinary Current callback after its clean reload.
@@ -10459,18 +10462,53 @@ QString AccessFormPreview::normalFormSelectionFilterCriterion(QLineEdit* editor,
 bool AccessFormPreview::canRunFormTextFilterCommand(int command,QLineEdit* editor) const {
     if(normalFormFilterColumn(editor)<0)return false;
     if(command==208||command==277)return !normalFormSelectionFilterCriterion(editor,command==277).isEmpty();
-    if(command==144)return filterOn_||orderByOn_;
+    const bool bound=!layout_.events.value("onapplyfilter").trimmed().isEmpty();
+    if(command==144)return bound?filterOn_:(filterOn_||orderByOn_);
     if(command==93) {
         const auto [filterEnabled,sortEnabled]=savedFormFilterSortState();
-        return !filterOn_&&!orderByOn_&&(filterEnabled||sortEnabled);
+        return !filterOn_&&!orderByOn_&&(bound?(filterEnabled&&!sortEnabled&&!filter_.trimmed().isEmpty()):(filterEnabled||sortEnabled));
     }
     return false;
+}
+
+QString AccessFormPreview::prepareNormalUserFilterEvent(const QString& proposed,int applyType,QLineEdit* editor) {
+    using linaccess::VbaRuntimeError;using linaccess::VbaValue;
+    const auto binding=layout_.events.value("onapplyfilter").trimmed();
+    if(!eventProcedure(binding)||property("la_user_filter_proposal").isValid())throw VbaRuntimeError(3251,"ApplyFilter event binding is unavailable");
+    const auto context=normalFormSearchContext(editor);const QPointer<QLineEdit> target=editor;
+    const auto oldFilter=filter_,oldOrder=orderBy_;const bool oldFilterOn=filterOn_,oldOrderOn=orderByOn_;
+    if(context.isEmpty())throw VbaRuntimeError(2046,"Filter target unavailable");
+    // The form still holds its prior active rows. Access exposes the
+    // proposed criteria to the user ApplyFilter callback before redisplay.
+    // Its Filter setter can amend the proposal without a nested reload.
+    setProperty("la_user_filter_proposal",proposed);
+    const auto restore=qScopeGuard([this]{setProperty("la_user_filter_proposal",QVariant{});});
+    std::vector<VbaValue> args{VbaValue::integer(0),VbaValue::integer(static_cast<std::int16_t>(applyType))};
+    const auto result=runBoundEvent(binding,"Form_ApplyFilter",&args);eventResults_.insert("onapplyfilter",result);
+    if(result.status!=linaccess::VbaExecutionStatus::Completed)throw VbaRuntimeError(result.errorNumber?result.errorNumber:3251,"ApplyFilter event failed");
+    if(args.front().kind==VbaValue::Kind::Null)throw VbaRuntimeError(94,"Invalid Null filter cancellation");
+    if(result.cancelled||args.front().truthy())throw VbaRuntimeError(2501,"ApplyFilter event cancelled");
+    if(!target||activePreviewDocument()!=this||normalFormSearchContext(target)!=context||dirty_||insertionStarted_||
+       !pendingControls_.isEmpty()||!bufferedTextControls_.isEmpty()||!recordFieldEdits_.isEmpty()||
+       filter_!=oldFilter||orderBy_!=oldOrder||filterOn_!=oldFilterOn||orderByOn_!=oldOrderOn)
+        throw VbaRuntimeError(3420,"Filter target changed during ApplyFilter");
+    return property("la_user_filter_proposal").toString();
 }
 
 void AccessFormPreview::runFormTextFilterCommand(int command,QLineEdit* editor) {
     if(activePreviewDocument()!=this||!canRunFormTextFilterCommand(command,editor))
         throw linaccess::VbaRuntimeError(2046,"Form field filter command is unavailable");
     ++nativeExecutionDepth();const auto executing=qScopeGuard([]{--nativeExecutionDepth();disposeClosedForms();});
+    if(!layout_.events.value("onapplyfilter").trimmed().isEmpty()) {
+        const bool remove=command==144;
+        const auto proposed=command==208||command==277?normalFormSelectionFilterCriterion(editor,command==277):filter_;
+        const auto accepted=prepareNormalUserFilterEvent(proposed,remove?0:1,editor);
+        if(!remove&&accepted.trimmed().isEmpty())throw linaccess::VbaRuntimeError(3251,"Empty ApplyFilter proposal is unsupported");
+        setFilterState(accepted,!remove);
+        if(remove&&!accepted.trimmed().isEmpty())setProperty("la_form_removed_filter_sort",QVariantMap{{"filter",accepted},{"order",orderBy_},{"filter_on",true},{"order_on",false}});
+        else setProperty("la_form_removed_filter_sort",QVariant{});
+        return;
+    }
     if(command==208||command==277) {
         const auto criterion=normalFormSelectionFilterCriterion(editor,command==277);
         if(criterion.isEmpty())throw linaccess::VbaRuntimeError(2046,"Choose a supported complete bound field to filter");
@@ -11596,15 +11634,15 @@ linaccess::VbaExecutionResult AccessFormPreview::runHandler(const QString& handl
     }
     return result;
 }
-linaccess::VbaExecutionResult AccessFormPreview::runBoundEvent(const QString& binding,const QString& handler) {
+linaccess::VbaExecutionResult AccessFormPreview::runBoundEvent(const QString& binding,const QString& handler,std::vector<linaccess::VbaValue>* arguments) {
     const QPointer<AccessFormPreview> self=this;
     const auto previousAllowed=property("la_bound_event_can_cancel"),previousCancelled=property("la_bound_event_cancelled"),previousActive=property("la_bound_event_active"),previousName=property("la_bound_event_name");
     setProperty("la_bound_event_name",handler);setProperty("la_bound_event_active",true);
-    static const QSet<QString> cancellable{"open","unload","nodata","dirty","beforeinsert","beforeupdate","dblclick","undo","exit"};
+    static const QSet<QString> cancellable{"open","unload","nodata","dirty","beforeinsert","beforeupdate","dblclick","undo","exit","applyfilter"};
     setProperty("la_bound_event_can_cancel",cancellable.contains(handler.section('_',-1).toCaseFolded()));setProperty("la_bound_event_cancelled",false);
     const auto restore=qScopeGuard([self,previousAllowed,previousCancelled,previousActive,previousName] {if(self) {self->setProperty("la_bound_event_name",previousName);self->setProperty("la_bound_event_active",previousActive);self->setProperty("la_bound_event_can_cancel",previousAllowed);self->setProperty("la_bound_event_cancelled",previousCancelled);}});
     linaccess::VbaExecutionResult result;
-    if(eventProcedure(binding)) result=runHandler(handler);
+    if(eventProcedure(binding)) result=arguments?executeProcedure(handler,*arguments):runHandler(handler);
     else if(binding.trimmed().startsWith('=')) {
         PreviewVbaHost host(*this);
         result=linaccess::executeVbaEventExpression(vba_.toUtf8().toStdString(),binding.toUtf8().toStdString(),host);

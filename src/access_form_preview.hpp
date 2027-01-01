@@ -197,7 +197,7 @@ private:
     void pasteAppendRecord();
     void clearRecordSelection();
     linaccess::VbaExecutionResult runHandler(const QString& handler);
-    linaccess::VbaExecutionResult runBoundEvent(const QString& binding,const QString& handler);
+    linaccess::VbaExecutionResult runBoundEvent(const QString& binding,const QString& handler,std::vector<linaccess::VbaValue>* arguments=nullptr);
     linaccess::VbaExecutionResult runControlBinding(const QString& control,const QString& event,const QString& binding);
     bool eventFilter(QObject* watched,QEvent* event) override;
     linaccess::VbaExecutionResult formEvent(const QString& property,const QString& handler);
@@ -230,6 +230,7 @@ private:
     int normalFormRecordColumn(QLineEdit* editor) const;
     int normalFormFilterColumn(QLineEdit* editor) const;
     QString normalFormSelectionFilterCriterion(QLineEdit* editor,bool exclude) const;
+    QString prepareNormalUserFilterEvent(const QString& proposed,int applyType,QLineEdit* editor);
     void sortCurrentFormDatasheet(bool descending);
     QString findNextRecord(QString text,QString field,int mode,bool caseSensitive,int origin=0,bool requireValidation=false,int direction=2,std::optional<linaccess::VbaValue> value={},bool formatted=false,QString formatControl={},bool wildcards=false,QStringList allowedFields={});
     void repeatFind(bool requireValidation=false);

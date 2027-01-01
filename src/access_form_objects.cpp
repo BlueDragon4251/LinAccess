@@ -2566,7 +2566,7 @@ public:
             if(preview.layout_.kind!=linaccess::AccessDocumentKind::Form) throw linaccess::VbaRuntimeError(438,"OrderBy requires a form");
             return key=="orderby" ? linaccess::VbaValue::string(bytes(preview.orderBy_)) : linaccess::VbaValue::logical(preview.orderByOn_);
         }
-        if (key=="filter") return linaccess::VbaValue::string(bytes(preview.filter_));
+        if (key=="filter") {const auto pending=preview.property("la_user_filter_proposal");return linaccess::VbaValue::string(bytes(pending.isValid()?pending.toString():preview.filter_));}
         if (key=="filteron") return linaccess::VbaValue::logical(preview.filterOn_);
         if (key=="timerinterval") {
             if (preview.layout_.kind!=linaccess::AccessDocumentKind::Form) throw linaccess::VbaRuntimeError(438,"Timer requires a form");
@@ -2907,6 +2907,7 @@ public:
         }
         if (key=="filter" || key=="filteron") {
             if (value.kind==linaccess::VbaValue::Kind::Null) throw linaccess::VbaRuntimeError(94,"Invalid Null filter property");
+            if(key=="filter"&&preview.property("la_user_filter_proposal").isValid()) {preview.setProperty("la_user_filter_proposal",text(value.asText()));return;}
             preview.setFilterState(key=="filter" ? text(value.asText()) : preview.filter_,key=="filteron" ? value.truthy() : preview.filterOn_); return;
         }
         if (key=="tag") {

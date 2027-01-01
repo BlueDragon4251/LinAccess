@@ -1749,15 +1749,40 @@ End Sub
     refresh();remove->trigger();assert(count()==3&&root->item("ID").asNumber()==1&&root->member("Tag",{}).asText()=="CCCC");
     refresh();assert(exclude->isEnabled());exclude->trigger();assert(count()==1&&root->item("ID").asNumber()==2&&root->member("Tag",{}).asText()=="CCCCC");
     assert(form->close());disposeStoredFormEvents();
-    // A real ApplyFilter binding is still a separate callback contract;
-    // do not silently bypass it through a user's selection command.
+    // A real ApplyFilter event sees the proposed Filter before the user
+    // command reloads records; the programmatic methods bypass this event.
     auto boundSource=source;boundSource.replace("OnFilter =", "OnApplyFilter =\"[Event Procedure]\"\nOnFilter =");
-    auto boundCode=code+QByteArray("\nSub Form_ApplyFilter(Cancel As Integer, ApplyType As Integer)\nMe.Tag=Me.Tag & \"A\"\nEnd Sub\n");
+    auto boundCode=code+QByteArray(R"VBA(
+Sub Form_ApplyFilter(Cancel As Integer, ApplyType As Integer)
+Me.Tag=Me.Tag & "A" & CStr(ApplyType) & "|" & Me.Filter & "|"
+If Me.Caption = "deny" Then Cancel=True
+If Me.Caption = "deny-method" Then DoCmd.CancelEvent
+If Me.Caption = "adjust" And ApplyType = acApplyFilter Then Me.Filter="[ID]=3"
+If Me.Caption = "clear" And ApplyType = acShowAllRecords Then Me.Filter=""
+End Sub
+)VBA");
     auto* bound=AccessFormPreview::showDocument(AccessDocumentKind::Form,"Selection with ApplyFilter event",boundSource,boundCode,db,&window);assert(bound);bound->show();QApplication::setActiveWindow(bound);QApplication::processEvents();
-    auto boundRoot=makePreviewFormObject(*bound);auto* boundNote=bound->findChild<QLineEdit*>("access-control-Note");assert(boundNote);boundNote->setFocus();QApplication::processEvents();assert(QMetaObject::invokeMethod(records,"aboutToShow",Qt::DirectConnection)&&!select->isEnabled());
+    auto boundRoot=makePreviewFormObject(*bound);auto* boundNote=bound->findChild<QLineEdit*>("access-control-Note");assert(boundNote);
+    const auto refreshBound=[&]{QApplication::setActiveWindow(bound);boundNote->setFocus();boundNote->deselect();QApplication::processEvents();assert(boundNote->hasFocus()&&QMetaObject::invokeMethod(records,"aboutToShow",Qt::DirectConnection));};
+    const auto boundCount=[&]{return boundRoot->member("RecordsetClone",{}).object->member("RecordCount",{}).asNumber();};
+    const auto tag=[&]{return QString::fromStdString(boundRoot->member("Tag",{}).asText());};
+    const auto setCaption=[&](const char* caption){boundRoot->assign("Caption",VbaValue::string(caption));boundRoot->assign("Tag",VbaValue::string(""));};
     boundRoot->assign("Tag",VbaValue::string(""));auto commands=makePreviewApplicationObject(*bound)->member("DoCmd",{}).object;
-    commands->member("ApplyFilter",{VbaValue::missing(),VbaValue::string("[Note] = 'same'")});assert(boundRoot->member("FilterOn",{}).truthy()&&boundRoot->member("Tag",{}).asText()=="C");
-    commands->member("ShowAllRecords",{});assert(!boundRoot->member("FilterOn",{}).truthy()&&boundRoot->member("Tag",{}).asText()=="CC");
+    commands->member("ApplyFilter",{VbaValue::missing(),VbaValue::string("[Note] = 'same'")});assert(boundRoot->member("FilterOn",{}).truthy()&&tag()=="C");
+    commands->member("ShowAllRecords",{});assert(!boundRoot->member("FilterOn",{}).truthy()&&tag()=="CC"&&boundCount()==3);
+    for(const auto* deny:{"deny","deny-method"}) {
+        setCaption(deny);refreshBound();assert(select->isEnabled());select->trigger();QApplication::processEvents();
+        assert(!boundRoot->member("FilterOn",{}).truthy()&&boundCount()==3&&tag().startsWith("A1|")&&tag().contains("[Note]")&&tag().endsWith('|')&&!bound->property("la_user_filter_proposal").isValid());
+    }
+    setCaption("adjust");refreshBound();assert(select->isEnabled());select->trigger();QApplication::processEvents();
+    assert(boundRoot->member("FilterOn",{}).truthy()&&boundCount()==1&&boundRoot->item("ID").asNumber()==3&&boundRoot->member("Filter",{}).asText()=="[ID]=3"&&tag().startsWith("A1|")&&tag().contains("[Note]")&&tag().endsWith("|C"));
+    setCaption("deny");refreshBound();assert(remove->isEnabled());remove->trigger();QApplication::processEvents();assert(boundCount()==1&&boundRoot->member("FilterOn",{}).truthy()&&tag()=="A0|[ID]=3|");
+    setCaption("allow");refreshBound();remove->trigger();QApplication::processEvents();assert(boundCount()==3&&!boundRoot->member("FilterOn",{}).truthy()&&tag()=="A0|[ID]=3|C");
+    setCaption("allow");refreshBound();assert(apply->isEnabled());apply->trigger();QApplication::processEvents();assert(boundCount()==1&&boundRoot->item("ID").asNumber()==3&&tag()=="A1|[ID]=3|C");
+    setCaption("clear");refreshBound();remove->trigger();assert(boundCount()==3&&boundRoot->item("ID").asNumber()==3&&boundRoot->member("Filter",{}).asText().empty());
+    refreshBound();assert(!apply->isEnabled());
+    setCaption("allow");refreshBound();assert(exclude->isEnabled());exclude->trigger();assert(boundCount()==1&&boundRoot->item("ID").asNumber()==2&&tag().startsWith("A1|")&&tag().endsWith("|C"));
+    setCaption("allow");commands->member("ShowAllRecords",{});assert(boundCount()==3&&tag()=="C"&&!bound->property("la_user_filter_proposal").isValid());
     assert(bound->close());disposeStoredFormEvents();assert(q.exec("SELECT ID,Note FROM normal_event_filter_probe ORDER BY ID")&&q.next()&&q.value(0).toInt()==1&&q.value(1).toString()=="same"&&q.next()&&q.value(0).toInt()==2&&q.value(1).toString()=="other"&&q.next()&&q.value(0).toInt()==3&&q.value(1).toString()=="same"&&!q.next());q.finish();assert(q.exec("DROP TABLE normal_event_filter_probe"));q.finish();
 }
 
