@@ -5657,7 +5657,7 @@ QString editableAccessJoinedQueryTable(QSqlDatabase db,const QString& source,QSt
     QString single="SELECT "+projected.join(',')+" FROM "+bracket(targetRelation.table)+(targetRelation.alias.isEmpty()?QString{}:" AS "+bracket(targetRelation.alias));
     QString lookupSelect="SELECT * FROM "+bracket(lookupRelation.table)+(lookupRelation.alias.isEmpty()?QString{}:" AS "+bracket(lookupRelation.alias));
     struct LiteralField {QString name;bool lookup{},text{};};QVector<LiteralField> literalFields;
-    QStringList targetWhere,lookupWhere;bool hasWhere=false,targetParameters=false,lookupParameters=false;
+    QStringList targetWhere,lookupWhere;QString targetPreamble,lookupPreamble;bool hasWhere=false,targetParameters=false,lookupParameters=false;
     const auto rawClause=[&](qsizetype begin,qsizetype finish){
         if(finish<=begin||begin>=offsets.size())throw VbaRuntimeError(3251,"Joined WHERE missing predicate");
         const auto end=finish<offsets.size()?offsets[finish]:bodyEnd;if(end<=offsets[begin])throw VbaRuntimeError(3251,"Joined WHERE source identity unavailable");
@@ -5688,14 +5688,48 @@ QString editableAccessJoinedQueryTable(QSqlDatabase db,const QString& source,QSt
                 if(punct("("))++depth;else if(punct(")")){if(--depth<0)throw VbaRuntimeError(3251,"Joined WHERE parentheses invalid");}else if(depth==0&&word("ORDER"))break;
                 if(at+2<tokens.size()&&(tokens[at].kind==Token::Word||tokens[at].kind==Token::Identifier)&&symbol(tokens[at+1],".")&&(tokens[at+2].kind==Token::Word||tokens[at+2].kind==Token::Identifier))relations.insert(fold(tokens[at].value));
             }
-            if(depth||relations.size()!=1)throw VbaRuntimeError(3251,"Joined parameter predicate requires one qualified source");
-            targetParameters=relations.contains(fold(targetRelation.qualifier()));lookupParameters=relations.contains(fold(lookupRelation.qualifier()));
-            if(!targetParameters&&!lookupParameters)throw VbaRuntimeError(3251,"Joined parameter source is unavailable");
-            (lookupParameters?lookupWhere:targetWhere).append(rawClause(begin,at));
+            if(depth||relations.isEmpty()||relations.size()>2)throw VbaRuntimeError(3251,"Joined parameter predicate requires qualified sources");
+            if(relations.size()==1) {
+                targetParameters=relations.contains(fold(targetRelation.qualifier()));lookupParameters=relations.contains(fold(lookupRelation.qualifier()));
+                if(!targetParameters&&!lookupParameters)throw VbaRuntimeError(3251,"Joined parameter source is unavailable");
+                (lookupParameters?lookupWhere:targetWhere).append(rawClause(begin,at));
+                if(targetParameters)targetPreamble=preamble;else lookupPreamble=preamble;
+            } else {
+                // A conjunction of direct qualified field/parameter
+                // comparisons can be partitioned without changing the
+                // original INNER JOIN's truth/NULL semantics. Prove each
+                // side separately using only its actual declared parameters.
+                const auto end=at;at=begin;QSet<QString> targetNames,lookupNames;
+                while(at<end) {
+                    const auto atom=at;const auto item=field(false);const bool onLookup=fold(item.relation)==fold(lookupRelation.qualifier());
+                    if(!onLookup&&fold(item.relation)!=fold(targetRelation.qualifier()))throw VbaRuntimeError(3251,"Joined parameter qualifier unavailable");
+                    if(at>=end||tokens[at].kind!=Token::Other||!QSet<QString>{"=","<>","!=","<",">","<=",">="}.contains(tokens[at].value))throw VbaRuntimeError(3251,"Joined parameter comparison unsupported");
+                    ++at;if(at>=end)throw VbaRuntimeError(3251,"Joined parameter operand missing");
+                    const auto requested=name();const auto declared=std::find_if(plan.parameters.cbegin(),plan.parameters.cend(),[&](const auto& p){return fold(p.name)==fold(requested);});
+                    if(declared==plan.parameters.cend()||!declared->direct||declared->likePattern||declared->currencyTicks)throw VbaRuntimeError(3251,"Joined parameter declaration is not proven");
+                    (onLookup?lookupNames:targetNames).insert(fold(declared->name));
+                    (onLookup?lookupWhere:targetWhere).append(rawClause(atom,at));
+                    if(at==end)break;
+                    take("AND");if(at>=end)throw VbaRuntimeError(3251,"Joined parameter conjunct missing");
+                }
+                QSet<QString> all=targetNames;all.unite(lookupNames);
+                if(targetNames.isEmpty()||lookupNames.isEmpty()||all.size()!=plan.parameters.size())throw VbaRuntimeError(3251,"Joined parameter partition is incomplete");
+                const auto declaration=[&](const QSet<QString>& selected){
+                    QStringList terms;
+                    for(const auto& parameter:plan.parameters)if(selected.contains(fold(parameter.name))) {
+                        // Only the declaration type understood by the
+                        // existing physical binder can reach this adapter.
+                        if(!QSet<QString>{"long","integer","short","byte","text","varchar","char","boolean","yesno","date","datetime","currency"}.contains(parameter.type)||parameter.name.contains(']')||parameter.name.contains(QChar::Null))throw VbaRuntimeError(3251,"Joined parameter declaration unsupported");
+                        terms.append(bracket(parameter.name)+" "+parameter.type);
+                    }
+                    return "PARAMETERS "+terms.join(',')+";";
+                };
+                targetPreamble=declaration(targetNames);lookupPreamble=declaration(lookupNames);targetParameters=true;lookupParameters=true;
+            }
         }
         if(at==begin||(!targetParameters&&!lookupParameters&&literalFields.isEmpty()))throw VbaRuntimeError(3251,"Joined WHERE missing predicate");
     } else if(!plan.parameters.isEmpty())throw VbaRuntimeError(3251,"Joined parameters require a qualified WHERE predicate");
-    if(targetParameters)single=preamble+single;if(lookupParameters)lookupSelect=preamble+lookupSelect;
+    if(targetParameters)single=targetPreamble+single;if(lookupParameters)lookupSelect=lookupPreamble+lookupSelect;
     if(!targetWhere.isEmpty())single+=" WHERE "+targetWhere.join(" AND ");
     if(!lookupWhere.isEmpty())lookupSelect+=" WHERE "+lookupWhere.join(" AND ");
     if(word("ORDER")){

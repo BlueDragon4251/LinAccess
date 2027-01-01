@@ -18,8 +18,11 @@ of qualified ordinary integer/Long comparisons and direct text equality or
 inequality on the target and lookup tables. Independently proved target criteria
 remain outside the EXISTS and lookup criteria become part of it. An explicitly
 declared, bound predicate may use the existing direct typed parameter grammar
-on either single qualified side. Mixed parameter sides, cross-source OR and
-unproven LIKE or computed predicates remain outside this proof. The frozen
+on either single qualified side, or a direct conjunction of qualified field
+comparisons to declared parameters across both sides. The partition independently
+binds exactly each side's used declarations, including a shared parameter, and
+requires all original declared parameters to be accounted for. Cross-source OR
+and unproven LIKE or computed predicates remain outside this proof. The frozen
 opening predicate is checked at Update together with the observed original row
 values; a removed lookup match or a changed qualifying lookup value causes the
 existing optimistic-change refusal. Raw
@@ -30,9 +33,12 @@ In this bounded scope the selected target fields support actual Edit/Update;
 AddNew and Delete remain explicitly unsupported for joined projections. The
 adapter does not invent an insertion membership rule or infer which related
 records Access would delete. No additional confirmation dialogs are introduced.
-The ordinary general Currency parameter binder still applies to joined queries;
-large direct Currency parameter values beyond its lossless range are refused
-rather than changing the separate single-table full-range proof. Previously
+The independently checked physical selection also handles authored joined
+Currency parameters beyond the generic binder's lossless REAL range. The
+read-only snapshot and editable cursor use the same proven target projection,
+typed predicates, unique lookup membership and physical field origins; no
+large value is routed through Double. Unsupported joined shapes still refuse
+the exact binding rather than approximating Currency. Previously
 imported named QueryDefs and their recovery/override paths remain unchanged.
 
 The DAO tests exercise aliased fields and hidden target identity, both target
@@ -43,10 +49,15 @@ queries, explicit replacement-QueryDef Requery and physical update. They also
 prove no unintended lookup or other target row is changed, optimistic rejection
 after the lookup match disappears or its filtered value changes, rejection after
 raw lookup schema alteration, and existing read-only behavior for nonunique,
-mixed-target and unsupported predicate shapes. The additional lookup tests
+mixed-projection and unsupported predicate shapes. The additional lookup tests
 cover mixed literal criteria, target text criteria, actual single-side typed
 lookup parameters, snapshot equivalence and explicit Requery with changed
-values. Actual VBA uses the joined native cursor with Edit/Update.
+values. The mixed-parameter cases cover exact adjacent large Currency values,
+the signed minimum on the lookup table, explicit Requery between generic and
+exact binding ranges, Null, shared parameters, and stale lookup changes during
+Edit. Cross-source OR remains read-only in the ordinary range and is refused
+when no exact binding is available. Actual VBA uses the joined native cursor
+with Edit/Update.
 All rows are synthetic in the focused test.
 
 References: [DAO Recordset.Updatable](https://learn.microsoft.com/en-us/office/client-developer/access/desktop-database-reference/recordset-updatable-property-dao)

@@ -1141,7 +1141,12 @@ qlonglong boundParameterSchemaVersion(QSqlDatabase db) {
 AccessQueryPlan checkedBoundParameterReadPlan(QSqlDatabase db,const AccessQueryPlan& original,const QMap<QString,QVariant>& values) {
     if(original.source.isEmpty()||original.parameters.isEmpty())throw VbaRuntimeError(3251,"DAO: Bound native query source unavailable");
     QString predicate;QVector<QPair<int,Qt::SortOrder>> ordering;QVector<AccessQueryColumn> projection;
-    const auto table=editableAccessQueryTable(db,original.source,&predicate,&ordering,&projection,&values);
+    QString table;
+    try{table=editableAccessQueryTable(db,original.source,&predicate,&ordering,&projection,&values);}
+    catch(const VbaRuntimeError& error){
+        if(error.number!=3251)throw;
+        table=editableAccessJoinedQueryTable(db,original.source,&predicate,&ordering,&projection,&values);
+    }
     if(predicate.isEmpty()||projection.isEmpty())throw VbaRuntimeError(3251,"DAO: Bound native query predicate unavailable");
     (void)physicalRowIdentity(db,table);(void)readTableSchemaColumns(db,table);
     const auto schema=db.record(table);const auto types=sqliteColumnTypes(db,table);
