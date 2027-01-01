@@ -1,5 +1,6 @@
 #include <cmath>
 #include "native_control_lock.hpp"
+#include "native_build_criteria.hpp"
 #include "native_required_digit_mask.hpp"
 #include "access_date_entry.hpp"
 #include "access_form_objects.hpp"
@@ -3835,6 +3836,7 @@ public:
         if (text(name).compare("ExportXML",Qt::CaseInsensitive)==0) return linaccess::VbaArgumentSignature{{"ObjectType","DataSource","DataTarget","SchemaTarget","PresentationTarget","ImageTarget","Encoding","OtherFlags","WhereCondition","AdditionalData"},2};
         if (text(name).compare("Echo",Qt::CaseInsensitive)==0) return linaccess::VbaArgumentSignature{{"EchoOn","bstrStatusBarText"},1};
         if (text(name).compare("SysCmd",Qt::CaseInsensitive)==0) return linaccess::VbaArgumentSignature{{"Action","Argument2","Argument3"},1};
+        if (text(name).compare("BuildCriteria",Qt::CaseInsensitive)==0) return linaccess::VbaArgumentSignature{{"Field","FieldType","Expression"},3};
         if (text(name).compare("FileDialog",Qt::CaseInsensitive)==0) return linaccess::VbaArgumentSignature{{"DialogType"},1};
         if (text(name).compare("Quit",Qt::CaseInsensitive)==0) return linaccess::VbaArgumentSignature{{"Option"},0};
         if (text(name).compare("RunCommand",Qt::CaseInsensitive)==0) return linaccess::VbaArgumentSignature{{"Command"},1};
@@ -3848,6 +3850,7 @@ public:
         if(key=="exportxml"){std::vector<linaccess::VbaValue> values;for(size_t i=0;i<args.size();++i){values.push_back(i==9?args[i]:linaccess::scalarVbaValue(args[i]));(void)checked();}(void)linaccess::nativeExportXml(preview.db_,values);(void)checked();return {};}
         if(key=="echo") return linaccess::nativeEcho(preview,args);
         if(key=="syscmd") return nativeProjectSysCmd(&preview,preview.db_,args,[&] {(void)checked();});
+        if(key=="buildcriteria"){std::vector<linaccess::VbaValue> values;for(const auto& arg:args){values.push_back(linaccess::scalarVbaValue(arg));(void)checked();}return linaccess::nativeBuildCriteria(values);}
         if(key=="filedialog") {
             if(args.size()!=1) throw linaccess::VbaRuntimeError(450,"FileDialog requires one type");
             const QPointer<AccessFormPreview> owner=&preview;

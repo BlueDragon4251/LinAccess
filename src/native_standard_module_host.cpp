@@ -13,6 +13,7 @@
 #include "native_input_box.hpp"
 #include "native_access_file_dialog.hpp"
 #include "native_access_echo.hpp"
+#include "native_build_criteria.hpp"
 #include "native_access_warnings.hpp"
 #include "native_access_cursor.hpp"
 #include <QScopeGuard>
@@ -322,6 +323,7 @@ public:
     bool isNativeType(std::string_view type) const override {return type=="access.application";}
     std::optional<VbaArgumentSignature> argumentSignature(std::string_view name) const override {
         const auto key=QString::fromUtf8(name.data(),name.size()).toCaseFolded();if(key=="forms" || key=="reports") return VbaArgumentSignature{{"Index"},0};if(key=="filedialog") return VbaArgumentSignature{{"DialogType"},1};if(key=="syscmd") return VbaArgumentSignature{{"Action","Argument2","Argument3"},1};if(QStringList{"dlookup","dmin","dmax","davg","dsum","dcount","dfirst","dlast","dvar","dstdev","dvarp","dstdevp"}.contains(key)) return VbaArgumentSignature{{"Expr","Domain","Criteria"},2};
+        if(key=="buildcriteria") return VbaArgumentSignature{{"Field","FieldType","Expression"},3};
         if(key=="runcommand") return VbaArgumentSignature{{"Command"},1};
         if(key=="importxml") return VbaArgumentSignature{{"DataSource","ImportOptions"},1};
         if(key=="exportxml") return VbaArgumentSignature{{"ObjectType","DataSource","DataTarget","SchemaTarget","PresentationTarget","ImageTarget","Encoding","OtherFlags","WhereCondition","AdditionalData"},2};
@@ -331,6 +333,7 @@ public:
     VbaValue member(std::string_view name,const std::vector<VbaValue>& args) override {
         NativeStandardModuleHost host(owner_,db_,guard_);host.check();const auto key=QString::fromUtf8(name.data(),name.size()).toCaseFolded();
         if(key=="syscmd") return nativeProjectSysCmd(owner_,db_,args,[&] {host.check();});
+        if(key=="buildcriteria") {std::vector<VbaValue> values;for(const auto& arg:args){values.push_back(scalarVbaValue(arg));host.check();}return nativeBuildCriteria(values);}
         if(key=="importxml"){std::vector<VbaValue> values;for(const auto& arg:args){values.push_back(scalarVbaValue(arg));host.check();}(void)nativeImportXml(db_,values);host.check();return VbaValue::empty();}
         if(key=="exportxml"){std::vector<VbaValue> values;for(size_t i=0;i<args.size();++i){values.push_back(i==9?args[i]:scalarVbaValue(args[i]));host.check();}(void)nativeExportXml(db_,values);host.check();return VbaValue::empty();}
         if(key=="currentdb") {if(!args.empty()) throw VbaRuntimeError(450,"CurrentDb requires no arguments");return VbaValue::reference(host.currentDatabase());}

@@ -1496,6 +1496,10 @@ private:
                 return host_ ? host_->currentForm()->member(field.value,args) : VbaValue{};
             }
             const auto key = lower(field.value);
+            // RecordsetClone is an object-valued Form property, not the
+            // similarly named control fallback. Keep its actual clone
+            // object for chained members and Set assignments.
+            if(!item && key=="recordsetclone") return host_ ? host_->currentForm()->member(field.value,{}) : VbaValue{};
             if (!item && (key=="requery" || key=="refresh" || key=="recalc" || key=="undo" || key=="setfocus")) {
                 if (take("(")) require(")");
                 return host_ ? host_->currentForm()->member(field.value,{}) : VbaValue{};
@@ -1665,6 +1669,7 @@ private:
                 static const std::unordered_map<std::string,VbaArgumentSignature> signatures{
                     {"error",{{"ErrorNumber"},0}}, {"error$",{{"ErrorNumber"},0}},
                     {"syscmd",{{"Action","Argument2","Argument3"},1}},
+                    {"buildcriteria",{{"Field","FieldType","Expression"},3}},
                     {"msgbox",{{"Prompt","Buttons","Title","HelpFile","Context"},1}},
                     {"inputbox",{{"Prompt","Title","Default","XPos","YPos","HelpFile","Context"},1}},
                     {"inputbox$",{{"Prompt","Title","Default","XPos","YPos","HelpFile","Context"},1}},
@@ -1758,6 +1763,12 @@ private:
                 const auto size=word=="instr" ? ordered.size() : last+1;
                 ordered.resize(size); missing.resize(size); orderedRefs.resize(size);
                 args=std::move(ordered); omitted=std::move(missing); references=std::move(orderedRefs);
+            }
+            if(word=="buildcriteria") {
+                if(!host_) return {};
+                if(accessExpression_) throw error("BuildCriteria is unavailable in calculated expressions",3251);
+                auto values=args;for(std::size_t i=0;i<values.size();++i) if(omitted[i]) values[i]=VbaValue::missing();
+                return host_->applicationObject()->member("BuildCriteria",values);
             }
             if(word=="syscmd") {
                 if(!host_) return {};
