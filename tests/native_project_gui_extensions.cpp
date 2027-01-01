@@ -327,6 +327,31 @@ void testNativeSelectionValueKinds(MainWindow& window,QSqlDatabase db) {
     select(1,2);refresh();assert(filter->isEnabled());filter->trigger();assert(view->model()->rowCount()==1&&view->model()->index(0,0).data().toInt()==1);
     commands->member("RunCommand",{VbaValue::integer(144)});select(1,1);refresh();assert(exclude->isEnabled());exclude->trigger();assert(view->model()->rowCount()==1&&view->model()->index(0,0).data().toInt()==2);
     commands->member("RunCommand",{VbaValue::integer(144)});commands->member("Close",{VbaValue::integer(1),VbaValue::string("Typed value kinds readonly")});
+    // Actual editable saved query, not a physical table opened under a
+    // different name. Its base WHERE, writable model and typed Currency
+    // overlay must remain intact when the transient filter is removed.
+    const auto queryJson=[](const QString& source){return QString::fromUtf8(QJsonDocument(QJsonObject{{"sql",source}}).toJson(QJsonDocument::Compact));};
+    const auto queryName=QString("Typed value kinds editable"),baseSql=QString("SELECT * FROM typed_selection_values WHERE id<>3");
+    sql.prepare("INSERT INTO _la_objects VALUES('query',?,?)");sql.addBindValue(queryName);sql.addBindValue(queryJson(baseSql));assert(sql.exec());sql.finish();
+    commands->member("OpenQuery",{VbaValue::string(queryName.toStdString()),VbaValue::integer(0),VbaValue::integer(1)});
+    page=tabs->currentWidget();view=page->findChild<QTableView*>("native-editable-query-view");assert(view);model=qobject_cast<AccessTableModel*>(view->model());
+    assert(model&&!model->isReadOnly()&&displayed()==QSet<int>({1,2}));const auto base=page->property("la_datasheet_base_filter");assert(!base.toString().isEmpty());
+    select(1,5);refresh();assert(byForm->isEnabled());criteriaView(true,true);byForm->trigger();
+    assert(view->model()==model&&displayed()==QSet<int>({1,2})&&!model->isDirty()&&digest()==before);
+    select(1,5);refresh();assert(byForm->isEnabled());criteriaView(false,false);byForm->trigger();assert(displayed()==QSet<int>({1,2}));
+    select(1,5);criteriaView(false,true);commands->member("RunCommand",{VbaValue::integer(207)});
+    assert(view->model()==model&&displayed()==QSet<int>({2})&&page->property("la_datasheet_base_filter")==base&&digest()==before);
+    commands->member("ShowAllRecords",{});assert(displayed()==QSet<int>({1,2})&&view->model()==model&&!model->isDirty());
+    // Change the saved query while the criteria window is open. Its old
+    // field/source proof must not authorize applying the new criterion.
+    select(1,5);refresh();assert(byForm->isEnabled());
+    QTimer::singleShot(0,&window,[&]{auto* dialog=qobject_cast<QDialog*>(QApplication::activeModalWidget());assert(dialog&&dialog->objectName()=="access-filter-by-form");
+        auto* money=dialog->findChild<QLineEdit*>("access-filter-by-form-money");assert(money);money->setText(">1.2345");
+        sql.prepare("UPDATE _la_objects SET definition=? WHERE kind='query' AND name=?");sql.addBindValue(queryJson("SELECT * FROM typed_selection_values WHERE id=1"));sql.addBindValue(queryName);assert(sql.exec());sql.finish();
+        dialog->findChild<QPushButton*>("access-filter-by-form-apply")->click();
+    });byForm->trigger();assert(displayed()==QSet<int>({1,2})&&page->property("la_datasheet_filter").toString().isEmpty()&&digest()==before);
+    sql.prepare("UPDATE _la_objects SET definition=? WHERE kind='query' AND name=?");sql.addBindValue(queryJson(baseSql));sql.addBindValue(queryName);assert(sql.exec());sql.finish();
+    commands->member("Close",{VbaValue::integer(1),VbaValue::string(queryName.toStdString())});
     const QByteArray source=R"FORM(Begin Form
 DefaultView =2
 RecordSource ="typed_selection_values"

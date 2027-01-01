@@ -205,7 +205,14 @@ QString nativeDataSelectionFilter(QWidget* page,bool exclude=false) {
         return linaccess::nativeSelectionFilterCriterion(field,type,raw,page->property("la_datasheet_filter").toString(),exclude);
     }catch(const std::exception&){return {};}
 }
+bool nativeEditableQueryCriteriaReady(QWidget* page);
 bool canRunNativeDataFilterCommand(QWidget* page,int command) {
+    if(command==207&&page&&page->property("la_editable_query").toBool()) {
+        if(!nativeEditableQueryCriteriaReady(page))return false;
+        const auto filter=page->property("la_datasheet_filter").toString();
+        const auto prior=page->property("la_query_filter_by_form_state").toMap();
+        return filter.trimmed().isEmpty()||(prior.value("filter").toString()==filter&&prior.value("source")==page->property("la_editable_query_source")&&prior.value("object")==page->property("la_project_object_name"));
+    }
     if(!nativeDataFilterReady(page))return false;
     if(command==208||command==277)return !nativeDataSelectionFilter(page,command==277).isEmpty();
     const auto filter=page->property("la_datasheet_filter").toString();
@@ -235,11 +242,11 @@ QString editableSourceSchema(QSqlDatabase db,const QString& table) {
     if(!schema.exec() || !schema.next()) throw linaccess::VbaRuntimeError(3251,"Die Quelltabelle ist nicht mehr verfügbar.");
     return schema.value(0).toString();
 }
-struct NativeReadOnlyCriteriaProof {QString object,source,table,schema;QStringList fields,types;qint64 version{};bool operator==(const NativeReadOnlyCriteriaProof&)const=default;};
-NativeReadOnlyCriteriaProof nativeReadOnlyCriteriaProof(QSqlDatabase db,QWidget* page,linaccess::AccessQueryModel* model) {
+struct NativeQueryCriteriaProof {QString object,source,table,schema;QStringList fields,types;qint64 version{};bool operator==(const NativeQueryCriteriaProof&)const=default;};
+NativeQueryCriteriaProof nativeReadOnlyCriteriaProof(QSqlDatabase db,QWidget* page,linaccess::AccessQueryModel* model) {
     using namespace linaccess;
     if(!page||!model||page->property("la_project_object_kind").toString()!="query"||page->property("la_editable_query").toBool()||page->property("la_query_data_mode").toInt()!=2||!page->property("la_datasheet_query_parameters").toMap().isEmpty())throw VbaRuntimeError(3251,"Query criteria require an unparameterized read-only result");
-    NativeReadOnlyCriteriaProof proof;proof.object=page->property("la_project_object_name").toString();proof.source=page->property("la_datasheet_query_source").toString();
+    NativeQueryCriteriaProof proof;proof.object=page->property("la_project_object_name").toString();proof.source=page->property("la_datasheet_query_source").toString();
     if(proof.object.isEmpty()||proof.source.isEmpty()||accessQuerySource(db,proof.object)!=proof.source)throw VbaRuntimeError(3420,"Saved query changed while its data result is open");
     QVector<AccessQueryColumn> projection;proof.table=editableAccessQueryTable(db,proof.source,nullptr,nullptr,&projection);
     const auto record=db.record(proof.table);const auto types=sqliteColumnTypes(db,proof.table);QSet<QString> seen;
@@ -250,6 +257,36 @@ NativeReadOnlyCriteriaProof nativeReadOnlyCriteriaProof(QSqlDatabase db,QWidget*
         seen.insert(key);proof.fields.append(field);proof.types.append(types.value(key).toUpper());
     }
     proof.schema=editableSourceSchema(db,proof.table);QSqlQuery q(db);if(!q.exec("PRAGMA main.schema_version")||!q.next())throw VbaRuntimeError(3420,"Cannot validate query source schema generation");proof.version=q.value(0).toLongLong();return proof;
+}
+NativeQueryCriteriaProof nativeEditableQueryCriteriaProof(QSqlDatabase db,QWidget* page,linaccess::AccessTableView* view,linaccess::AccessTableModel* model) {
+    using namespace linaccess;
+    if(!page||!view||!model||view->model()!=model||page->property("la_project_object_kind").toString()!="query"||!page->property("la_editable_query").toBool()||
+       page->property("la_query_data_mode").toInt()!=1||view->property("la_projected_query").toBool()||model->database().connectionName()!=db.connectionName()||
+       model->database().databaseName()!=db.databaseName())throw VbaRuntimeError(3251,"Query criteria require an exact editable physical projection");
+    NativeQueryCriteriaProof proof;
+    proof.object=page->property("la_project_object_name").toString();proof.source=page->property("la_editable_query_source").toString();
+    if(proof.object.isEmpty()||proof.source.isEmpty()||accessQuerySource(db,proof.object)!=proof.source)throw VbaRuntimeError(3420,"Saved query changed while its editable result is open");
+    QString base;QVector<AccessQueryColumn> projection;
+    proof.table=editableAccessQueryTable(db,proof.source,&base,nullptr,&projection);
+    const auto physical=db.record(proof.table),record=model->record();const auto types=sqliteColumnTypes(db,proof.table);
+    if(proof.table!=model->tableName()||base!=page->property("la_datasheet_base_filter").toString()||projection.isEmpty()||projection.size()!=physical.count()||
+       physical.count()!=record.count()||record.count()!=model->columnCount())throw VbaRuntimeError(3420,"Editable query base or fields changed");
+    for(int i=0;i<projection.size();++i) {
+        const auto field=physical.fieldName(i),type=types.value(field.toCaseFolded()).toUpper();
+        if(projection[i].column!=i||!projection[i].alias.isEmpty()||record.fieldName(i)!=field||model->fieldSqlType(i).toUpper()!=type)
+            throw VbaRuntimeError(3420,"Editable query physical field identity changed");
+        proof.fields.append(field);proof.types.append(type);
+    }
+    proof.schema=editableSourceSchema(db,proof.table);
+    if(proof.schema!=page->property("la_editable_query_schema").toString())throw VbaRuntimeError(3420,"Editable query physical schema changed");
+    QSqlQuery q(db);if(!q.exec("PRAGMA main.schema_version")||!q.next())throw VbaRuntimeError(3420,"Cannot validate editable query source schema generation");
+    proof.version=q.value(0).toLongLong();return proof;
+}
+bool nativeEditableQueryCriteriaReady(QWidget* page) {
+    auto* view=page?dynamic_cast<linaccess::AccessTableView*>(page->findChild<QTableView*>("native-editable-query-view")):nullptr;
+    auto* model=view?qobject_cast<linaccess::AccessTableModel*>(view->model()):nullptr;
+    if(!view||!view->isVisible()||!view->isEnabled()||!model||model->isDirty()||view->hasActiveCellEditor())return false;
+    try{(void)nativeEditableQueryCriteriaProof(model->database(),page,view,model);return true;}catch(const std::exception&){return false;}
 }
 QVariantMap validateEditableQuerySource(QWidget* page,linaccess::AccessTableModel* model) {
     if(!page || !page->property("la_editable_query").toBool()) return {};
@@ -1658,14 +1695,18 @@ QVariantMap MainWindow::dispatchTableCommand(int command) {
     if(command==207&&page->property("la_project_object_kind").toString()=="query") {
         if(!canRunNativeDataFilterCommand(page,command))return tableCommandFailure(2046,"Formularbasierter Abfragefilter ist für dieses Datenblatt nicht verfügbar.");
         using namespace linaccess;
-        const QPointer<MainWindow> self=this;const QPointer<QTableView> view=nativeDataFilterView(page);
-        const QPointer<AccessQueryModel> model=view?dynamic_cast<AccessQueryModel*>(view->model()):nullptr;
-        if(!model||!view)return tableCommandFailure(2046,"Schreibgeschützte Abfrageansicht nicht verfügbar.");
+        const bool editable=page->property("la_editable_query").toBool();
+        const QPointer<MainWindow> self=this;
+        const QPointer<QTableView> view=editable?page->findChild<QTableView*>("native-editable-query-view"):nativeDataFilterView(page);
+        const QPointer<QAbstractItemModel> model=view?view->model():nullptr;
+        if(!model||!view)return tableCommandFailure(2046,"Abfrageansicht nicht verfügbar.");
         const auto database=db_.databaseName(),connection=db_.connectionName();const auto generation=property("la_project_generation");
-        const auto resolve=[&]() -> NativeReadOnlyCriteriaProof {
+        const auto resolve=[&]() -> NativeQueryCriteriaProof {
             if(!self||!page||!view||!model||view->model()!=model||!db_.isOpen()||db_.databaseName()!=database||db_.connectionName()!=connection||property("la_project_generation")!=generation||
-               activeDataPage_!=page||tabs_->currentWidget()!=page||activePreviewDocument()||!AccessFormPreview::databaseWindowActive(this)||!nativeDataFilterReady(page))throw VbaRuntimeError(3420,"Query filter document changed");
-            return nativeReadOnlyCriteriaProof(db_,page,model);
+               activeDataPage_!=page||tabs_->currentWidget()!=page||activePreviewDocument()||!AccessFormPreview::databaseWindowActive(this)||
+               (editable?!nativeEditableQueryCriteriaReady(page):!nativeDataFilterReady(page)))throw VbaRuntimeError(3420,"Query filter document changed");
+            if(editable)return nativeEditableQueryCriteriaProof(db_,page,dynamic_cast<AccessTableView*>(view.data()),qobject_cast<AccessTableModel*>(model.data()));
+            return nativeReadOnlyCriteriaProof(db_,page,dynamic_cast<AccessQueryModel*>(model.data()));
         };
         try {
             const auto proof=resolve();const auto initial=page->property("la_datasheet_filter").toString();const auto savedState=page->property("la_query_filter_by_form_state").toMap();
@@ -2024,7 +2065,16 @@ QVariantMap MainWindow::filterDatasheetInternal(const QString& criteria,bool cle
                 QStringList fields;QMap<QString,QString> types;const auto record=model->record();
                 for(int i=0;i<record.count();++i){const auto name=record.fieldName(i);fields.append(name);types.insert(name.toCaseFolded(),model->fieldSqlType(i));}
                 compiled=linaccess::accessPhysicalTableWhereClause(db_,model->tableName(),fields,types,filter);
-            } else compiled=linaccess::accessWhereClause(filter);
+            } else {
+                std::optional<NativeQueryCriteriaProof> physical;
+                if(page->property("la_editable_query").toBool()) {
+                    try{physical=nativeEditableQueryCriteriaProof(db_,page,table,model);}catch(const linaccess::VbaRuntimeError&){}
+                }
+                if(physical) {
+                    QMap<QString,QString> types;for(int i=0;i<physical->fields.size();++i)types.insert(physical->fields[i].toCaseFolded(),physical->types[i]);
+                    compiled=linaccess::accessPhysicalTableWhereClause(db_,physical->table,physical->fields,types,filter);
+                } else compiled=linaccess::accessWhereClause(filter);
+            }
             if(!table->finishEditing() || !alive() || !model) return tableCommandFailure(2501,"Filterwechsel wurde abgebrochen.");
             const auto sourceError=validateEditableQuerySource(page,model);if(!sourceError.isEmpty()) return sourceError;if(model->isDirty()) return tableCommandFailure(2501,"Datenblattänderungen vor dem Filterwechsel speichern oder verwerfen.");
             verifyNamedTarget();
