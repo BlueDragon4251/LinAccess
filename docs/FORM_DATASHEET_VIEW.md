@@ -1479,3 +1479,14 @@ Escape restores the stored value. A read-only native form refuses Replace.
 Whole-form scope, Replace All, lookup fields, formatted/wildcard
 replacement and exact Windows Access 11 event timing are not claimed.
 [Access 2003 RunCommand](https://learn.microsoft.com/en-us/previous-versions/office/developer/office-2003/aa221579(v=office.11)).
+
+
+The same bounded single literal replacement also opens in ordinary flat
+writable Form View for a visible, enabled, unformatted bound TextBox.
+The replacement passes through the native buffered field edit, field
+validation and ordinary SaveRecord. Its separate synthetic test verifies
+actual Ctrl+H, matched record selection, preserved other fields,
+non-match, physical constraint refusal and ordinary Escape correction.
+The test also executes actual bound Dirty, Change, BeforeUpdate and
+AfterUpdate VBA handlers in the native edit pipeline, without claiming
+a Windows Access 11 timing oracle.

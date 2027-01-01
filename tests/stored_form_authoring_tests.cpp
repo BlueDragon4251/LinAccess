@@ -1616,6 +1616,73 @@ End
     assert(q.exec("SELECT Note,Other FROM native_form_replace_grid ORDER BY ID")&&q.next()&&q.value(0).toString()=="first"&&q.value(1).toString()=="one"&&q.next()&&q.value(0).toString()=="updated"&&q.value(1).toString()=="target"&&q.next()&&q.value(0).toString()=="third"&&q.value(1).toString()=="another"&&!q.next());q.finish();assert(q.exec("DROP TABLE native_form_replace_grid"));
 }
 
+void testNativeFormViewReplace(QSqlDatabase db) {
+    using namespace linaccess;
+    QSqlQuery q(db);assert(q.exec("CREATE TABLE native_form_view_replace(ID INTEGER PRIMARY KEY AUTOINCREMENT, Note TEXT CHECK(Note <> 'blocked'), Other TEXT)"));assert(q.exec("INSERT INTO native_form_view_replace VALUES(1,'first','one'),(2,'second','target'),(3,'third','another')"));q.finish();
+    const QByteArray source=R"FORM(Begin Form
+RecordSource ="native_form_view_replace"
+DefaultView =0
+Begin Section
+Begin TextBox
+Name ="Note"
+ControlSource ="Note"
+OnDirty ="[Event Procedure]"
+OnChange ="[Event Procedure]"
+BeforeUpdate ="[Event Procedure]"
+AfterUpdate ="[Event Procedure]"
+ColumnOrder =1
+ColumnWidth =2400
+Width =3000
+Height =500
+TabIndex =0
+End
+Begin TextBox
+Name ="Other"
+ControlSource ="Other"
+ColumnOrder =2
+ColumnWidth =2400
+Top =600
+Width =3000
+Height =500
+TabIndex =1
+End
+End
+End
+)FORM";
+    const QByteArray code=R"VBA(Sub Note_Dirty(Cancel As Integer)
+Me.Tag=Me.Tag & "D"
+End Sub
+Sub Note_Change()
+Me.Tag=Me.Tag & "C"
+End Sub
+Sub Note_BeforeUpdate(Cancel As Integer)
+Me.Tag=Me.Tag & "B"
+End Sub
+Sub Note_AfterUpdate()
+Me.Tag=Me.Tag & "A"
+End Sub
+)VBA";
+    AccessFormPreview form("Find and replace Form View",source,code,db);form.show();form.resize(1000,700);QApplication::setActiveWindow(&form);QApplication::processEvents();
+    auto root=makePreviewFormObject(form);
+    auto* note=form.findChild<QLineEdit*>("access-control-Note");auto* other=form.findChild<QLineEdit*>("access-control-Other");assert(note&&other&&note->isVisible()&&other->isVisible());
+    note->setFocus();QApplication::processEvents();QTest::keyClick(note,Qt::Key_H,Qt::ControlModifier);QApplication::processEvents();
+    auto* dialog=form.findChild<QDialog*>("access-form-replace-dialog");assert(dialog&&dialog->isVisible());
+    auto* field=dialog->findChild<QComboBox*>("native-table-find-field");auto* query=dialog->findChild<QLineEdit*>("native-table-find-text");
+    auto* replacement=dialog->findChild<QLineEdit*>("native-table-replace-with");auto* next=dialog->findChild<QPushButton*>("native-table-find-next");
+    auto* replace=dialog->findChild<QPushButton*>("native-table-replace-current");assert(field&&query&&replacement&&next&&replace&&field->currentText()=="Note"&&field->count()==2&&field->findData(-1)<0);
+    query->setText("second");replacement->setText("updated");next->click();assert(root->member("CurrentRecord",{}).asNumber()==2);replace->click();QApplication::processEvents();
+    assert(root->item("Note").asText()=="updated"&&!form.hasUnsavedChanges()&&root->member("Tag",{}).asText()=="DCBA");
+    assert(q.exec("SELECT Note,Other FROM native_form_view_replace WHERE ID=2")&&q.next()&&q.value(0).toString()=="updated"&&q.value(1).toString()=="target"&&!q.next());q.finish();
+    query->setText("not present");replacement->setText("wrong");replace->click();assert(root->item("Note").asText()=="updated"&&!form.hasUnsavedChanges());
+    query->setText("updated");replacement->setText("blocked");replace->click();assert(form.hasUnsavedChanges());
+    assert(q.exec("SELECT Note FROM native_form_view_replace WHERE ID=2")&&q.next()&&q.value(0).toString()=="updated"&&!q.next());q.finish();
+    dialog->reject();QCoreApplication::sendPostedEvents(nullptr,QEvent::DeferredDelete);
+    QApplication::setActiveWindow(&form);note->setFocus();QApplication::processEvents();QTest::keyClick(note,Qt::Key_Escape);if(form.hasUnsavedChanges())QTest::keyClick(note,Qt::Key_Escape);
+    assert(!form.hasUnsavedChanges()&&root->item("Note").asText()=="updated");
+    assert(form.close());
+    assert(q.exec("SELECT Note,Other FROM native_form_view_replace ORDER BY ID")&&q.next()&&q.value(0).toString()=="first"&&q.value(1).toString()=="one"&&q.next()&&q.value(0).toString()=="updated"&&q.value(1).toString()=="target"&&q.next()&&q.value(0).toString()=="third"&&q.value(1).toString()=="another"&&!q.next());q.finish();assert(q.exec("DROP TABLE native_form_view_replace"));
+}
+
 void testDatasheetCheckBoxes(QSqlDatabase db) {
     using namespace linaccess;
     QSqlQuery q(db);
@@ -2836,6 +2903,7 @@ void exerciseStoredForm(MainWindow& window,QSqlDatabase db) {
     testNativeFormattedFormFindGrid(db);
     testNativeActiveFormFindGrid(db);
     testNativeFormReplaceGrid(db);
+    testNativeFormViewReplace(db);
     QSqlQuery sql(db);
     assert(sql.exec("CREATE TABLE native_designed_records(id INTEGER PRIMARY KEY,first TEXT,\"second value\" TEXT)"));
     assert(sql.exec("INSERT INTO native_designed_records VALUES(1,'before','initial')"));

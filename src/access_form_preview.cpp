@@ -8615,6 +8615,115 @@ void AccessFormPreview::openFindDialog() {
 void AccessFormPreview::openReplaceDialog() {
     using linaccess::VbaRuntimeError;
     ++nativeExecutionDepth();const auto execution=qScopeGuard([]{--nativeExecutionDepth();disposeClosedForms();});
+    if(!property("la_form_datasheet_active").toBool()) {
+        if(layout_.kind!=linaccess::AccessDocumentKind::Form||!directTable_||!dataSourceAvailable_||dataTruncated_||
+           !layout_.allowEdits||currentRecordIndex_<1||recordSelected_||!subforms_.isEmpty()||linkedSubform_)
+            throw VbaRuntimeError(2046,"Ersetzen erfordert ein bearbeitbares gebundenes Formular.");
+        QPointer<AccessFormPreview> self(this);
+        QPointer<QLineEdit> focus=qobject_cast<QLineEdit*>(QApplication::focusWidget());
+        const auto initialText=focus&&focus->echoMode()==QLineEdit::Normal?focus->selectedText():QString{};
+        if(!commitControls()||closed_||openCancelled_)return;
+        if(auto* existing=findChild<QDialog*>("access-form-replace-dialog",Qt::FindDirectChildrenOnly);existing&&existing->isVisible()) {
+            if(existing->property("la_replace_view")=="form"){existing->raise();existing->activateWindow();return;}
+            existing->reject();
+        }
+        QVector<QPair<QString,int>> fields;QMap<int,QString> names;
+        int selected=-1;
+        for(int i=0;i<layout_.controls.size();++i) {
+            const auto& control=layout_.controls[i];
+            auto* line=qobject_cast<QLineEdit*>(controls_.value(control.name.toCaseFolded()).data());
+            const int col=columnIndex(control.controlSource,dataColumns_);
+            if(control.type!="TextBox"||!control.visible||!line||!line->isVisibleTo(this)||!line->isEnabled()||line->isReadOnly()||
+               line->echoMode()!=QLineEdit::Normal||!control.format.isEmpty()||!control.inputMask.isEmpty()||col<0||
+               !linaccess::nativeFindTextType(dataTypes_.value(dataColumns_[col].toCaseFolded())))continue;
+            fields.append({control.name,i});names.insert(i,control.name);
+            if(line==focus)selected=i;
+        }
+        if(fields.isEmpty())throw VbaRuntimeError(2046,"Kein sichtbares bearbeitbares Textfeld.");
+        const auto source=layout_.recordSource,table=physicalFormTable_;
+        auto resolve=[self,names,source,table](int key)->QPointer<QLineEdit> {
+            if(!self||self->closed_||self->openCancelled_||self->property("la_form_datasheet_active").toBool()||
+               !self->directTable_||!self->dataSourceAvailable_||self->dataTruncated_||!self->layout_.allowEdits||
+               self->layout_.recordSource!=source||self->physicalFormTable_!=table||self->currentRecordIndex_<1||
+               self->recordSelected_||!self->subforms_.isEmpty()||self->linkedSubform_||!names.contains(key)||
+               key<0||key>=self->layout_.controls.size())
+                throw VbaRuntimeError(2046,"Kein bearbeitbares aktuelles Textfeld.");
+            const auto& control=self->layout_.controls[key];
+            auto* line=qobject_cast<QLineEdit*>(self->controls_.value(control.name.toCaseFolded()).data());
+            const auto col=columnIndex(control.controlSource,self->dataColumns_);
+            if(control.name!=names.value(key)||control.type!="TextBox"||!control.visible||!line||!line->isVisibleTo(self)||
+               !line->isEnabled()||line->isReadOnly()||line->echoMode()!=QLineEdit::Normal||!control.format.isEmpty()||
+               !control.inputMask.isEmpty()||col<0||!linaccess::nativeFindTextType(self->dataTypes_.value(self->dataColumns_[col].toCaseFolded())))
+                throw VbaRuntimeError(2046,"Kein bearbeitbares aktuelles Textfeld.");
+            return line;
+        };
+        auto fieldName=[self,resolve](int key)->QString {
+            (void)resolve(key);
+            const auto column=columnIndex(self->layout_.controls[key].controlSource,self->dataColumns_);
+            return self->dataColumns_[column];
+        };
+        linaccess::NativeTableFindArguments initial;initial.column=selected>=0?selected:fields.front().second;
+        if(selected>=0)initial.text=initialText;initial.mode=1;initial.direction=2;
+        auto* dialog=linaccess::nativeTableFindDialog(this,fields,{},initial,
+            [self,fieldName](linaccess::NativeTableFindArguments args)->QString {
+                if(!self)return {};
+                return self->findNextRecord(args.text,fieldName(args.column),args.mode,args.sensitive,0,false,args.direction);
+            },
+            [self,resolve,fieldName,names](linaccess::NativeTableFindArguments args,QString replacement)->QString {
+                if(!self)return {};
+                ++nativeExecutionDepth();const auto executing=qScopeGuard([]{--nativeExecutionDepth();disposeClosedForms();});
+                if(self->findingRecord_||self->recordCommandRunning_||!self->commitControls())return "Ersetzen abgebrochen.";
+                auto line=resolve(args.column);
+                const auto field=fieldName(args.column),name=names.value(args.column);
+                const auto identity=self->rowIds_.value(self->currentRecordIndex_-1);
+                if(identity.isNull())throw VbaRuntimeError(2046,"Kein gespeicherter Datensatz.");
+                const auto value=self->getFieldValue(name.toStdString());
+                if(value.kind==linaccess::VbaValue::Kind::Null)return "Der aktuelle Feldwert stimmt nicht mit dem Suchwert überein.";
+                const auto output=linaccess::replaceNativeText(QString::fromStdString(value.asText()),args.text,replacement,args.mode,
+                    args.sensitive?Qt::CaseSensitive:Qt::CaseInsensitive,false);
+                if(!output.matched)return "Der aktuelle Feldwert stimmt nicht mit dem Suchwert überein.";
+                self->ensureWritableControl(name.toStdString());
+                if(output.value.size()>line->maxLength())throw VbaRuntimeError(3251,"Ersatztext überschreitet Feldkapazität.");
+                const auto binding=self->layout_.controls[args.column].onChange;
+                if(line->text()!=output.value||line->property("la_null").toBool()) {
+                    // Same native buffered TextBox user-edit phase used by
+                    // Zoom and field shortcuts, not assignment to VBA Value.
+                    self->rememberControlEdit(line);
+                    if(!self->editOriginals_.contains(name))throw VbaRuntimeError(3251,"Feldänderung kann nicht gepuffert werden.");
+                    clearDefaultError(line);self->bufferedTextControls_.insert(name);self->pendingControls_.insert(name);
+                    {
+                        QScopedValueRollback<bool> loading(self->loading_,true);
+                        setText(line,output.value,false);line->setProperty("la_null",false);
+                        line->setProperty("la_vba_kind",static_cast<int>(linaccess::VbaValue::Kind::Text));
+                    }
+                    self->markDirty(name,true);
+                    if(!self||!line||self->closed_||self->openCancelled_||line->property("la_insert_rejected").toBool()||
+                       !self->dispatchBufferedTextDirty(name,line))return "Feldänderung abgebrochen.";
+                    self->refreshCalculatedControls();
+                    if(!binding.isEmpty())(void)self->runControlBinding(name,"Change",binding);
+                    if(!self||!line||self->closed_||self->openCancelled_||self->currentRecordIndex_<1||
+                       self->rowIds_.value(self->currentRecordIndex_-1)!=identity||resolve(args.column)!=line)
+                        throw VbaRuntimeError(2501,"Der Datensatz wurde während der Feldänderung geändert.");
+                }
+                if(!self->commitControl(name))return "Feldvalidierung abgebrochen.";
+                if(!self||self->closed_||self->openCancelled_||self->currentRecordIndex_<1||
+                   self->rowIds_.value(self->currentRecordIndex_-1)!=identity)
+                    throw VbaRuntimeError(2501,"Der Datensatz wurde während der Feldvalidierung geändert.");
+                (void)resolve(args.column);
+                self->updateDirtyFromRecord();
+                if(!self->saveRecord()||!self||self->closed_||self->openCancelled_)return "Speichern abgebrochen.";
+                if(self->currentRecordIndex_<1||self->rowIds_.value(self->currentRecordIndex_-1)!=identity)
+                    throw VbaRuntimeError(2501,"Der Datensatz wurde während des Speicherns geändert.");
+                (void)resolve(args.column);
+                self->findState_.text=args.text;self->findState_.field=field;self->findState_.mode=args.mode;
+                self->findState_.sensitive=args.sensitive;self->findState_.direction=args.direction;
+                self->findState_.formatted=false;self->findState_.wildcards=false;self->findState_.value.reset();
+                self->findState_.formatControl.clear();self->findState_.advance=true;
+                return "Feldwert ersetzt.";
+            },{},false);
+        if(dialog){dialog->setObjectName("access-form-replace-dialog");dialog->setProperty("la_replace_view","form");connect(this,&QDialog::finished,dialog,&QDialog::reject);}
+        return;
+    }
     if(layout_.kind!=linaccess::AccessDocumentKind::Form||!directTable_||!dataSourceAvailable_||dataTruncated_||
        !property("la_form_datasheet_active").toBool()||!formDatasheetEditableCurrent()||currentRecordIndex_<1||recordSelected_)
         throw VbaRuntimeError(2046,"Ersetzen erfordert ein bearbeitbares Formular-Datenblatt.");
@@ -8631,7 +8740,8 @@ void AccessFormPreview::openReplaceDialog() {
     }
     if(!commitControls()||closed_||openCancelled_||!grid||!model||grid->model()!=model||formDatasheetHasTransientEditor(*grid))return;
     if(auto* existing=findChild<QDialog*>("access-form-replace-dialog",Qt::FindDirectChildrenOnly);existing&&existing->isVisible()) {
-        existing->raise();existing->activateWindow();return;
+        if(existing->property("la_replace_view")=="datasheet"){existing->raise();existing->activateWindow();return;}
+        existing->reject();
     }
     QVector<QPair<QString,int>> fields;QMap<int,QString> names;
     for(int visual=0;visual<grid->horizontalHeader()->count();++visual) {
@@ -8708,7 +8818,7 @@ void AccessFormPreview::openReplaceDialog() {
             self->findState_.formatControl.clear();self->findState_.advance=true;
             return "Feldwert ersetzt.";
         },{},false);
-    if(dialog){dialog->setObjectName("access-form-replace-dialog");connect(this,&QDialog::finished,dialog,&QDialog::reject);}
+    if(dialog){dialog->setObjectName("access-form-replace-dialog");dialog->setProperty("la_replace_view","datasheet");connect(this,&QDialog::finished,dialog,&QDialog::reject);}
 }
 QString AccessFormPreview::findNextRecord(QString text,QString field,int mode,bool caseSensitive,int origin,bool requireValidation,int direction,std::optional<linaccess::VbaValue> sought,bool formatted,QString formatControl,bool wildcards) {
     using linaccess::VbaRuntimeError;
