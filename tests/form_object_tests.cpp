@@ -2884,6 +2884,84 @@ End
     QLocale::setDefault(previousLocale);
 }
 
+void testNativeFloatingFormDatasheet() {
+    using namespace linaccess;
+    const auto previousLocale=QLocale();QLocale::setDefault(QLocale(QLocale::German,QLocale::Austria));
+    auto db=QSqlDatabase::addDatabase("QSQLITE","native-floating-form-datasheet");db.setDatabaseName(":memory:");assert(db.open());
+    QSqlQuery q(db);assert(q.exec("CREATE TABLE FloatRows(ID INTEGER PRIMARY KEY, Small SINGLE_REAL, Wide REAL, Note TEXT)"));
+    const double initialSmall=static_cast<double>(static_cast<float>(1.2345678)),initialWide=1.2345678901234567;
+    assert(q.prepare("INSERT INTO FloatRows VALUES(1,?,?,'untouched')"));q.addBindValue(initialSmall);q.addBindValue(initialWide);assert(q.exec());q.finish();
+    assert(q.exec("INSERT INTO FloatRows VALUES(2,NULL,NULL,'second')"));q.finish();
+    const QByteArray source=R"FORM(Begin Form
+DefaultView =2
+RecordSource ="FloatRows"
+Begin Section
+Begin TextBox
+Name ="ID"
+ControlSource ="ID"
+Locked = NotDefault
+ColumnOrder =1
+ColumnWidth =900
+End
+Begin TextBox
+Name ="Small"
+ControlSource ="Small"
+ColumnOrder =2
+ColumnWidth =3300
+End
+Begin TextBox
+Name ="Wide"
+ControlSource ="Wide"
+ColumnOrder =3
+ColumnWidth =3300
+Format ="General Number"
+End
+End
+End
+)FORM";
+    const auto row=[&](int id){assert(q.prepare("SELECT Small,Wide,Note FROM FloatRows WHERE ID=?"));q.addBindValue(id);assert(q.exec()&&q.next());QVariantList result{q.value(0),q.value(1),q.value(2)};assert(!q.next());q.finish();return result;};
+    {
+        AccessFormPreview preview("Native floating datasheet",source,{},db);preview.show();QApplication::setActiveWindow(&preview);QApplication::processEvents();
+        const auto root=makePreviewFormObject(preview);
+        auto* grid=preview.findChild<QTableView*>("access-form-datasheet");assert(grid&&grid->isVisible());
+        auto* model=grid->model();assert(model->flags(model->index(0,1))&Qt::ItemIsEditable);assert(model->flags(model->index(0,2))&Qt::ItemIsEditable);
+        const auto original=row(1);
+        assert(root->item("Small").numericType==VbaValue::NumericType::Single&&root->item("Small").number==initialSmall&&root->item("Wide").number==initialWide);
+        for(int column=1;column<=2;++column) {
+            grid->setCurrentIndex(model->index(0,column));grid->setFocus();QApplication::processEvents();QTest::keyClick(grid,Qt::Key_F2);QApplication::processEvents();
+            auto* editor=qobject_cast<QLineEdit*>(QApplication::focusWidget());assert(editor&&grid->isAncestorOf(editor));
+            bool ok=false;const double raw=editor->text().toDouble(&ok);assert(ok&&raw==(column==1?initialSmall:initialWide));
+            QTest::keyClick(editor,Qt::Key_Return);QApplication::processEvents();assert(!preview.hasUnsavedChanges()&&row(1)==original);
+        }
+        grid->setCurrentIndex(model->index(0,1));grid->setFocus();QApplication::processEvents();
+        QApplication::clipboard()->setText("1,00000011920928955078125");QTest::keyClick(grid,Qt::Key_V,Qt::ControlModifier);QApplication::processEvents();
+        const double changedSmall=static_cast<double>(static_cast<float>(1.00000011920928955078125));
+        assert(preview.hasUnsavedChanges()&&root->item("Small").number==changedSmall&&root->item("Small").numericType==VbaValue::NumericType::Single&&row(1)==original);
+        grid->setCurrentIndex(model->index(0,2));QApplication::processEvents();
+        assert(model->setData(model->index(0,2),QString("1234567890,1234567"),Qt::EditRole));
+        assert(root->item("Wide").number==1234567890.1234567&&row(1)==original);
+        root->assign("Dirty",VbaValue::logical(false));QApplication::processEvents();
+        const auto saved=row(1);assert(!preview.hasUnsavedChanges()&&saved[0].toDouble()==changedSmall&&saved[1].toDouble()==1234567890.1234567&&saved[2]==original[2]);
+        for(int column=1;column<=2;++column) {
+            grid->setCurrentIndex(model->index(0,column));QApplication::processEvents();
+            const QString invalid=column==1?"3.5e38":"1e309";
+            assert(!model->setData(model->index(0,column),invalid,Qt::EditRole));
+            assert(preview.hasUnsavedChanges()&&model->data(model->index(0,column),Qt::EditRole).toString()==invalid&&row(1)==saved);
+            root->member("Undo",{});assert(!preview.hasUnsavedChanges()&&row(1)==saved);
+        }
+        grid->setCurrentIndex(model->index(1,2));QApplication::processEvents();
+        assert(model->setData(model->index(1,2),QString("0,125"),Qt::EditRole)&&root->item("Wide").number==0.125);
+        root->assign("Dirty",VbaValue::logical(false));assert(row(2)[1].toDouble()==0.125);
+        assert(model->setData(model->index(1,2),QString(),Qt::EditRole)&&root->item("Wide").kind==VbaValue::Kind::Null);
+        root->assign("Dirty",VbaValue::logical(false));assert(row(2)[1].isNull()&&preview.close());
+    }
+    // A noncanonical binary64 value cannot establish a genuine Single lane.
+    assert(q.exec("UPDATE FloatRows SET Small=1.2345678901234567 WHERE ID=1"));q.finish();
+    AccessFormPreview mismatch("Noncanonical Single",source,{},db);mismatch.show();QApplication::processEvents();
+    auto* mismatchGrid=mismatch.findChild<QTableView*>("access-form-datasheet");assert(!mismatchGrid||!mismatchGrid->isVisible());assert(mismatch.close());
+    QLocale::setDefault(previousLocale);
+}
+
 void testNativePartialQueryDatasheetCapacity() {
     using namespace linaccess;
     auto db=QSqlDatabase::addDatabase("QSQLITE","native-partial-datasheet-capacity");db.setDatabaseName(":memory:");assert(db.open());
@@ -3800,6 +3878,7 @@ void testFormObjects() {
     testNativeAuthoredLimitedQueryDatasheet();
     testNativeNumericFormDatasheet();
     testNativeExactDecimalFormDatasheet();
+    testNativeFloatingFormDatasheet();
     testNativePartialQueryDatasheetCapacity();
     testNativeGroupedFormDatasheet();
     testNativeLongAggregateFormDatasheet();

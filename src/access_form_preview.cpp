@@ -185,8 +185,19 @@ private:
 bool continuousTypedNumeric(const QString& type) {
     return type=="INTEGER1"||type=="INTEGER2"||type=="INTEGER4"||type=="CURRENCY_TICKS";
 }
+bool datasheetFloatingNumeric(const QString& type) {
+    return type=="SINGLE_REAL"||type=="REAL"||type=="DOUBLE";
+}
 bool datasheetTypedNumeric(const QString& type) {
-    return continuousTypedNumeric(type)||type=="CURRENCY_REAL"||type=="DECIMAL_EXACT";
+    return continuousTypedNumeric(type)||type=="CURRENCY_REAL"||type=="DECIMAL_EXACT"||datasheetFloatingNumeric(type);
+}
+QString datasheetTypedText(const QVariant& raw,const QString& type) {
+    if(raw.isNull())return {};
+    if(datasheetFloatingNumeric(type)) {
+        const auto value=linaccess::qtFieldValue(raw,type);
+        return QString::number(value.number,'g',std::numeric_limits<double>::max_digits10);
+    }
+    return linaccess::qtFieldText(raw,type);
 }
 class FormDatasheetModel final : public QAbstractTableModel {
 public:
@@ -280,7 +291,7 @@ public:
             if(index.row()==draftRow_&&draftRaw_.contains(column.field))return value.toString();
             // The physical Currency value is integral ten-thousandths,
             // not the amount entered into a bound TextBox.
-            try {return datasheetTypedNumeric(column.type)?linaccess::qtFieldText(value,column.type):value.toString();}
+            try {return datasheetTypedNumeric(column.type)?datasheetTypedText(value,column.type):value.toString();}
             catch(const std::exception&){return {};}
         }
         if(index.row()==draftRow_&&draftRaw_.contains(column.field))return value.toString();
@@ -1334,12 +1345,13 @@ bool formDatasheetValuesSupported(const QVector<FormDatasheetModel::Column>& col
             const auto storage=v.metaType().id();
             if(column.type=="DECIMAL_EXACT") {
                 if(!column.decimalShape||storage!=QMetaType::QByteArray)return false;
-            } else if(column.type=="CURRENCY_REAL") {
+            } else if(column.type=="CURRENCY_REAL"||datasheetFloatingNumeric(column.type)) {
                 if(storage!=QMetaType::Double)return false;
             } else if(storage!=QMetaType::LongLong&&storage!=QMetaType::Int)return false;
             try {
                 const auto value=linaccess::qtFieldValue(v,column.type);
                 if(column.decimalShape&&linaccess::sqlDecimalFieldValue(value,column.decimalShape->first,column.decimalShape->second)!=v)return false;
+                if(datasheetFloatingNumeric(column.type)&&(value.number!=v.toDouble()||(value.number==0&&std::signbit(v.toDouble()))))return false;
             }catch(const std::exception&){return false;}
         }
     }
@@ -1650,13 +1662,14 @@ std::optional<linaccess::VbaValue> manualTypedFormDraft(QWidget* widget,const QS
     }
     try {value=linaccess::qtFieldValue(text,type);}
     catch(const linaccess::VbaRuntimeError& error) {
-        if((type!="CURRENCY_TICKS"&&type!="CURRENCY_REAL")||error.number!=13)throw;
+        if((type!="CURRENCY_TICKS"&&type!="CURRENCY_REAL"&&!datasheetFloatingNumeric(type))||error.number!=13)throw;
         // The existing bounded locale adapter keeps decimal comma input
         // exact, without guessing grouping or converting through Double.
         const auto canonical=linaccess::accessLocalizedExplicitNumber(text.toUtf8().toStdString());
         if(!canonical)throw;
         value=linaccess::qtFieldValue(QString::fromStdString(*canonical),type);
     }
+    if(datasheetFloatingNumeric(type)&&value.number==0&&std::signbit(value.number))throw linaccess::VbaRuntimeError(3251,"Negative-zero floating storage is not validated");
     (void)linaccess::sqlFieldValue(value,type);
     return value;
 }
@@ -7093,7 +7106,7 @@ bool AccessFormPreview::commitControl(const QString& name) {
                     const int field=columnIndex(control.controlSource,dataColumns_);
                     const auto raw=type=="DECIMAL_EXACT"?
                         boundFieldSqlValue(*typed,dataColumns_.value(field),type):linaccess::sqlFieldValue(*typed,type);
-                    const auto rawText=linaccess::qtFieldText(raw,type);
+                    const auto rawText=datasheetTypedText(raw,type);
                     const QSignalBlocker blocked(widget.data());QScopedValueRollback<bool> loading(loading_,true);
                     setText(widget.data(),rawText,raw.isNull());
                     widget->setProperty("la_null",raw.isNull());
