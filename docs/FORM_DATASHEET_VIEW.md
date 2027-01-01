@@ -1462,3 +1462,20 @@ Native tests check the unchanged selected substring, a modified pending
 field, independent physical reads and the ordinary Escape record undo.
 A refused numeric edit keeps its actual editor and unsaved input, with
 no Find dialog or physical write; Escape restores the original value.
+
+
+## Single literal text replacement
+
+Ctrl+H and RunCommand acCmdReplace (29) open the native Find and
+Replace dialog in a proved writable form datasheet. This initial lane
+offers visible writable plain bound TextBox fields. Find selects an
+actual matching record; Replace updates the current matching field via
+the native typed field edit and ordinary record save. No direct SQL
+replacement bypasses form validation. The synthetic test uses both actual
+shortcut and VBA command, checks a changed physical row, and verifies
+that a non-match and neighboring fields remain unchanged. A rejected
+physical CHECK retains the ordinary correction draft without a write;
+Escape restores the stored value. A read-only native form refuses Replace.
+Whole-form scope, Replace All, lookup fields, formatted/wildcard
+replacement and exact Windows Access 11 event timing are not claimed.
+[Access 2003 RunCommand](https://learn.microsoft.com/en-us/previous-versions/office/developer/office-2003/aa221579(v=office.11)).

@@ -53,6 +53,8 @@
 #include "native_cell_zoom.hpp"
 #include "native_tab_style.hpp"
 #include "native_find_value.hpp"
+#include "native_table_find.hpp"
+#include "native_text_replace.hpp"
 #include "native_find_record_arguments.hpp"
 #include <QVariantMap>
 #include <QSqlIndex>
@@ -2630,6 +2632,7 @@ public:
     void pasteAppendRecord() { commandDocument().pasteAppendRecord(); }
     void zoomField() { if(!commandDocument().zoomFocusedText()) throw linaccess::VbaRuntimeError(2046,"Zoom is unavailable in the active control"); }
     void findRecords() { commandDocument().openFindDialog(); }
+    void replaceRecords() { commandDocument().openReplaceDialog(); }
     void repeatFind(bool requireValidation=false) { commandDocument().repeatFind(requireValidation); }
     void sortRecords(bool descending) {
         auto& document=commandDocument();
@@ -3034,6 +3037,7 @@ linaccess::VbaValue dispatchPreviewDocumentCommand(AccessFormPreview& preview,st
         else if (code==281 || code==282) host.switchFormView(code==282?2:0);
         else if (code==18) host.refreshRecords();
         else if (code==28) host.gotoRecord(5);
+        else if (code==29) host.replaceRecords();
         else if (code==30) host.findRecords();
         else if (code==341) host.repeatFind();
         else if (code==179) host.zoomField();
@@ -8608,6 +8612,104 @@ void AccessFormPreview::openFindDialog() {
     });
     dialog->show(); dialog->activateWindow(); query->setFocus(); query->selectAll();
 }
+void AccessFormPreview::openReplaceDialog() {
+    using linaccess::VbaRuntimeError;
+    ++nativeExecutionDepth();const auto execution=qScopeGuard([]{--nativeExecutionDepth();disposeClosedForms();});
+    if(layout_.kind!=linaccess::AccessDocumentKind::Form||!directTable_||!dataSourceAvailable_||dataTruncated_||
+       !property("la_form_datasheet_active").toBool()||!formDatasheetEditableCurrent()||currentRecordIndex_<1||recordSelected_)
+        throw VbaRuntimeError(2046,"Ersetzen erfordert ein bearbeitbares Formular-Datenblatt.");
+    QPointer<QTableView> grid=findChild<QTableView*>("access-form-datasheet",Qt::FindDirectChildrenOnly);
+    QPointer<FormDatasheetModel> model=grid?dynamic_cast<FormDatasheetModel*>(grid->model()):nullptr;
+    if(!grid||!model||!grid->isVisible())throw VbaRuntimeError(2046,"Kein bearbeitbares Datenblatt.");
+    QString initialText;
+    if(auto* editor=qobject_cast<QLineEdit*>(QApplication::focusWidget());editor&&grid->viewport()->isAncestorOf(editor)) {
+        auto* delegate=dynamic_cast<FormDatasheetDelegate*>(grid->itemDelegate());
+        const auto cell=editor->property("la_form_datasheet_cell_index").value<QPersistentModelIndex>();
+        if(!delegate||!cell.isValid()||cell!=grid->currentIndex())throw VbaRuntimeError(2046,"Kein bearbeitbares aktuelles Feld.");
+        if(editor->echoMode()==QLineEdit::Normal)initialText=editor->selectedText();
+        if(delegate->finishCellEditor(editor,grid)!=FormDatasheetDelegate::CellFinish::Accepted)return;
+    }
+    if(!commitControls()||closed_||openCancelled_||!grid||!model||grid->model()!=model||formDatasheetHasTransientEditor(*grid))return;
+    if(auto* existing=findChild<QDialog*>("access-form-replace-dialog",Qt::FindDirectChildrenOnly);existing&&existing->isVisible()) {
+        existing->raise();existing->activateWindow();return;
+    }
+    QVector<QPair<QString,int>> fields;QMap<int,QString> names;
+    for(int visual=0;visual<grid->horizontalHeader()->count();++visual) {
+        const int col=grid->horizontalHeader()->logicalIndex(visual);
+        if(col<0||grid->isColumnHidden(col))continue;
+        const auto cell=model->index(currentRecordIndex_-1,col);
+        if(!model->plainTextColumn(cell)||!(cell.flags()&Qt::ItemIsEditable))continue;
+        fields.append({model->headerData(col,Qt::Horizontal,Qt::DisplayRole).toString(),col});
+        names.insert(col,model->columnNames().value(col));
+    }
+    if(fields.isEmpty())throw VbaRuntimeError(2046,"Kein sichtbares bearbeitbares Textfeld.");
+    const auto source=layout_.recordSource,table=physicalFormTable_;
+    const QPointer<AccessFormPreview> self(this);
+    auto resolve=[self,grid,model,names,source,table](int col)->QModelIndex {
+        if(!self||!grid||!model||self->closed_||self->openCancelled_||self->layout_.recordSource!=source||
+           self->physicalFormTable_!=table||!self->property("la_form_datasheet_active").toBool()||
+           !self->formDatasheetEditableCurrent()||self->recordSelected_||self->currentRecordIndex_<1||
+           grid->model()!=model||!grid->isVisible()||!names.contains(col)||grid->isColumnHidden(col)||
+           model->columnNames().value(col)!=names.value(col)||formDatasheetHasTransientEditor(*grid))
+            throw VbaRuntimeError(2046,"Kein bearbeitbares aktuelles Textfeld.");
+        const auto cell=model->index(self->currentRecordIndex_-1,col);
+        if(!model->plainTextColumn(cell)||!(cell.flags()&Qt::ItemIsEditable))
+            throw VbaRuntimeError(2046,"Kein bearbeitbares aktuelles Textfeld.");
+        return cell;
+    };
+    auto fieldName=[self,names](int col)->QString {
+        if(!self||!names.contains(col))throw VbaRuntimeError(2046,"Kein bearbeitbares Textfeld.");
+        for(const auto& control:self->layout_.controls)
+            if(control.name==names.value(col)) {
+                const auto index=columnIndex(control.controlSource,self->dataColumns_);
+                if(index>=0&&linaccess::nativeFindTextType(self->dataTypes_.value(self->dataColumns_[index].toCaseFolded())))return self->dataColumns_[index];
+            }
+        throw VbaRuntimeError(3265,"Textfeld nicht mehr verfügbar.");
+    };
+    linaccess::NativeTableFindArguments initial;
+    initial.column=names.contains(grid->currentIndex().column())?grid->currentIndex().column():fields.front().second;
+    initial.text=initialText;initial.mode=1;initial.direction=2;
+    auto* dialog=linaccess::nativeTableFindDialog(this,fields,{},initial,
+        [self,resolve,fieldName](linaccess::NativeTableFindArguments arguments)->QString {
+            if(!self)return {};
+            (void)resolve(arguments.column);
+            const auto field=fieldName(arguments.column);
+            return self->findNextRecord(arguments.text,field,arguments.mode,arguments.sensitive,0,false,arguments.direction);
+        },
+        [self,grid,model,resolve,fieldName](linaccess::NativeTableFindArguments arguments,QString replacement)->QString {
+            if(!self||!grid||!model)return {};
+            ++nativeExecutionDepth();const auto execution=qScopeGuard([]{--nativeExecutionDepth();disposeClosedForms();});
+            if(self->findingRecord_||self->recordCommandRunning_||!self->commitControls())return "Ersetzen abgebrochen.";
+            const auto cell=resolve(arguments.column);
+            const auto field=fieldName(arguments.column);
+            const auto identity=self->rowIds_.value(cell.row());
+            if(identity.isNull())throw VbaRuntimeError(2046,"Kein gespeicherter Datensatz.");
+            auto current=model->rawValue(cell.row(),cell.column());
+            if(current.isNull())return "Der aktuelle Feldwert stimmt nicht mit dem Suchwert überein.";
+            const auto output=linaccess::replaceNativeText(current.toString(),arguments.text,replacement,arguments.mode,
+                arguments.sensitive?Qt::CaseSensitive:Qt::CaseInsensitive,false);
+            if(!output.matched)return "Der aktuelle Feldwert stimmt nicht mit dem Suchwert überein.";
+            if(!model->setData(cell,output.value,Qt::EditRole)||!self||!grid||!model)
+                return "Feldänderung abgebrochen.";
+            if(!self->saveRecord()||!self||self->closed_||self->openCancelled_)
+                return "Speichern abgebrochen.";
+            if(self->currentRecordIndex_<1||self->rowIds_.value(self->currentRecordIndex_-1)!=identity)
+                throw VbaRuntimeError(2501,"Der Datensatz wurde während des Speicherns geändert.");
+            const auto selected=resolve(arguments.column);
+            if(grid->selectionModel()) {
+                const QSignalBlocker blocked(grid->selectionModel());
+                grid->selectionModel()->setCurrentIndex(selected,QItemSelectionModel::ClearAndSelect);
+                grid->scrollTo(selected);
+            }
+            self->syncFormDatasheetSelection();
+            self->findState_.text=arguments.text;self->findState_.field=field;self->findState_.mode=arguments.mode;
+            self->findState_.sensitive=arguments.sensitive;self->findState_.direction=arguments.direction;
+            self->findState_.formatted=false;self->findState_.wildcards=false;self->findState_.value.reset();
+            self->findState_.formatControl.clear();self->findState_.advance=true;
+            return "Feldwert ersetzt.";
+        },{},false);
+    if(dialog){dialog->setObjectName("access-form-replace-dialog");connect(this,&QDialog::finished,dialog,&QDialog::reject);}
+}
 QString AccessFormPreview::findNextRecord(QString text,QString field,int mode,bool caseSensitive,int origin,bool requireValidation,int direction,std::optional<linaccess::VbaValue> sought,bool formatted,QString formatControl,bool wildcards) {
     using linaccess::VbaRuntimeError;
     ++nativeExecutionDepth(); const auto execution=qScopeGuard([] { --nativeExecutionDepth(); disposeClosedForms(); });
@@ -8995,6 +9097,7 @@ bool AccessFormPreview::handleDocumentKey(QKeyEvent* event) {
         }
         if (event->key()==Qt::Key_F4 && modifiers==Qt::ShiftModifier) { repeatFind(); return true; }
         if (event->key()==Qt::Key_F && modifiers==Qt::ControlModifier) { openFindDialog(); return true; }
+        if (event->key()==Qt::Key_H && modifiers==Qt::ControlModifier) { openReplaceDialog(); return true; }
         if (event->key()==Qt::Key_C && modifiers==Qt::ControlModifier && recordSelected_) {
             (void)dispatchPreviewDocumentCommand(*this,"runcommand",{linaccess::VbaValue::numeric(190)}); return true;
         }

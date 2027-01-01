@@ -201,6 +201,7 @@ private:
     bool commitControls();
     bool zoomFocusedText();
     void openFindDialog();
+    void openReplaceDialog();
     QString findNextRecord(QString text,QString field,int mode,bool caseSensitive,int origin=0,bool requireValidation=false,int direction=2,std::optional<linaccess::VbaValue> value={},bool formatted=false,QString formatControl={},bool wildcards=false);
     void repeatFind(bool requireValidation=false);
     void selectRecord(int target);

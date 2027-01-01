@@ -36,13 +36,14 @@ inline QString nativeVisibleFindText(const QAbstractItemView& view,const QModelI
 inline QDialog* nativeTableFindDialog(QWidget* owner,const QVector<QPair<QString,int>>& columns,const QMap<int,QString>& typedHints,
                                      NativeTableFindArguments initial,std::function<QString(NativeTableFindArguments)> search,
                                      std::function<QString(NativeTableFindArguments,QString)> replace={},
-                                     std::function<QString(NativeTableFindArguments,QString)> replaceAll={}) {
+                                     std::function<QString(NativeTableFindArguments,QString)> replaceAll={},
+                                     bool allowAllFields=true) {
     auto* dialog=new QDialog(owner);
     dialog->setObjectName(replace ? "native-table-replace-dialog" : "native-table-find-dialog"); dialog->setWindowTitle(replace ? "Suchen und Ersetzen" : "Suchen"); dialog->setAttribute(Qt::WA_DeleteOnClose);
     auto* box=new QVBoxLayout(dialog); auto* fields=new QFormLayout;
     auto* text=new QLineEdit(dialog); text->setObjectName("native-table-find-text"); text->setMaxLength(std::numeric_limits<int>::max()); text->setText(initial.text);
     auto* scope=new QComboBox(dialog); scope->setObjectName("native-table-find-field");
-    if(initial.formatted || typedHints.size()<columns.size()) scope->addItem(initial.formatted ? "Alle sichtbaren Felder" : "Alle sichtbaren Textfelder",-1);
+    if(allowAllFields&&(initial.formatted || typedHints.size()<columns.size())) scope->addItem(initial.formatted ? "Alle sichtbaren Felder" : "Alle sichtbaren Textfelder",-1);
     for(const auto& column:columns) scope->addItem(column.first,column.second);
     const int selected=scope->findData(initial.column); if(selected>=0) scope->setCurrentIndex(selected);
     auto* match=new QComboBox(dialog); match->setObjectName("native-table-find-match"); match->addItems({"Teil des Feldinhalts","Ganzes Feld","Feldanfang"}); match->setCurrentIndex(initial.mode);
@@ -60,15 +61,15 @@ inline QDialog* nativeTableFindDialog(QWidget* owner,const QVector<QPair<QString
     auto* formatted=new QCheckBox("Formatierte Anzeige durchsuchen",dialog);formatted->setObjectName("native-table-find-formatted");formatted->setChecked(!replace && initial.formatted);formatted->setVisible(!replace);box->addWidget(formatted);
     auto* wildcards=new QCheckBox("Platzhalter verwenden (* ? # [ ])",dialog);wildcards->setObjectName("native-table-find-wildcards");wildcards->setChecked(!replace && initial.wildcards);wildcards->setVisible(!replace);box->addWidget(wildcards);
     auto* hint=new QLabel(dialog); hint->setObjectName("native-table-find-hint"); hint->setWordWrap(true); box->addWidget(hint);
-    const auto updateField=[scope,match,sensitive,hint,typedHints,formatted,wildcards,replacing=bool(replace)] {
+    const auto updateField=[scope,match,sensitive,hint,typedHints,formatted,wildcards,replacing=bool(replace),bulk=bool(replaceAll)] {
         const auto column=scope->currentData().toInt(); const bool exact=!formatted->isChecked() && !wildcards->isChecked() && typedHints.contains(column);
         if(exact) match->setCurrentIndex(1);
         match->setEnabled(!exact); sensitive->setEnabled(!exact);
-        hint->setText(wildcards->isChecked() ? QStringLiteral("Platzhalter: * beliebig, ? ein Zeichen, # Ziffer, [abc] Zeichenklasse.") : formatted->isChecked() ? QStringLiteral("Die tatsächlich formatierte Zellanzeige wird wörtlich durchsucht.") : exact ? typedHints.value(column) : replacing ? (column<0 ? QStringLiteral("Alle ersetzen: sichtbare Textfelder ohne Primärschlüssel und berechnete Felder. Jedes Vorkommen wird wörtlich ersetzt.") : QStringLiteral("Text wird wörtlich ersetzt: aktuell erstes Vorkommen, Alle ersetzt jedes Vorkommen.")) : QStringLiteral("Text wird wörtlich gesucht."));
+        hint->setText(wildcards->isChecked() ? QStringLiteral("Platzhalter: * beliebig, ? ein Zeichen, # Ziffer, [abc] Zeichenklasse.") : formatted->isChecked() ? QStringLiteral("Die tatsächlich formatierte Zellanzeige wird wörtlich durchsucht.") : exact ? typedHints.value(column) : replacing ? (!bulk ? QStringLiteral("Text wird im aktuellen Feld wörtlich ersetzt.") : column<0 ? QStringLiteral("Alle ersetzen: sichtbare Textfelder ohne Primärschlüssel und berechnete Felder. Jedes Vorkommen wird wörtlich ersetzt.") : QStringLiteral("Text wird wörtlich ersetzt: aktuell erstes Vorkommen, Alle ersetzt jedes Vorkommen.")) : QStringLiteral("Text wird wörtlich gesucht."));
     };
     QObject::connect(wildcards,&QCheckBox::toggled,dialog,[updateField] {updateField();});
     QObject::connect(scope,&QComboBox::currentIndexChanged,dialog,[updateField](int) { updateField(); }); updateField();
-    QObject::connect(formatted,&QCheckBox::toggled,dialog,[scope,updateField,hasText=typedHints.size()<columns.size()](bool checked) {int all=scope->findData(-1);if(checked && all<0) {scope->insertItem(0,"Alle sichtbaren Felder",-1);all=0;}if(!checked && !hasText && all>=0) scope->removeItem(all);else if(all>=0) scope->setItemText(all,checked ? "Alle sichtbaren Felder" : "Alle sichtbaren Textfelder");updateField();});
+    QObject::connect(formatted,&QCheckBox::toggled,dialog,[scope,updateField,allowAllFields,hasText=typedHints.size()<columns.size()](bool checked) {if(!allowAllFields){updateField();return;}int all=scope->findData(-1);if(checked && all<0) {scope->insertItem(0,"Alle sichtbaren Felder",-1);all=0;}if(!checked && !hasText && all>=0) scope->removeItem(all);else if(all>=0) scope->setItemText(all,checked ? "Alle sichtbaren Felder" : "Alle sichtbaren Textfelder");updateField();});
     auto* result=new QLabel(dialog); result->setObjectName("native-table-find-result"); result->setWordWrap(true); box->addWidget(result);
     auto* buttons=new QHBoxLayout; auto* next=new QPushButton("&Weitersuchen",dialog); next->setObjectName("native-table-find-next"); next->setDefault(true);
     auto* close=new QPushButton("&Schließen",dialog); close->setObjectName("native-table-find-close"); buttons->addWidget(next); buttons->addWidget(close); box->addLayout(buttons);
