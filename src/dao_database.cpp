@@ -1172,6 +1172,7 @@ public:
         if (key=="seek") return VbaArgumentSignature{{"Comparison","Key1","Key2","Key3","Key4","Key5","Key6","Key7","Key8","Key9","Key10"},2};
         if (key=="getrows") return VbaArgumentSignature{{"NumRows"},0};
         if (key=="openrecordset") return VbaArgumentSignature{{"Type"},0};
+        if (key=="requery") return VbaArgumentSignature{{"NewQueryDef"},0};
         if (key=="fields") return VbaArgumentSignature{{"Index"},0};
         return {};
     }
@@ -1672,7 +1673,11 @@ public:
             if(!recordsetType_) throw VbaRuntimeError(3251,"DAO: Frozen form cursor has no proven Recordset.Type");
             return VbaValue::integer(static_cast<std::int16_t>(*recordsetType_));
         }
-        require(args.empty(), "DAO: Unexpected Recordset arguments");
+        if(key=="requery"&&!args.empty()) {
+            if(args.size()!=1)throw VbaRuntimeError(450,"DAO: Requery accepts one optional QueryDef");
+            if(args[0].kind!=VbaValue::Kind::Missing){requeryWithDefinition(args[0]);return {};}
+        }
+        require(args.empty()||(key=="requery"&&args.size()==1&&args[0].kind==VbaValue::Kind::Missing), "DAO: Unexpected Recordset arguments");
         if(key=="validationrule" || key=="validationtext") {
             if(frozen_ || queryBased_ || !table_ || recordsetType_!=1)throw VbaRuntimeError(3251,"DAO: Record validation metadata requires a physical table-type Recordset");
             checkPhysicalSource();return nativeRecordValidationProperty(db_,source_,key=="validationtext");
@@ -2041,6 +2046,7 @@ public:
         changed_.insert(index);
     }
 private:
+    void requeryWithDefinition(const VbaValue& definition);
     void checkDerivedSource() const {
         // A derived snapshot recompiles and prepares the original read
         // query. It does not reuse the physical write predicate or row IDs;
@@ -3141,6 +3147,7 @@ public:
     }
 private:
     friend class QueryParameter;
+    friend class Recordset;
     friend class QueryParameters;
     friend class QueryDefinitions;
     friend class Database;
@@ -3481,6 +3488,65 @@ private:
     quint64 namedGeneration_{};
     std::shared_ptr<WorkspaceState> workspace_;
 };
+void Recordset::requeryWithDefinition(const VbaValue& definition) {
+    if(definition.kind!=VbaValue::Kind::Object||!definition.object)throw VbaRuntimeError(13,"DAO: Requery requires a QueryDef object");
+    const auto query=std::dynamic_pointer_cast<QueryDefinition>(definition.object);
+    if(!query)throw VbaRuntimeError(13,"DAO: Requery requires a native QueryDef");
+    if(frozen_||!recordsetType_||(*recordsetType_!=2&&*recordsetType_!=4)||queryDefinitionSource_.isNull()||queryPlan_.parameters.isEmpty())
+        throw VbaRuntimeError(3251,"DAO: Replacement parameters require a query-backed dynaset or snapshot");
+    checkTransaction();if(table_)checkPhysicalSource();
+    if(mode_!=Mode::Browse)throw VbaRuntimeError(3219,"DAO: Pending edit");
+    if(data_->cursors.size()!=1)throw VbaRuntimeError(3251,"DAO: Requery with new parameters requires an unshared native cursor");
+    if(query->workspace_.get()!=data_->workspace.get()||query->db_.connectionName()!=db_.connectionName())
+        throw VbaRuntimeError(3420,"DAO: Requery source belongs to a different project");
+    query->refresh();
+    const auto name=query->name_.isEmpty()?query->source_.left(256):query->name_;
+    if(!query->originalOverrideValues_.isEmpty()||(!query->owned_&&!query->name_.isEmpty())||query->source_!=queryDefinitionSource_||!openingName_||*openingName_!=name)
+        throw VbaRuntimeError(3251,"DAO: Requery replacement must be the same authored query definition");
+    // Independently open the new parameter set using the unchanged checked
+    // QueryDef path. Do not alter the original cursor if binding, schema,
+    // result type or source proof is unavailable.
+    std::vector<VbaValue> options{VbaValue::integer(static_cast<std::int16_t>(*recordsetType_))};
+    if(strictReadOnly_)options.push_back(VbaValue::integer(4));
+    auto replacement=std::dynamic_pointer_cast<Recordset>(query->member("OpenRecordset",options).object);
+    if(!replacement)throw VbaRuntimeError(3251,"DAO: Requery replacement cursor unavailable");
+    const auto closeReplacement=qScopeGuard([&]{try{(void)replacement->member("Close",{});}catch(const std::exception&) {}});
+    const auto sameReadTypes=[&]{
+        if(replacement->data_->types==data_->types)return true;
+        if(table_||replacement->table_||(!exactReadParameters_&&!replacement->exactReadParameters_))return false;
+        // The general query result stores a sparse explicit-type map, but
+        // the exact physical bound read records every projected declaration.
+        // Independently prepare both read plans and compare their actual
+        // field names, types and origins before accepting that representation
+        // difference. Do not equate unrelated or unproven column types.
+        const auto oldPlan=exactReadParameters_?checkedBoundParameterReadPlan(db_,queryPlan_,*exactReadParameters_):queryPlan_;
+        const auto newPlan=replacement->exactReadParameters_?checkedBoundParameterReadPlan(db_,replacement->queryPlan_,*replacement->exactReadParameters_):replacement->queryPlan_;
+        QVector<QString> oldTypes,newTypes;QVector<QPair<QString,QString>> oldOrigins,newOrigins;
+        const auto oldColumns=accessQueryColumns(db_,oldPlan,&oldTypes,&oldOrigins),newColumns=accessQueryColumns(db_,newPlan,&newTypes,&newOrigins);
+        if(oldColumns!=data_->columns||newColumns!=oldColumns||oldTypes!=newTypes||oldOrigins!=newOrigins||oldOrigins!=data_->fieldOrigins||newOrigins!=replacement->data_->fieldOrigins||oldTypes.size()!=oldColumns.size())return false;
+        QSet<QString> seen;
+        for(int i=0;i<oldColumns.size();++i){
+            const auto key=oldColumns[i].toCaseFolded(),type=oldTypes[i];
+            if(seen.contains(key)||type.isEmpty()||oldOrigins.value(i).first.isEmpty()||oldOrigins.value(i).second.isEmpty())return false;seen.insert(key);
+            for(const auto& actual:{data_->types.value(key),replacement->data_->types.value(key)})if(!actual.isEmpty()&&actual!=type)return false;
+        }
+        for(auto it=data_->types.cbegin();it!=data_->types.cend();++it)if(!seen.contains(it.key()))return false;
+        for(auto it=replacement->data_->types.cbegin();it!=replacement->data_->types.cend();++it)if(!seen.contains(it.key()))return false;
+        return true;
+    };
+    if(replacement->source_!=source_||replacement->table_!=table_||replacement->queryBased_!=queryBased_||replacement->readOnly_!=readOnly_||replacement->strictReadOnly_!=strictReadOnly_||
+       replacement->recordsetType_!=recordsetType_||replacement->tableGeneration_!=tableGeneration_||replacement->authorSchemaVersion_!=authorSchemaVersion_||
+       replacement->queryProjection_!=queryProjection_||replacement->queryOutputNames_!=queryOutputNames_||replacement->queryOrdering_!=queryOrdering_||
+       replacement->data_->columns!=data_->columns||!sameReadTypes()||replacement->data_->fieldOrigins!=data_->fieldOrigins||
+       replacement->queryPlan_.source!=queryPlan_.source||replacement->queryPlan_.sql!=queryPlan_.sql)
+        throw VbaRuntimeError(3251,"DAO: Requery replacement would change the proven cursor source");
+    const auto oldBindings=bindings_;const auto oldPredicate=queryWhere_;const auto oldExact=exactReadParameters_;bool complete=false;
+    // reload() already rolls back the cursor's data/bookmarks on failure;
+    // restore the opening parameter state as well.
+    const auto restore=qScopeGuard([&]{if(!complete){bindings_=oldBindings;queryWhere_=oldPredicate;exactReadParameters_=oldExact;}});
+    bindings_=replacement->bindings_;queryWhere_=replacement->queryWhere_;exactReadParameters_=replacement->exactReadParameters_;
+    reload();complete=true;
+}
 VbaValue copyRecordsetQueryDefinition(QSqlDatabase db,const QString& source) {
     return VbaValue::reference(std::make_shared<QueryDefinition>(std::move(db),source));
 }

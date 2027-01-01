@@ -1208,7 +1208,9 @@ void testEditableParameterizedQueryDef() {
     auto snapshot=q->member("OpenRecordset",{VbaValue::integer(4)}).object;assert(!snapshot->member("Updatable",{}).truthy()&&snapshot->item("id").asNumber()==2);
     snapshot->member("MoveNext",{});assert(snapshot->item("id").asNumber()==1&&snapshot->item("amount").currencyUnits==9007199254740993LL);snapshot->member("MoveNext",{});assert(snapshot->member("EOF",{}).truthy());snapshot->member("Close",{});
     auto locked=q->member("OpenRecordset",{VbaValue::integer(2),VbaValue::integer(4)}).object;assert(!locked->member("Updatable",{}).truthy());locked->member("Close",{});
+    auto namedRebind=q->member("OpenRecordset",{}).object;assert(namedRebind->item("id").asNumber()==2);
     parameter(q,"p",VbaValue::longInteger(8));auto other=q->member("OpenRecordset",{}).object;assert(other->member("Updatable",{}).truthy()&&other->item("id").asNumber()==3);
+    namedRebind->member("Requery",{VbaValue::reference(q)});assert(namedRebind->item("id").asNumber()==3&&namedRebind->member("Updatable",{}).truthy());namedRebind->member("Close",{});
     cursor->member("Requery",{});assert(cursor->item("id").asNumber()==2); // Original opening parameters.
     auto clone=cursor->member("Clone",{}).object;clone->member("MoveFirst",{});clone->member("Edit",{});clone->assignItem("amount",VbaValue::currency(9007199254740995LL));clone->member("Update",{});
     assert(cursor->item("amount").currencyUnits==9007199254740995LL);
@@ -1224,8 +1226,34 @@ void testEditableParameterizedQueryDef() {
     assert(exactOrigin->member("SourceTable",{}).asText()=="write_params"&&exactOrigin->member("SourceField",{}).asText()=="amount");
     auto highReadonly=money->member("OpenRecordset",{VbaValue::integer(2),VbaValue::integer(4)}).object;assert(!highReadonly->member("Updatable",{}).truthy()&&highReadonly->item("amount").currencyUnits==9007199254740995LL);highReadonly->member("Close",{});
     parameter(money,"moneyValue",VbaValue::currency(9007199254740993LL));auto adjacent=money->member("OpenRecordset",{}).object;assert(adjacent->item("id").asNumber()==1&&adjacent->item("amount").currencyUnits==9007199254740993LL);adjacent->member("Close",{});
-    high->member("Requery",{});assert(high->item("id").asNumber()==2);high->assign("Filter",VbaValue::string("id=2"));high->assign("Sort",VbaValue::string("id DESC"));
-    auto highClone=high->member("Clone",{}).object;auto highDerived=highClone->member("OpenRecordset",{VbaValue::integer(4)}).object;
+    high->member("Requery",{});assert(high->item("id").asNumber()==2);
+    // Explicit QueryDef replacement changes the parameter values of this
+    // same cursor, including transitions between ordinary and exact binding.
+    const auto priorBookmark=high->member("Bookmark",{});
+    high->member("Requery",{VbaValue::reference(money)});assert(high->item("id").asNumber()==1&&high->item("amount").currencyUnits==9007199254740993LL);
+    bool obsoleteBookmarkRefused=false;try{high->assign("Bookmark",priorBookmark);}catch(const VbaRuntimeError&){obsoleteBookmarkRefused=true;}assert(obsoleteBookmarkRefused&&high->item("id").asNumber()==1);
+    auto refreshedSnapshot=money->member("OpenRecordset",{VbaValue::integer(4)}).object;
+    parameter(money,"moneyValue",VbaValue::currency(30000LL));high->member("Requery",{VbaValue::reference(money)});assert(high->member("Updatable",{}).truthy()&&high->item("id").asNumber()==3);
+    refreshedSnapshot->member("Requery",{VbaValue::reference(money)});assert(!refreshedSnapshot->member("Updatable",{}).truthy()&&refreshedSnapshot->item("id").asNumber()==3);
+    parameter(money,"moneyValue",VbaValue::currency(9007199254740995LL));refreshedSnapshot->member("Requery",{VbaValue::reference(money)});assert(!refreshedSnapshot->member("Updatable",{}).truthy()&&refreshedSnapshot->item("id").asNumber()==2&&refreshedSnapshot->item("amount").currencyUnits==9007199254740995LL);refreshedSnapshot->member("Close",{});
+    high->member("Requery",{VbaValue::reference(money)});assert(high->item("id").asNumber()==2&&high->item("amount").currencyUnits==9007199254740995LL);
+    high->member("Requery",{VbaValue::missing()});assert(high->item("id").asNumber()==2);
+    auto unset=database->member("CreateQueryDef",{VbaValue::string(""),money->member("SQL",{})}).object;
+    error([&]{high->member("Requery",{VbaValue::reference(unset)});},3061);assert(high->item("id").asNumber()==2);
+    auto different=database->member("CreateQueryDef",{VbaValue::string(""),VbaValue::string("PARAMETERS p LONG; SELECT id FROM write_params WHERE id=p")}).object;parameter(different,"p",VbaValue::longInteger(1));
+    error([&]{high->member("Requery",{VbaValue::reference(different)});},3251);assert(high->item("id").asNumber()==2);
+    {
+        auto foreign=QSqlDatabase::addDatabase("QSQLITE","dao-parameter-requery-foreign");foreign.setDatabaseName(":memory:");assert(foreign.open());QSqlQuery otherSql(foreign);
+        assert(otherSql.exec("CREATE TABLE write_params(id INTEGER PRIMARY KEY,amount CURRENCY_TICKS)"));otherSql.finish();
+        auto otherDatabase=makeDaoDatabase(foreign);auto foreignQuery=otherDatabase->member("CreateQueryDef",{VbaValue::string(""),money->member("SQL",{})}).object;
+        parameter(foreignQuery,"moneyValue",VbaValue::currency(9007199254740995LL));error([&]{high->member("Requery",{VbaValue::reference(foreignQuery)});},3420);assert(high->item("id").asNumber()==2);foreignQuery->member("Close",{});
+    }
+    QSqlDatabase::removeDatabase("dao-parameter-requery-foreign");
+    error([&]{high->member("Requery",{VbaValue::longInteger(1)});},13);error([&]{high->member("Requery",{VbaValue::reference(money),VbaValue::reference(money)});},450);
+    high->member("Edit",{});high->assignItem("amount",VbaValue::currency(1234));error([&]{high->member("Requery",{VbaValue::reference(money)});},3219);assert(high->item("amount").currencyUnits==1234);high->member("CancelUpdate",{});
+    high->assign("Filter",VbaValue::string("id=2"));high->assign("Sort",VbaValue::string("id DESC"));
+    auto highClone=high->member("Clone",{}).object;error([&]{high->member("Requery",{VbaValue::reference(money)});},3251);assert(high->item("id").asNumber()==2);
+    auto highDerived=highClone->member("OpenRecordset",{VbaValue::integer(4)}).object;
     assert(highDerived->item("id").asNumber()==2&&highDerived->item("amount").currencyUnits==9007199254740995LL);highDerived->member("Close",{});highClone->member("Close",{});
     error([&]{high->member("CopyQueryDef",{});},3251);
     high->member("Edit",{});high->assignItem("amount",VbaValue::currency(9007199254740997LL));high->member("Update",{});
@@ -1254,9 +1282,12 @@ void testEditableParameterizedQueryDef() {
     Host host(db);const auto result=executeVbaProcedure(R"VBA(Sub EditParameterQuery()
 Dim q As DAO.QueryDef, r As DAO.Recordset
 Set q=CurrentDb.CreateQueryDef("","PARAMETERS p LONG; SELECT id,label FROM write_params WHERE id=p")
-q.Parameters("p").Value=3
+q.Parameters("p").Value=1
 Set r=q.OpenRecordset(dbOpenDynaset)
 If Not r.Updatable Then Err.Raise 5
+q.Parameters("p").Value=3
+r.Requery NewQueryDef:=q
+If r!id<>3 Then Err.Raise 5
 r.Edit
 r!label="updated"
 r.Update

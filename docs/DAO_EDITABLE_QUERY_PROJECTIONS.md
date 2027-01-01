@@ -65,5 +65,28 @@ query anew: unrelated DDL does not disable that existing read path, but a
 removed required field is refused. This is a conservative native proof
 boundary, not a claim of exact Access behavior.
 Filtered AddNew, general parameter expressions, joined writes, exact Access 11.0
-error parity and NewQueryDef Requery arguments remain open. See [DAO Recordset.Requery](https://learn.microsoft.com/en-us/office/client-developer/access/desktop-database-reference/recordset-requery-method-dao)
+error parity and general replacement of a different query source remain open.
+See [DAO Recordset.Requery](https://learn.microsoft.com/en-us/office/client-developer/access/desktop-database-reference/recordset-requery-method-dao)
 for the original-parameter behavior when no replacement query is supplied.
+
+### Requery with a replacement QueryDef object
+
+A checked authored parameterized dynaset or snapshot can now receive its
+original QueryDef SQL/name/project with new parameter values through
+`Recordset.Requery(NewQueryDef)`. It first opens an independent genuine native
+cursor to validate the replacement's source, result shape, type, field origins
+and write policy, then transfers only the checked opening bindings and
+predicate/read proof and reloads the existing cursor. A failed replacement
+retains the old values and records. Parameterless Requery is unchanged.
+
+The general and exact Currency read lanes can have different sparse internal
+type maps, so a change between them is allowed only after independently preparing
+both actual outputs and proving identical ordered field names, declarations and
+origins. Types are not guessed or coerced. Tests exercise both directions in
+actual dynasets and snapshots, existing bookmark invalidation, named and
+temporary QueryDefs, missing parameters and invalid source/project/argument
+choices, an uncommitted edit, clone restriction and a real VBA named Requery
+argument. The native scope does not yet recreate a cursor from different SQL
+or a different record source, nor change an existing cursor's write policy.
+Requery with replacement parameters on an actively shared clone is still
+refused. These boundaries are explicit, not a complete Access 11.0 oracle.
