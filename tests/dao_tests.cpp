@@ -1191,6 +1191,98 @@ End Function)VBA","EditStarQuery",host);
     assert(sql.exec("SELECT score,label FROM query_edit_rows WHERE id=1") && sql.next() && sql.value(0).toInt()==12 && sql.value(1).toString()=="defined");sql.finish();
 }
 
+void testEditableParameterizedQueryDef() {
+    using namespace linaccess;
+    auto db=QSqlDatabase::addDatabase("QSQLITE","dao-editable-parameters");db.setDatabaseName(":memory:");assert(db.open());
+    QSqlQuery sql(db);assert(sql.exec("CREATE TABLE write_params(id INTEGER PRIMARY KEY,group_code INTEGER,label TEXT,amount CURRENCY_TICKS,stamped DATETIME,flag BOOLEAN)"));
+    assert(sql.exec("CREATE TABLE _la_objects(kind TEXT,name TEXT,definition TEXT,PRIMARY KEY(kind,name))"));
+    assert(sql.exec("INSERT INTO write_params VALUES(1,7,'O''Brien',9007199254740993,'2026-01-03 00:00:00',-1),(2,7,'O''Brien',10000,'2026-01-04 00:00:00',-1),(3,8,'O''Brien',30000,'2026-01-04 00:00:00',0),(4,7,'other',-9223372036854775808,'2026-01-04 00:00:00',0),(5,7,'O''Brien',50000,'2025-12-31 00:00:00',-1)"));sql.finish();
+    auto database=makeDaoDatabase(db);
+    const auto error=[](auto operation,int expected){int number=0;try{operation();}catch(const VbaRuntimeError& failure){number=failure.number;}assert(number==expected);};
+    const auto parameter=[&](const std::shared_ptr<VbaObject>& q,const char* name,const VbaValue& value){q->member("Parameters",{VbaValue::string(name)}).object->assign("Value",value);};
+    const std::string source="PARAMETERS p LONG, needle TEXT, since DATETIME; SELECT id,label AS caption,amount FROM write_params WHERE group_code=p AND label=needle AND stamped>=since ORDER BY id DESC";
+    auto q=database->member("CreateQueryDef",{VbaValue::string("By parameters"),VbaValue::string(source)}).object;
+    parameter(q,"p",VbaValue::longInteger(7));parameter(q,"needle",VbaValue::string("O'Brien"));parameter(q,"since",VbaValue::dateSerial(QDate(1899,12,30).daysTo(QDate(2026,1,1))));
+    auto cursor=q->member("OpenRecordset",{}).object;assert(cursor->member("Updatable",{}).truthy()&&cursor->item("id").asNumber()==2);
+    assert(cursor->member("Fields",{VbaValue::string("caption")}).object->member("SourceField",{}).asText()=="label");
+    auto snapshot=q->member("OpenRecordset",{VbaValue::integer(4)}).object;assert(!snapshot->member("Updatable",{}).truthy()&&snapshot->item("id").asNumber()==2);
+    snapshot->member("MoveNext",{});assert(snapshot->item("id").asNumber()==1&&snapshot->item("amount").currencyUnits==9007199254740993LL);snapshot->member("MoveNext",{});assert(snapshot->member("EOF",{}).truthy());snapshot->member("Close",{});
+    auto locked=q->member("OpenRecordset",{VbaValue::integer(2),VbaValue::integer(4)}).object;assert(!locked->member("Updatable",{}).truthy());locked->member("Close",{});
+    parameter(q,"p",VbaValue::longInteger(8));auto other=q->member("OpenRecordset",{}).object;assert(other->member("Updatable",{}).truthy()&&other->item("id").asNumber()==3);
+    cursor->member("Requery",{});assert(cursor->item("id").asNumber()==2); // Original opening parameters.
+    auto clone=cursor->member("Clone",{}).object;clone->member("MoveFirst",{});clone->member("Edit",{});clone->assignItem("amount",VbaValue::currency(9007199254740995LL));clone->member("Update",{});
+    assert(cursor->item("amount").currencyUnits==9007199254740995LL);
+    assert(sql.exec("SELECT amount FROM write_params WHERE id=2")&&sql.next()&&sql.value(0).toLongLong()==9007199254740995LL);sql.finish();clone->member("Close",{});
+    auto money=database->member("CreateQueryDef",{VbaValue::string(""),VbaValue::string("PARAMETERS moneyValue CURRENCY; SELECT id,amount FROM write_params WHERE amount=moneyValue")}).object;
+    // The full-range binding is independently proved against a physical
+    // Currency field; adjacent values beyond Double precision stay distinct.
+    parameter(money,"moneyValue",VbaValue::currency(9007199254740995LL));
+    auto high=money->member("OpenRecordset",{}).object;assert(high->member("Updatable",{}).truthy()&&high->item("id").asNumber()==2&&high->item("amount").currencyUnits==9007199254740995LL);
+    auto highSnapshot=money->member("OpenRecordset",{VbaValue::integer(4)}).object;
+    assert(!highSnapshot->member("Updatable",{}).truthy()&&highSnapshot->item("id").asNumber()==2&&highSnapshot->item("amount").currencyUnits==9007199254740995LL);
+    const auto exactOrigin=highSnapshot->member("Fields",{VbaValue::string("amount")}).object;
+    assert(exactOrigin->member("SourceTable",{}).asText()=="write_params"&&exactOrigin->member("SourceField",{}).asText()=="amount");
+    auto highReadonly=money->member("OpenRecordset",{VbaValue::integer(2),VbaValue::integer(4)}).object;assert(!highReadonly->member("Updatable",{}).truthy()&&highReadonly->item("amount").currencyUnits==9007199254740995LL);highReadonly->member("Close",{});
+    parameter(money,"moneyValue",VbaValue::currency(9007199254740993LL));auto adjacent=money->member("OpenRecordset",{}).object;assert(adjacent->item("id").asNumber()==1&&adjacent->item("amount").currencyUnits==9007199254740993LL);adjacent->member("Close",{});
+    high->member("Requery",{});assert(high->item("id").asNumber()==2);high->assign("Filter",VbaValue::string("id=2"));high->assign("Sort",VbaValue::string("id DESC"));
+    auto highClone=high->member("Clone",{}).object;auto highDerived=highClone->member("OpenRecordset",{VbaValue::integer(4)}).object;
+    assert(highDerived->item("id").asNumber()==2&&highDerived->item("amount").currencyUnits==9007199254740995LL);highDerived->member("Close",{});highClone->member("Close",{});
+    error([&]{high->member("CopyQueryDef",{});},3251);
+    high->member("Edit",{});high->assignItem("amount",VbaValue::currency(9007199254740997LL));high->member("Update",{});
+    assert(sql.exec("SELECT amount FROM write_params WHERE id=2")&&sql.next()&&sql.value(0).toLongLong()==9007199254740997LL);sql.finish();
+    high->member("Requery",{});assert(high->member("EOF",{}).truthy()&&high->member("BOF",{}).truthy());high->member("Close",{});
+    assert(highSnapshot->item("amount").currencyUnits==9007199254740995LL);highSnapshot->member("Close",{});
+    parameter(money,"moneyValue",VbaValue::currency(std::numeric_limits<std::int64_t>::min()));auto minimum=money->member("OpenRecordset",{}).object;
+    assert(minimum->item("id").asNumber()==4&&minimum->item("amount").currencyUnits==std::numeric_limits<std::int64_t>::min());minimum->member("Close",{});
+    auto unproved=database->member("CreateQueryDef",{VbaValue::string(""),VbaValue::string("PARAMETERS moneyValue CURRENCY; SELECT id,amount+1 AS computed FROM write_params WHERE amount=moneyValue")}).object;
+    parameter(unproved,"moneyValue",VbaValue::currency(9007199254740997LL));error([&]{(void)unproved->member("OpenRecordset",{});},3251);error([&]{(void)unproved->member("OpenRecordset",{VbaValue::integer(4)});},3251);
+    parameter(money,"moneyValue",VbaValue::currency(30000LL));auto exact=money->member("OpenRecordset",{}).object;
+    assert(exact->member("Updatable",{}).truthy()&&exact->item("id").asNumber()==3&&exact->item("amount").currencyUnits==30000LL);exact->member("MoveNext",{});assert(exact->member("EOF",{}).truthy());exact->member("Close",{});
+    auto moneySnapshot=money->member("OpenRecordset",{VbaValue::integer(4)}).object;assert(!moneySnapshot->member("Updatable",{}).truthy()&&moneySnapshot->item("id").asNumber()==3&&moneySnapshot->item("amount").currencyUnits==30000LL);moneySnapshot->member("MoveNext",{});assert(moneySnapshot->member("EOF",{}).truthy());moneySnapshot->member("Close",{});
+    auto yes=database->member("CreateQueryDef",{VbaValue::string(""),VbaValue::string("PARAMETERS chosen BOOLEAN; SELECT id,flag FROM write_params WHERE flag=chosen ORDER BY id")}).object;
+    parameter(yes,"chosen",VbaValue::logical(true));auto logical=yes->member("OpenRecordset",{}).object;
+    assert(logical->member("Updatable",{}).truthy()&&logical->item("id").asNumber()==1);logical->member("MoveNext",{});assert(logical->item("id").asNumber()==2);logical->member("MoveNext",{});assert(logical->item("id").asNumber()==5);logical->member("MoveNext",{});assert(logical->member("EOF",{}).truthy());logical->member("Close",{});
+    error([&]{cursor->member("AddNew",{});},3251);assert(cursor->member("EditMode",{}).asNumber()==0);
+    cursor->member("MoveNext",{});assert(cursor->item("id").asNumber()==1);cursor->member("Edit",{});cursor->assignItem("amount",VbaValue::currency(1));
+    assert(sql.exec("UPDATE write_params SET group_code=8 WHERE id=1"));sql.finish();error([&]{cursor->member("Update",{});},3197);
+    cursor->member("CancelUpdate",{});cursor->member("Requery",{});assert(cursor->item("id").asNumber()==2);
+    cursor->member("Delete",{});cursor->member("MoveNext",{});assert(cursor->member("EOF",{}).truthy());cursor->member("Close",{});
+    other->member("Requery",{});assert(other->item("id").asNumber()==3);other->member("MoveNext",{});assert(other->item("id").asNumber()==1&&other->item("amount").currencyUnits==9007199254740993LL);other->member("Close",{});
+    parameter(q,"p",VbaValue{});auto empty=q->member("OpenRecordset",{}).object;assert(empty->member("EOF",{}).truthy()&&empty->member("BOF",{}).truthy());empty->member("Close",{});
+    auto unsupported=database->member("CreateQueryDef",{VbaValue::string(""),VbaValue::string("PARAMETERS p DOUBLE; SELECT id FROM write_params WHERE group_code>p")}).object;
+    parameter(unsupported,"p",VbaValue::numeric(7.5));auto read=unsupported->member("OpenRecordset",{}).object;assert(!read->member("Updatable",{}).truthy()&&!read->member("EOF",{}).truthy());read->member("Close",{});
+    Host host(db);const auto result=executeVbaProcedure(R"VBA(Sub EditParameterQuery()
+Dim q As DAO.QueryDef, r As DAO.Recordset
+Set q=CurrentDb.CreateQueryDef("","PARAMETERS p LONG; SELECT id,label FROM write_params WHERE id=p")
+q.Parameters("p").Value=3
+Set r=q.OpenRecordset(dbOpenDynaset)
+If Not r.Updatable Then Err.Raise 5
+r.Edit
+r!label="updated"
+r.Update
+r.Close
+q.Close
+End Sub
+)VBA","EditParameterQuery",host);assert(result.status==VbaExecutionStatus::Completed);
+    assert(sql.exec("SELECT id,group_code,label,amount FROM write_params ORDER BY id"));
+    assert(sql.next()&&sql.value(0).toInt()==1&&sql.value(1).toInt()==8&&sql.value(3).toLongLong()==9007199254740993LL);
+    assert(sql.next()&&sql.value(0).toInt()==3&&sql.value(2).toString()=="updated"&&sql.value(3).toLongLong()==30000);
+    assert(sql.next()&&sql.value(0).toInt()==4&&sql.value(2).toString()=="other"&&sql.value(3).toLongLong()==std::numeric_limits<qlonglong>::min());
+    assert(sql.next()&&sql.value(0).toInt()==5&&sql.value(3).toLongLong()==50000&&!sql.next());sql.finish();
+    // A non-projected predicate field can be renamed by external raw DDL.
+    // The stale frozen expression must never select a different row or be
+    // reinterpreted as a double-quoted SQL string literal.
+    assert(sql.exec("CREATE TABLE param_guard(id INTEGER PRIMARY KEY,selector TEXT,label TEXT)"));
+    assert(sql.exec("INSERT INTO param_guard VALUES(1,'selector','before'),(2,'other','untouched')"));sql.finish();
+    auto guard=database->member("CreateQueryDef",{VbaValue::string(""),VbaValue::string("PARAMETERS keyText TEXT; SELECT id,label FROM param_guard WHERE selector=keyText")}).object;
+    parameter(guard,"keyText",VbaValue::string("selector"));auto guarded=guard->member("OpenRecordset",{}).object;assert(guarded->member("Updatable",{}).truthy()&&guarded->item("id").asNumber()==1);
+    guarded->member("Edit",{});guarded->assignItem("label",VbaValue::string("must not save"));
+    assert(sql.exec("ALTER TABLE param_guard RENAME COLUMN selector TO changed"));sql.finish();
+    error([&]{guarded->member("Update",{});},3420);guarded->member("CancelUpdate",{});error([&]{guarded->member("Requery",{});},3420);
+    bool staleReadRefused=false;try{guarded->assign("Filter",VbaValue::string("id>0"));(void)guarded->member("OpenRecordset",{VbaValue::integer(4)});}catch(const VbaRuntimeError&){staleReadRefused=true;}assert(staleReadRefused);guarded->member("Close",{});
+    assert(sql.exec("SELECT label FROM param_guard ORDER BY id")&&sql.next()&&sql.value(0).toString()=="before"&&sql.next()&&sql.value(0).toString()=="untouched"&&!sql.next());sql.finish();
+}
+
 void testRecordsetCopyQueryDef() {
     using namespace linaccess;
     auto db=QSqlDatabase::addDatabase("QSQLITE","dao-copy-querydef"); db.setDatabaseName(":memory:"); assert(db.open());
@@ -1449,6 +1541,7 @@ void testOwnedQueryDefs() {
     testNativeCurrencyCreation();
     testLosslessCurrencyTypeChanges();
     testRecordsetCopyQueryDef();
+    testEditableParameterizedQueryDef();
     auto db=QSqlDatabase::addDatabase("QSQLITE","owned-querydef-sql"); db.setDatabaseName(":memory:"); assert(db.open());
     QSqlQuery sql(db);
     assert(sql.exec("CREATE TABLE records(value INTEGER)"));

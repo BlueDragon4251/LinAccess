@@ -27,3 +27,43 @@ An actual VBA procedure edits a selected field without exposing its key.
 No new CTest/catalog IDs;456/386/70 unchanged; F054/F055 remain broader open scopes.
 Latest checked package/Original is stillc67cbd9e before query-writing changes;
 latest inventory4ebc3f6c100/78/22 is not a Windows result oracle.
+
+## Authored, typed parameter dynasets
+
+A native owned or temporary QueryDef may also open a mode-2 editable dynaset
+when the same physical single-table projection and direct typed predicate used
+by the native form proof can be established. The opening parameter values are
+frozen into the checked physical predicate: changing the parent QueryDef does
+not retarget the existing cursor, its clone, optimistic updates/deletes or
+parameterless Requery. The original source and bound query remain available to
+the separate existing derived snapshot lane. A result outside the physical
+write proof retains its existing read-only behavior. Explicit read-only and
+snapshot opens remain read-only. Imported query recovery/override plans are not
+upgraded to writable sources by this feature.
+
+The actual DAO regression exercises Long, quoted Text, DateTime, Boolean and
+supported Currency parameter comparisons, independent snapshot results, original
+parameter lifetime, clone writes, exact physical Currency values beyond Double
+precision written through other typed parameters, rejection of stale membership,
+physical deletion, a Null parameter, and actual VBA using QueryDef.OpenRecordset.
+For authored keyed physical queries, a Currency parameter outside the generic
+binder's lossless REAL range now uses an independently checked native bound read
+projection. The literal is the exact signed Currency tick value; no conversion
+to Double occurs. Both the actual physical write cursor and its read-only,
+snapshot, clone and derived-selection paths use the original opening value.
+Tests distinguish adjacent positive values beyond Double precision, bind the
+minimum signed Currency, compare physical source field metadata and preserve a
+previous snapshot after the real update. Computed or otherwise unproven query
+projections still receive the existing refusal rather than rounded values.
+The generic binder and imported recovery paths are not widened.
+
+The parameterized physical-write proof additionally refuses a stale cursor
+after a main-schema change, requiring reopen for physical operations. An actual
+raw DDL rename of a non-projected predicate field cannot redirect a pending
+write. Derived read-only snapshots instead prepare the original bound read
+query anew: unrelated DDL does not disable that existing read path, but a
+removed required field is refused. This is a conservative native proof
+boundary, not a claim of exact Access behavior.
+Filtered AddNew, general parameter expressions, joined writes, exact Access 11.0
+error parity and NewQueryDef Requery arguments remain open. See [DAO Recordset.Requery](https://learn.microsoft.com/en-us/office/client-developer/access/desktop-database-reference/recordset-requery-method-dao)
+for the original-parameter behavior when no replacement query is supplied.

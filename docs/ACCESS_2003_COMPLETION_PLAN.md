@@ -161,3 +161,11 @@ and a mapped installed GUI in these clean containers, not a physical Linux
 desktop, original Access 2003 output parity, or a release authorization. The
 ordinary authored-project GUI, original-data and package-content checks remain
 mandatory and unchanged.
+
+The first milestone [run 53183369014](https://github.com/BlueDragon4251/LinAccess/actions/runs/53183369014)
+for commit `f5aee283f3b9ac8a39c8fd9bf46dea2cadf8243e` passed all four ordinary
+jobs and all three clean-install jobs. The matching independently downloaded
+runtime packages installed with only declared dependencies and passed both
+backend verification and the mapped GUI/source-integrity checks. This is a
+verified milestone for that exact commit, not a claim about a newer development
+build or a public release. A later preview candidate can repeat the opt-in check.
