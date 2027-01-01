@@ -2841,6 +2841,41 @@ End
         const auto stored=row("ExactRows",1);
         assert(!preview.hasUnsavedChanges()&&qtFieldText(stored[0],"DECIMAL_EXACT")=="9007199254740993.0002"&&stored[1].toString()=="unchanged"&&preview.close());
     }
+    {
+        assert(q.exec("CREATE TABLE ExactLookup(ID INTEGER4 NOT NULL PRIMARY KEY, Enabled INTEGER4)"));
+        assert(q.exec("INSERT INTO ExactLookup VALUES(1,1),(2,0)"));q.finish();
+        NativeFormOptions options{true,false,false,false};options.defaultView=2;
+        const QJsonArray fields{"Key","Val"};
+        for(const bool joined:{false,true}) {
+            const QString query=joined?
+                "SELECT t.ID AS [Key],t.Amount AS [Val] FROM ExactRows AS t INNER JOIN ExactLookup AS u ON t.ID=u.ID WHERE u.Enabled=1":
+                "SELECT ID AS [Key],Amount AS [Val] FROM ExactRows WHERE ID=1";
+            const auto packet=nativeStoredForm(joined?"Decimal joined aliases":"Decimal aliases",QJsonObject{{"table",query},{"fields",fields},{"form_options",options.definition()}},db);
+            AccessFormPreview preview(packet.name,packet.layout,packet.code,db);preview.show();QApplication::setActiveWindow(&preview);QApplication::processEvents();
+            const auto root=makePreviewFormObject(preview);
+            auto* grid=preview.findChild<QTableView*>("access-form-datasheet");assert(grid&&grid->isVisible());
+            auto* model=grid->model();assert(model->rowCount()==1&&model->columnCount()==2);
+            assert(!(model->flags(model->index(0,0))&Qt::ItemIsEditable)&&(model->flags(model->index(0,1))&Qt::ItemIsEditable));
+            const auto prior=row("ExactRows",1),second=row("ExactRows",2);
+            const QString changed=joined?"-9007199254740993.0004":"9007199254740993.0003";
+            QString regional=changed;regional.replace('.',',');
+            grid->setCurrentIndex(model->index(0,1));grid->setFocus();QApplication::processEvents();
+            QApplication::clipboard()->setText(regional);QTest::keyClick(grid,Qt::Key_V,Qt::ControlModifier);QApplication::processEvents();
+            assert(preview.hasUnsavedChanges()&&root->item("Val").asText()==changed.toStdString()&&row("ExactRows",1)==prior);
+            root->assign("Dirty",VbaValue::logical(false));QApplication::processEvents();
+            const auto saved=row("ExactRows",1);
+            assert(!preview.hasUnsavedChanges()&&qtFieldText(saved[0],"DECIMAL_EXACT")==changed&&saved[1]==prior[1]&&row("ExactRows",2)==second);
+            if(joined) {
+                assert(model->setData(model->index(0,1),QString("1,2345"),Qt::EditRole));
+                assert(q.exec("UPDATE ExactLookup SET Enabled=0 WHERE ID=1"));q.finish();
+                bool refused=false;try{root->assign("Dirty",VbaValue::logical(false));}catch(const VbaRuntimeError& error){refused=error.number==2501;}
+                assert(refused&&preview.hasUnsavedChanges()&&row("ExactRows",1)==saved);
+                root->member("Undo",{});assert(!preview.hasUnsavedChanges());
+                root->member("Requery",{});QApplication::processEvents();assert(model->rowCount()==0);
+            }
+            assert(preview.close());
+        }
+    }
     // A type declaration alone is not proof of a physical Decimal shape.
     assert(q.exec("CREATE TABLE UnownedRows(ID INTEGER PRIMARY KEY, Amount DECIMAL_EXACT)"));assert(q.exec("INSERT INTO UnownedRows VALUES(1,NULL)"));q.finish();
     auto unsupported=source;unsupported.replace("ExactRows","UnownedRows");
