@@ -11,6 +11,7 @@
 #include <QTabWidget>
 #include <QVBoxLayout>
 #include <functional>
+#include <optional>
 
 namespace linaccess {
 inline int nativeCriteriaDaoType(const QString& type) {
@@ -30,16 +31,26 @@ inline int nativeCriteriaDaoType(const QString& type) {
 struct NativeCriteriaField {QString key,field;QRect rect;QFont font;int type;bool enabled;};
 struct NativeCriteriaLabel {QString text;QRect rect;QFont font;Qt::Alignment alignment;bool wrap;};
 struct NativeCriteriaWindowResult {bool applied{},valid{};QString filter;QVariantList rows;};
+struct NativeCriteriaIO {
+    std::function<bool(QWidget*,const NativeCriteriaWindowResult&)> save;
+    std::function<std::optional<QVariantList>(QWidget*)> load;
+};
+
 // This is an independent criteria surface. It never writes the record or
 // invokes form events. The caller provides and revalidates the concrete
 // source/layout, and applies the returned typed predicate through its own
 // existing filter controller.
 inline NativeCriteriaWindowResult nativeFilterCriteriaWindow(QWidget* owner,const QString& title,QSize surfaceSize,
-    const QVector<NativeCriteriaField>& fields,const QVector<NativeCriteriaLabel>& labels,const QVariantList& saved,bool compileOnClose=false) {
+    const QVector<NativeCriteriaField>& fields,const QVector<NativeCriteriaLabel>& labels,const QVariantList& saved,bool compileOnClose=false,const NativeCriteriaIO& io={}) {
     if(!owner||surfaceSize.width()<1||surfaceSize.height()<1||surfaceSize.width()>16384||surfaceSize.height()>16384||fields.isEmpty()||fields.size()>128||
        std::none_of(fields.cbegin(),fields.cend(),[](const auto& field){return field.enabled;}))throw VbaRuntimeError(3251,"No supported fields for Filter By Form");
     if(saved.size()>16)throw VbaRuntimeError(3251,"Filter By Form criteria limit exceeded");
-    for(const auto& entry:saved) {const auto values=entry.toMap();for(auto it=values.cbegin();it!=values.cend();++it)if(!it.value().toString().isEmpty()&&std::none_of(fields.cbegin(),fields.cend(),[&](const auto& field){return field.key==it.key()&&field.enabled;}))throw VbaRuntimeError(3420,"Saved filter field is unavailable");}
+    const auto validateRows=[&](const QVariantList& state){
+        if(state.size()>16)throw VbaRuntimeError(3251,"Filter By Form criteria limit exceeded");
+        for(const auto& entry:state){const auto values=entry.toMap();for(auto it=values.cbegin();it!=values.cend();++it)
+            if(!it.value().toString().isEmpty()&&std::none_of(fields.cbegin(),fields.cend(),[&](const auto& field){return field.key==it.key()&&field.enabled;}))
+                throw VbaRuntimeError(3420,"Saved filter field is unavailable");}
+    };validateRows(saved);
     QDialog dialog(owner);dialog.setObjectName("access-filter-by-form");dialog.setWindowTitle("Formularbasierter Filter - "+title);dialog.resize(qBound(420,surfaceSize.width()+40,900),qBound(260,surfaceSize.height()+100,700));
     auto* layout=new QVBoxLayout(&dialog);auto* tabs=new QTabWidget(&dialog);tabs->setObjectName("access-filter-by-form-tabs");layout->addWidget(tabs,1);
     auto* errorLabel=new QLabel(&dialog);errorLabel->setWordWrap(true);layout->addWidget(errorLabel);
@@ -54,7 +65,11 @@ inline NativeCriteriaWindowResult nativeFilterCriteriaWindow(QWidget* owner,cons
         rows.append(editors);
         for(auto* input:editors)QObject::connect(input,&QLineEdit::textChanged,&dialog,[&,index](const QString& text){if(index==rows.size()-1&&!text.trimmed().isEmpty()&&rows.size()<16)addTab({});});
     };
-    for(const auto& value:saved)addTab(value.toMap());if(rows.isEmpty())addTab({});if(rows.size()<16)addTab({});
+    const auto setRows=[&](const QVariantList& state){
+        validateRows(state);
+        while(tabs->count()){auto* old=tabs->widget(0);tabs->removeTab(0);delete old;}
+        rows.clear();for(const auto& value:state)addTab(value.toMap());if(rows.isEmpty())addTab({});if(rows.size()<16)addTab({});
+    };setRows(saved);
     NativeCriteriaWindowResult result;
     QObject::connect(close,&QPushButton::clicked,&dialog,&QDialog::reject);
     const auto compileCriteria=[&] {
@@ -68,6 +83,18 @@ inline NativeCriteriaWindowResult nativeFilterCriteriaWindow(QWidget* owner,cons
         result.filter=filter;result.rows=criteria;result.valid=true;
     };
     QObject::connect(apply,&QPushButton::clicked,&dialog,[&] {try{compileCriteria();dialog.accept();}catch(const VbaRuntimeError& error){errorLabel->setText("Kriterium nicht unterstützt ("+QString::number(error.number)+").");}});
+    if(io.save) {
+        auto* save=buttons->addButton("Als Abfrage speichern",QDialogButtonBox::ActionRole);save->setObjectName("filter-by-form-save-query");
+        QObject::connect(save,&QPushButton::clicked,&dialog,[&]{try{compileCriteria();if(io.save(&dialog,result))errorLabel->setText("Abfrage gespeichert.");}
+            catch(const VbaRuntimeError& error){errorLabel->setText("Abfrage nicht gespeichert ("+QString::number(error.number)+").");}
+            catch(const std::exception&){errorLabel->setText("Abfrage nicht gespeichert.");}});
+    }
+    if(io.load) {
+        auto* load=buttons->addButton("Aus Abfrage laden",QDialogButtonBox::ActionRole);load->setObjectName("filter-by-form-load-query");
+        QObject::connect(load,&QPushButton::clicked,&dialog,[&]{try{if(const auto state=io.load(&dialog)){setRows(*state);errorLabel->setText("Abfrage geladen.");}}
+            catch(const VbaRuntimeError& error){errorLabel->setText("Abfrage nicht geladen ("+QString::number(error.number)+").");}
+            catch(const std::exception&){errorLabel->setText("Abfrage nicht geladen.");}});
+    }
     result.applied=dialog.exec()==QDialog::Accepted;
     if(!result.applied&&compileOnClose)try{compileCriteria();}catch(const VbaRuntimeError&){result.valid=false;}
     return result;

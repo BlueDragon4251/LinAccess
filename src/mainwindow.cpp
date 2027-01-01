@@ -1943,12 +1943,35 @@ QVariantMap MainWindow::dispatchTableCommand(int command) {
                 x+=width;
             }
             const auto rows=initial.trimmed().isEmpty()?QVariantList{}:savedState.value("rows").toList();
-            const auto result=nativeFilterCriteriaWindow(this,name,QSize(x,h+rowHeight+8),fields,labels,rows);
+            const auto initialOrder=model->nativeSortOrdering();
+            const auto prove=[&]{
+                if(!self||!page||!table||!model||!db_.isOpen()||db_.databaseName()!=database||db_.connectionName()!=connection||property("la_project_generation")!=generation||
+                   activeDataPage_!=page||tabs_->currentWidget()!=page||table->model()!=model||model->tableName()!=name||!nativeDataFilterReady(page)||
+                   page->property("la_datasheet_filter").toString()!=initial||model->nativeSortOrdering()!=initialOrder||editableSourceSchema(db_,name)!=schema||schemaVersion()!=version)
+                    throw VbaRuntimeError(3420,"Filter By Form source changed");
+            };
+            QVector<NativeAdvancedFilterField> advancedFields;QStringList physicalFields;
+            for(int i=0;i<fieldsRecord.count();++i) {
+                physicalFields.append(fieldsRecord.fieldName(i));
+                if(model->isSearchableColumn(i))advancedFields.append({fieldsRecord.fieldName(i),i,nativeCriteriaDaoType(model->fieldSqlType(i).toUpper()),true});
+            }
+            NativeAdvancedTableQueryStore store(db_,name,schema,physicalFields,advancedFields,prove);
+            bool savedAny=false;std::optional<QVector<QPair<int,Qt::SortOrder>>> pendingSort;NativeCriteriaIO io;
+            io.save=[&](QWidget* dialog,const NativeCriteriaWindowResult& draft){
+                const auto advanced=advancedFromCriteriaRows(advancedFields,fields,draft.rows,pendingSort.value_or(initialOrder));
+                const bool saved=store.save(dialog,advanced);savedAny|=saved;return saved;
+            };
+            io.load=[&](QWidget* dialog)->std::optional<QVariantList>{
+                const auto entries=store.load(dialog);if(!entries)return std::nullopt;
+                const auto advanced=compileNativeAdvancedColumns(advancedFields,*entries);
+                const auto rows=criteriaRowsFromAdvanced(advanced,fields);
+                pendingSort=advanced.sort;return rows;
+            };
+            const auto result=nativeFilterCriteriaWindow(this,name,QSize(x,h+rowHeight+8),fields,labels,rows,false,io);
+            if(savedAny&&self)refreshExplorer();
             if(!result.applied)return {{"handled",true},{"error",0}};
-            if(!self||!page||!table||!model||!db_.isOpen()||db_.databaseName()!=database||db_.connectionName()!=connection||property("la_project_generation")!=generation||
-               activeDataPage_!=page||tabs_->currentWidget()!=page||table->model()!=model||model->tableName()!=name||!nativeDataFilterReady(page)||
-               page->property("la_datasheet_filter").toString()!=initial||editableSourceSchema(db_,name)!=schema||schemaVersion()!=version)throw VbaRuntimeError(3420,"Filter By Form source changed");
-            const auto applied=filterDatasheetInternal(result.filter,result.filter.isEmpty(),{});
+            prove();
+            const auto applied=filterDatasheetInternal(result.filter,result.filter.isEmpty(),{},pendingSort);
             if(page&&applied.value("error").toInt()==0)page->setProperty("la_table_filter_by_form_state",QVariantMap{{"filter",result.filter},{"table",name},{"schema",schema},{"schema_version",version},{"rows",result.rows}});
             return applied;
         }catch(const linaccess::VbaRuntimeError& error){return tableCommandFailure(error.number,QString::fromUtf8(error.what()));}

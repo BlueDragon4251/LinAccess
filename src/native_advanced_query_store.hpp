@@ -11,6 +11,54 @@
 #include <QUuid>
 
 namespace linaccess {
+// Convert only representable native criteria. A Filter By Form row
+// has one editor per physical field; duplicate criteria on the same field
+// in a single advanced row cannot be silently merged.
+inline NativeAdvancedFilterResult advancedFromCriteriaRows(const QVector<NativeAdvancedFilterField>& advanced,
+    const QVector<NativeCriteriaField>& fields,const QVariantList& rows,const QVector<QPair<int,Qt::SortOrder>>& sort) {
+    if(rows.size()>8)throw VbaRuntimeError(3251,"Saved query has too many alternative rows for the native design grid");
+    QVariantList columns;QSet<int> seen;
+    const auto append=[&](const NativeAdvancedFilterField& field,int direction) {
+        if(seen.contains(field.column))return;seen.insert(field.column);
+        QStringList criteria;for(int i=0;i<rows.size();++i) {
+            QString text;
+            for(const auto& input:fields)if(input.field==field.name&&input.enabled) {
+                const auto next=rows[i].toMap().value(input.key).toString();if(!next.isEmpty()&&!text.isEmpty())throw VbaRuntimeError(3251,"Ambiguous Filter By Form field");if(!next.isEmpty())text=next;
+            }
+            criteria.append(text);
+        }
+        columns.append(QVariantMap{{"column",field.column},{"field",field.name},{"sort",direction},{"criteria",criteria}});
+    };
+    for(const auto& item:sort) {
+        const auto it=std::find_if(advanced.cbegin(),advanced.cend(),[&](const auto& field){return field.column==item.first;});
+        if(it==advanced.cend()||seen.contains(item.first))throw VbaRuntimeError(3251,"Sort field unavailable for saved query");
+        append(*it,int(item.second));
+    }
+    for(const auto& input:fields)if(input.enabled) {
+        bool used=false;for(const auto& row:rows)used|=!row.toMap().value(input.key).toString().trimmed().isEmpty();
+        if(!used)continue;
+        const auto it=std::find_if(advanced.cbegin(),advanced.cend(),[&](const auto& field){return field.name==input.field;});
+        if(it==advanced.cend())throw VbaRuntimeError(3420,"Filter By Form field unavailable");
+        append(*it,-1);
+    }
+    for(const auto& row:rows) {const auto values=row.toMap();for(auto it=values.cbegin();it!=values.cend();++it)if(!it.value().toString().trimmed().isEmpty()&&
+        std::none_of(fields.cbegin(),fields.cend(),[&](const auto& field){return field.enabled&&field.key==it.key();}))throw VbaRuntimeError(3420,"Filter By Form value unavailable");}
+    return compileNativeAdvancedColumns(advanced,columns);
+}
+inline QVariantList criteriaRowsFromAdvanced(const NativeAdvancedFilterResult& result,const QVector<NativeCriteriaField>& fields) {
+    QVector<QVariantMap> rows(8);
+    for(const auto& entry:result.columns) {
+        const auto column=entry.toMap();const auto criteria=column.value("criteria").toStringList();
+        if(criteria.size()>rows.size())throw VbaRuntimeError(3251,"Saved alternative rows exceed bounds");
+        for(int i=0;i<criteria.size();++i)if(!criteria[i].isEmpty()) {
+            const auto fieldName=column.value("field").toString();
+            const auto input=std::find_if(fields.cbegin(),fields.cend(),[&](const auto& field){return field.enabled&&field.field==fieldName;});
+            if(input==fields.cend()||rows[i].contains(input->key))throw VbaRuntimeError(3251,"Saved criterion cannot be represented in Filter By Form");
+            rows[i].insert(input->key,criteria[i]);
+        }
+    }
+    QVariantList resultRows;for(const auto& row:rows)if(!row.isEmpty())resultRows.append(row);return resultRows;
+}
 // Physical source only. The caller separately proves the live document
 // and its clean source around input dialogs and actual query creation.
 class NativeAdvancedTableQueryStore {

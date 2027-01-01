@@ -283,7 +283,16 @@ void testNativeSelectionValueKinds(MainWindow& window,QSqlDatabase db,const std:
     auto* byForm=records->findChild<QAction*>("native-filter-by-form");assert(byForm);select(1,5);refresh();assert(byForm->isEnabled());
     const auto criteriaView=[&](bool initial,bool apply){QTimer::singleShot(0,&window,[&,initial,apply]{auto* dialog=qobject_cast<QDialog*>(QApplication::activeModalWidget());assert(dialog&&dialog->objectName()=="access-filter-by-form");auto* tabs=dialog->findChild<QTabWidget*>("access-filter-by-form-tabs");assert(tabs&&tabs->count()>=2);
         auto* money=tabs->widget(0)->findChild<QLineEdit*>("access-filter-by-form-money");auto* flag=tabs->widget(0)->findChild<QLineEdit*>("access-filter-by-form-flag");auto* id=tabs->widget(1)->findChild<QLineEdit*>("access-filter-by-form-id");assert(money&&flag&&id&&money->width()==qMax(20,view->columnWidth(5)));
-        if(initial){assert(money->text().isEmpty()&&flag->text().isEmpty()&&id->text().isEmpty());money->setText(">1.2345");flag->setText("False");id->setText("1");assert(tabs->count()==3);}
+        if(initial){assert(money->text().isEmpty()&&flag->text().isEmpty()&&id->text().isEmpty());money->setText(">1.2345");flag->setText("False");id->setText("1");assert(tabs->count()==3);
+            if(page->property("la_project_object_kind").toString()=="table") {
+            auto* saveQuery=dialog->findChild<QPushButton*>("filter-by-form-save-query");auto* loadQuery=dialog->findChild<QPushButton*>("filter-by-form-load-query");assert(saveQuery&&loadQuery);
+            QTimer::singleShot(0,&window,[&]{auto* prompt=qobject_cast<QInputDialog*>(QApplication::activeModalWidget());assert(prompt);prompt->setTextValue("Filter By Form saved");prompt->accept();});
+            saveQuery->click();assert(accessQuerySource(db,"Filter By Form saved").contains("WHERE")&&view->model()->rowCount()==3&&digest()==before);
+            money->setText(">999");
+            QTimer::singleShot(0,&window,[&]{auto* prompt=qobject_cast<QInputDialog*>(QApplication::activeModalWidget());assert(prompt&&prompt->comboBoxItems().contains("Filter By Form saved"));prompt->setTextValue("Filter By Form saved");prompt->accept();});
+            loadQuery->click();assert(dialog->isVisible()&&tabs->widget(0)->findChild<QLineEdit*>("access-filter-by-form-money")->text()==">1.2345"&&tabs->widget(1)->findChild<QLineEdit*>("access-filter-by-form-id")->text()=="1");
+            }
+        }
         else {assert(money->text()==">1.2345"&&flag->text()=="False"&&id->text()=="1");id->setText("3");}
         if(apply)dialog->findChild<QPushButton*>("access-filter-by-form-apply")->click();else dialog->reject();});};
     const auto displayed=[&]{QSet<int> ids;for(int r=0;r<view->model()->rowCount();++r)ids.insert(view->model()->index(r,0).data().toInt());return ids;};
@@ -333,7 +342,21 @@ void testNativeSelectionValueKinds(MainWindow& window,QSqlDatabase db,const std:
     commands->member("RunCommand",{VbaValue::integer(93)});assert(displayed()==QSet<int>({2,3})&&model->record(0).value("id").toInt()==3&&digest()==before);
     commands->member("RunCommand",{VbaValue::integer(144)});assert(displayed()==QSet<int>({1,2,3}));
     commands->member("ApplyFilter",{VbaValue::missing(),VbaValue::string("[id]=1")});refresh();assert(!advanced->isEnabled());commands->member("RunCommand",{VbaValue::integer(144)});
+    // Load the actual advanced-grid saved query into the form-shaped
+    // criteria view. Both the AND/OR rows and saved descending sort apply.
+    select(1,5);refresh();assert(byForm->isEnabled());
+    QTimer::singleShot(0,&window,[&]{auto* dialog=qobject_cast<QDialog*>(QApplication::activeModalWidget());assert(dialog&&dialog->objectName()=="access-filter-by-form");
+        auto* loadQuery=dialog->findChild<QPushButton*>("filter-by-form-load-query");assert(loadQuery);
+        QTimer::singleShot(0,&window,[&]{auto* prompt=qobject_cast<QInputDialog*>(QApplication::activeModalWidget());assert(prompt&&prompt->comboBoxItems().contains("Advanced typed filter"));prompt->setTextValue("Advanced typed filter");prompt->accept();});
+        loadQuery->click();auto* tabs=dialog->findChild<QTabWidget*>("access-filter-by-form-tabs");
+        assert(tabs&&tabs->widget(0)->findChild<QLineEdit*>("access-filter-by-form-money")->text()==">1.2345"&&tabs->widget(1)->findChild<QLineEdit*>("access-filter-by-form-id")->text()=="1");
+        dialog->findChild<QPushButton*>("access-filter-by-form-apply")->click();
+    });byForm->trigger();assert(displayed()==QSet<int>({1,2})&&model->record(0).value("id").toInt()==2&&model->nativeSortState()==qMakePair(0,Qt::DescendingOrder)&&digest()==before);
+    commands->member("RunCommand",{VbaValue::integer(144)});
     assert(!model->isDirty()&&digest()==before);commands->member("Close",{VbaValue::integer(0),VbaValue::string("typed_selection_values")});
+    commands->member("OpenQuery",{VbaValue::string("Filter By Form saved"),VbaValue::integer(0),VbaValue::integer(2)});
+    page=tabs->currentWidget();view=page->findChild<QTableView*>("native-query-view");assert(view&&view->model()->columnCount()==7&&displayed()==QSet<int>({1,2})&&digest()==before);
+    commands->member("Close",{VbaValue::integer(1),VbaValue::string("Filter By Form saved")});
     commands->member("OpenQuery",{VbaValue::string("Advanced typed filter"),VbaValue::integer(0),VbaValue::integer(2)});
     page=tabs->currentWidget();view=page->findChild<QTableView*>("native-query-view");assert(view&&view->model()->columnCount()==7&&view->model()->rowCount()==2);
     assert(view->model()->index(0,0).data().toInt()==2&&view->model()->index(1,0).data().toInt()==1&&digest()==before);
