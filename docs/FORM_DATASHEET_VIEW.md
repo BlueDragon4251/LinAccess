@@ -507,6 +507,16 @@ grid presentation remain separate. See
 [Access 2003 RunCommand](https://learn.microsoft.com/en-us/previous-versions/office/developer/office-2003/aa221579(v=office.11)) and
 [Access 2003 copy data](https://documentation.help/MS-Office-Access-2003/acdecCopyMoveDataS.htm).
 
+The native Bearbeiten menu resolves the current project's actual focused
+form datasheet, including its independent form window. Copy accepts an
+already selected supported record, column or field rectangle; Paste uses
+the same checked field buffer for a matching rectangle or an ordinary
+writable field. The temporarily focused menu does not change the selected
+record or authorize a different form. The existing supported Select All
+scope is preserved; the menu does not add unsupported form Cut, Delete or
+Undo operations. Text editors and table/query menus retain their existing
+routes. Menu paste does not save the record implicitly.
+
 ## Date/Time cells in the same record buffer
 
 The bounded editable-table lane admits a declared Date/Time field with

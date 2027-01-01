@@ -564,7 +564,13 @@ MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent) {
         printData->setEnabled(enabled); pdfData->setEnabled(enabled); previewData->setEnabled(enabled); setupData->setEnabled(enabled);
     });
     fileMenu->addAction("Beenden",this,[this] { close(); });
-    auto* editMenu=linaccess::addNativeEditMenu(menuBar(),this);
+    auto* editMenu=linaccess::addNativeEditMenu(menuBar(),this,[this]() -> QPointer<AccessFormPreview> {
+        if(!db_.isOpen()||QApplication::activeModalWidget())return {};
+        const auto* active=activePreviewDocument();
+        for(const auto& candidate:AccessFormPreview::projectDocuments(db_))
+            if(candidate&&candidate==active&&candidate->documentKind()==linaccess::AccessDocumentKind::Form)return candidate;
+        return {};
+    });
     editMenu->addSeparator();
     auto* findTable=editMenu->addAction("&Suchen...\tStrg+F"); findTable->setObjectName("table-find"); findTable->setEnabled(false);
     auto* replaceTable=editMenu->addAction("&Ersetzen...\tStrg+H"); replaceTable->setObjectName("table-replace"); replaceTable->setEnabled(false);

@@ -72,6 +72,8 @@ public:
     bool hasUnsavedChanges() const { return dirty_; }
     bool canSwitchFormView(int view) const;
     bool canChangeFormDatasheetPresentation() const;
+    bool canRunFormDatasheetEditCommand(int command) const;
+    void runFormDatasheetEditCommand(int command);
     bool canRunFormDatasheetFormatCommand(int command) const;
     void runFormDatasheetFormatCommand(int command);
     bool canSaveFormDatasheetLayout() const;
@@ -178,7 +180,7 @@ private:
     void selectCurrentRecordForCommand();
     void deleteCurrentRecord();
     void copyCurrentRecord();
-    int pasteCurrentFormRectangle();
+    int pasteCurrentFormRectangle(bool menuTarget=false);
     void pasteAppendRecord();
     void clearRecordSelection();
     linaccess::VbaExecutionResult runHandler(const QString& handler);

@@ -9940,11 +9940,64 @@ void AccessFormPreview::keyPressEvent(QKeyEvent* event) {
 void AccessFormPreview::keyReleaseEvent(QKeyEvent* event) {
     if (!ownsKeyboardFocus() && dispatchKeyboardEvent(this,event)) event->accept(); else QDialog::keyReleaseEvent(event);
 }
-int AccessFormPreview::pasteCurrentFormRectangle() {
+bool AccessFormPreview::canRunFormDatasheetEditCommand(int command) const {
+    const auto* grid=findChild<QTableView*>("access-form-datasheet",Qt::FindDirectChildrenOnly);
+    const auto* model=grid?dynamic_cast<const FormDatasheetModel*>(grid->model()):nullptr;
+    if(!grid||!model||!grid->isVisible()||!grid->selectionModel()||!dataSourceAvailable_||
+       !property("la_form_datasheet_active").toBool()||closed_||closing_||openCancelled_||
+       recordCommandRunning_||(QApplication::activeModalWidget()&&QApplication::activeModalWidget()!=this)||
+       formDatasheetHasTransientEditor(*grid))return false;
+    const auto rectangle=grid->property("la_form_extend_selection").toMap();
+    const bool columnSelected=grid->property("la_form_column_anchor").isValid();
+    const bool selected=recordSelected_||columnSelected||rectangle.value("selected").toBool();
+    const auto cell=grid->currentIndex();
+    if(command==190)return selected&&grid->selectionModel()->hasSelection()&&!dirty_&&currentRecordIndex_>0&&currentRecordIndex_<=recordRows_.size();
+    if(command==109) {
+        const bool editable=property("la_form_datasheet_editable").toBool();
+        const bool editableRange=property("la_form_multi_delete_capable").toBool()&&linaccess::nativeFormMultiDeleteEventFree(layout_);
+        return !dirty_&&!dataTruncated_&&!recordRows_.isEmpty()&&model->columnCount()>0&&
+            (!(editable||(directTable_&&(layout_.allowEdits||layout_.allowAdditions||layout_.allowDeletions)))||editableRange)&&
+            model->rowCount()==recordRows_.size()+(editableRange&&model->isNewRow(recordRows_.size())?1:0)&&
+            qint64(recordRows_.size())*model->columnCount()<=1000000;
+    }
+    if(command!=191||recordSelected_||columnSelected)return false;
+    const auto* mime=QApplication::clipboard()->mimeData();
+    if(!mime||mime->hasFormat(linaccess::nativeRecordMime))return false;
+    const bool typed=mime->hasFormat(linaccess::nativeGridMime);
+    if(rectangle.value("selected").toBool()) {
+        const bool programmatic=rectangle.value("programmatic").toBool();
+        const int top=programmatic?rectangle.value("rectTop").toInt():qMin(rectangle.value("row").toInt(),rectangle.value("endRow").toInt());
+        const int height=programmatic?rectangle.value("rectHeight").toInt():qAbs(rectangle.value("row").toInt()-rectangle.value("endRow").toInt())+1;
+        if(!property("la_form_column_range_capable").toBool()||!linaccess::nativeFormColumnRangeEventFree(layout_)||
+           !canChangeFormDatasheetPresentation()||dataTruncated_||height!=1||top+1!=currentRecordIndex_||(!typed&&!mime->hasText()))return false;
+        const auto cells=grid->selectionModel()->selectedIndexes();
+        if(cells.isEmpty()||cells.size()>255)return false;
+        for(const auto& index:cells)if(index.row()!=top||grid->isColumnHidden(index.column())||
+            !(model->flags(index)&Qt::ItemIsEditable)||!model->navigationPasteColumn(index))return false;
+        return true;
+    }
+    return rectangle.isEmpty()&&!typed&&mime->hasText()&&cell.isValid()&&
+        ((currentRecordIndex_>0&&cell.row()+1==currentRecordIndex_)||(currentRecordIndex_==0&&model->isNewRow(cell.row())))&&
+        (model->flags(cell)&Qt::ItemIsEditable)&&model->navigationPasteColumn(cell);
+}
+
+void AccessFormPreview::runFormDatasheetEditCommand(int command) {
+    if(!canRunFormDatasheetEditCommand(command)||activePreviewDocument()!=this)
+        throw linaccess::VbaRuntimeError(2046,"Form datasheet edit command is unavailable");
+    if(command==190){copyCurrentRecord();return;}
+    if(command==191) {
+        const auto error=pasteCurrentFormRectangle(true);
+        if(error)throw linaccess::VbaRuntimeError(error,"Form datasheet paste failed");
+        return;
+    }
+    (void)dispatchPreviewDocumentCommand(*this,"runcommand",{linaccess::VbaValue::integer(command)});
+}
+
+int AccessFormPreview::pasteCurrentFormRectangle(bool menuTarget) {
     auto* grid=findChild<QTableView*>("access-form-datasheet",Qt::FindDirectChildrenOnly);
     if(closed_||closing_||openCancelled_)return 2046;
     const auto* focus=QApplication::focusWidget();
-    if(auto* editor=qobject_cast<QLineEdit*>(QApplication::focusWidget());editor&&isAncestorOf(editor)) {
+    if(auto* editor=qobject_cast<QLineEdit*>(QApplication::focusWidget());!menuTarget&&editor&&isAncestorOf(editor)) {
         const auto* mime=QApplication::clipboard()->mimeData();
         bool owned=false;
         for(auto it=controls_.cbegin();it!=controls_.cend();++it)if(it.value().data()==editor){owned=true;break;}
@@ -9962,7 +10015,7 @@ int AccessFormPreview::pasteCurrentFormRectangle() {
         return guarded&&!closed_&&!openCancelled_?0:2501;
     }
     if(!grid||!grid->isVisible()||!property("la_form_datasheet_active").toBool()||
-        !grid->selectionModel()||formDatasheetHasTransientEditor(*grid)||(focus!=grid&&focus!=grid->viewport()))return 2046;
+        !grid->selectionModel()||formDatasheetHasTransientEditor(*grid)||(!menuTarget&&focus!=grid&&focus!=grid->viewport()))return 2046;
     const auto pasteRect=grid->property("la_form_extend_selection").toMap();
     if(!pasteRect.value("selected").toBool()) {
         // Ordinary navigation-mode paste uses the existing checked

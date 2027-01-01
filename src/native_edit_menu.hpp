@@ -2,6 +2,10 @@
 #include <QAction>
 #include "access_table_view.hpp"
 #include "native_query_view.hpp"
+#include "access_form_preview.hpp"
+#include <functional>
+#include <QMainWindow>
+#include <QStatusBar>
 #include <QApplication>
 #include <QClipboard>
 #include <QKeyEvent>
@@ -15,9 +19,11 @@
 #include <QTextDocument>
 #include <memory>
 namespace linaccess {
-inline QMenu* addNativeEditMenu(QMenuBar* bar,QWidget* owner) {
+inline QMenu* addNativeEditMenu(QMenuBar* bar,QWidget* owner,
+    std::function<QPointer<AccessFormPreview>()> activeForm={}) {
     auto* menu=bar->addMenu("&Bearbeiten"); menu->setObjectName("native-edit-menu");
     auto target=std::make_shared<QPointer<QWidget>>();
+    auto formTarget=std::make_shared<QPointer<AccessFormPreview>>();
     struct Command { const char* id; const char* label; Qt::Key key; Qt::KeyboardModifiers modifiers; };
     const Command commands[]{
         {"undo","&Rückgängig\tStrg+Z",Qt::Key_Z,Qt::ControlModifier},
@@ -33,7 +39,20 @@ inline QMenu* addNativeEditMenu(QMenuBar* bar,QWidget* owner) {
         auto* action=menu->addAction(QString::fromUtf8(command.label));
         action->setObjectName("edit-"+QString::fromLatin1(command.id)); action->setEnabled(false);
         // Display shortcuts without capturing the controls' actual key routing.
-        QObject::connect(action,&QAction::triggered,menu,[owner,target,command] {
+        QObject::connect(action,&QAction::triggered,menu,[owner,target,formTarget,activeForm,command] {
+            if(*formTarget) {
+                const auto form=activeForm?activeForm():QPointer<AccessFormPreview>{};
+                if(!form||form!=*formTarget)return;
+                const auto id=QByteArray(command.id);
+                const int code=id=="copy"?190:id=="paste"?191:id=="select-all"?109:0;
+                if(!code||!form->canRunFormDatasheetEditCommand(code))return;
+                try{form->runFormDatasheetEditCommand(code);}
+                catch(const VbaRuntimeError& error) {
+                    if(auto* main=qobject_cast<QMainWindow*>(owner))main->statusBar()->showMessage(
+                        QString("Formularbefehl nicht durchgeführt (%1).").arg(error.number),10000);
+                }
+                return;
+            }
             QPointer<QWidget> receiver=*target;
             if(!receiver || !owner->isAncestorOf(receiver) || !receiver->isEnabled()) return;
             QKeyEvent press(QEvent::KeyPress,command.key,command.modifiers);
@@ -41,8 +60,29 @@ inline QMenu* addNativeEditMenu(QMenuBar* bar,QWidget* owner) {
             if(receiver) { QKeyEvent release(QEvent::KeyRelease,command.key,command.modifiers); QApplication::sendEvent(receiver,&release); }
         });
     }
-    QObject::connect(menu,&QMenu::aboutToShow,menu,[owner,menu,target] {
+    QObject::connect(menu,&QMenu::aboutToShow,menu,[owner,menu,target,formTarget,activeForm] {
         auto* focus=QApplication::focusWidget();
+        *formTarget=nullptr;
+        if(const auto form=activeForm?activeForm():QPointer<AccessFormPreview>{}) {
+            auto* grid=form->findChild<QTableView*>("access-form-datasheet",Qt::FindDirectChildrenOnly);
+            // A native form may have its own top-level window. Resolve the
+            // actual focused grid from the active project, not its ancestor
+            // relationship to the database window. Menu focus is transient.
+            const auto* remembered=form->focusWidget();
+            if(grid&&grid->isVisible()&&(focus==grid||focus==grid->viewport()||
+                ((!focus||focus==owner||focus==menu||qobject_cast<QMenuBar*>(focus)||menu->isAncestorOf(focus))&&
+                 (remembered==grid||remembered==grid->viewport())))) {
+                *formTarget=form;
+                *target=nullptr;
+                for(auto* action:menu->actions()) {
+                    const auto id=action->objectName();
+                    if(!id.startsWith("edit-"))continue;
+                    const int code=id=="edit-copy"?190:id=="edit-paste"?191:id=="edit-select-all"?109:0;
+                    action->setEnabled(code&&form->canRunFormDatasheetEditCommand(code));
+                }
+                return;
+            }
+        }
         if(!focus || !menu->isAncestorOf(focus)) *target=focus && owner->isAncestorOf(focus) ? focus : nullptr;
         auto* widget=target->data();
         bool readable=false,writable=false,selection=false,undo=false,redo=false,content=false,forward=false,tablePaste=false,tableCut=false,rangeUndo=false,rangeRedo=false;
