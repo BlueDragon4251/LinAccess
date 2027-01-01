@@ -1516,3 +1516,16 @@ success, the original selected record, other fields, no-match, and a
 later CHECK refusal with previously saved effects and ordinary Escape
 correction. Forms with event bindings retain the single replacement
 command; bulk event sequencing is not inferred.
+
+
+The direct native form datasheet Replace dialog also supports the visible
+editable text field scope. Find and Find Next traverse the actual visible
+eligible fields, including another matching field in the current record;
+hidden/unbound fields are excluded. Replace acts on the exact current
+matching cell, and Replace All uses the bounded physical record/field plan
+for the selected visible field set (primary-key fields excluded from
+bulk). The actual test checks same-record field progression, repeat Find
+after closing the dialog, single replacement, then bulk across the two
+visible fields, with a matching hidden physical field left untouched.
+Ordinary Form View all-field scope and exact Access 11 search ordering
+beyond the tested native lane remain separate work.

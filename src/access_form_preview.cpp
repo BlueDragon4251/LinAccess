@@ -8737,6 +8737,7 @@ void AccessFormPreview::openReplaceDialog() {
                 self->findState_.text=args.text;self->findState_.field=field;self->findState_.mode=args.mode;
                 self->findState_.sensitive=args.sensitive;self->findState_.direction=args.direction;
                 self->findState_.formatted=false;self->findState_.wildcards=false;self->findState_.value.reset();
+                self->setProperty("la_find_allowed_fields",QStringList{});self->setProperty("la_find_match_field",QVariant{});self->setProperty("la_find_match_id",QVariant{});
                 self->findState_.formatControl.clear();self->findState_.advance=true;
                 return "Feldwert ersetzt.";
         };
@@ -8796,6 +8797,7 @@ void AccessFormPreview::openReplaceDialog() {
                 self->findState_.text=args.text;self->findState_.field=field;self->findState_.mode=args.mode;
                 self->findState_.sensitive=args.sensitive;self->findState_.direction=args.direction;
                 self->findState_.formatted=false;self->findState_.wildcards=false;self->findState_.value.reset();
+                self->setProperty("la_find_allowed_fields",QStringList{});self->setProperty("la_find_match_field",QVariant{});self->setProperty("la_find_match_id",QVariant{});
                 self->findState_.formatControl.clear();self->findState_.advance=false;
             }
             return QString("%1 Feldwerte ersetzt und gespeichert.").arg(saved);
@@ -8863,22 +8865,36 @@ void AccessFormPreview::openReplaceDialog() {
             }
         throw VbaRuntimeError(3265,"Textfeld nicht mehr verfügbar.");
     };
+    auto scopeFields=[fields,resolve,fieldName] {
+        QStringList scope;
+        for(const auto& item:fields) {
+            (void)resolve(item.second);
+            const auto field=fieldName(item.second);
+            if(!scope.contains(field))scope.append(field);
+        }
+        return scope;
+    };
     linaccess::NativeTableFindArguments initial;
     initial.column=names.contains(grid->currentIndex().column())?grid->currentIndex().column():fields.front().second;
     initial.text=initialText;initial.mode=1;initial.direction=2;
     auto* dialog=linaccess::nativeTableFindDialog(this,fields,{},initial,
-        [self,resolve,fieldName](linaccess::NativeTableFindArguments arguments)->QString {
+        [self,resolve,fieldName,scopeFields](linaccess::NativeTableFindArguments arguments)->QString {
             if(!self)return {};
+            if(arguments.column<0)
+                return self->findNextRecord(arguments.text,{},arguments.mode,arguments.sensitive,0,false,arguments.direction,{},false,{},false,scopeFields());
             (void)resolve(arguments.column);
             const auto field=fieldName(arguments.column);
             return self->findNextRecord(arguments.text,field,arguments.mode,arguments.sensitive,0,false,arguments.direction);
         },
-        [self,grid,model,resolve,fieldName](linaccess::NativeTableFindArguments arguments,QString replacement)->QString {
+        [self,grid,model,resolve,fieldName,scopeFields](linaccess::NativeTableFindArguments arguments,QString replacement)->QString {
             if(!self||!grid||!model)return {};
             ++nativeExecutionDepth();const auto execution=qScopeGuard([]{--nativeExecutionDepth();disposeClosedForms();});
             if(self->findingRecord_||self->recordCommandRunning_||!self->commitControls())return "Ersetzen abgebrochen.";
+            const bool allScope=arguments.column<0;
+            if(allScope)arguments.column=grid->currentIndex().column();
             const auto cell=resolve(arguments.column);
             const auto field=fieldName(arguments.column);
+            const auto scope=allScope?scopeFields():QStringList{};
             const auto identity=self->rowIds_.value(cell.row());
             if(identity.isNull())throw VbaRuntimeError(2046,"Kein gespeicherter Datensatz.");
             auto current=model->rawValue(cell.row(),cell.column());
@@ -8899,13 +8915,16 @@ void AccessFormPreview::openReplaceDialog() {
                 grid->scrollTo(selected);
             }
             self->syncFormDatasheetSelection();
-            self->findState_.text=arguments.text;self->findState_.field=field;self->findState_.mode=arguments.mode;
+            self->setProperty("la_find_allowed_fields",scope);
+            self->setProperty("la_find_match_field",allScope?QVariant(field):QVariant{});
+            self->setProperty("la_find_match_id",allScope?identity:QVariant{});
+            self->findState_.text=arguments.text;self->findState_.field=allScope?QString{}:field;self->findState_.mode=arguments.mode;
             self->findState_.sensitive=arguments.sensitive;self->findState_.direction=arguments.direction;
             self->findState_.formatted=false;self->findState_.wildcards=false;self->findState_.value.reset();
             self->findState_.formatControl.clear();self->findState_.advance=true;
             return "Feldwert ersetzt.";
         },
-        [self,grid,model,resolve,fieldName](linaccess::NativeTableFindArguments arguments,QString replacement)->QString {
+        [self,grid,model,resolve,fieldName,scopeFields,fields](linaccess::NativeTableFindArguments arguments,QString replacement)->QString {
             if(!self||!grid||!model)return {};
             ++nativeExecutionDepth();const auto executing=qScopeGuard([]{--nativeExecutionDepth();disposeClosedForms();});
             if(self->findingRecord_||self->recordCommandRunning_||arguments.direction!=2||
@@ -8916,20 +8935,42 @@ void AccessFormPreview::openReplaceDialog() {
             QScopedValueRollback<bool> replacing(self->findingRecord_,true);
             if(!self->commitControls()||!self->saveRecord()||!self||self->closed_||self->openCancelled_)
                 return "Ersetzen abgebrochen.";
-            (void)resolve(arguments.column);
-            const auto field=fieldName(arguments.column);
-            const auto sourceColumn=columnIndex(field,self->dataColumns_);
+            const bool allScope=arguments.column<0;
+            const auto scope=allScope?scopeFields():QStringList{};
+            const int restoreColumn=allScope?grid->currentIndex().column():arguments.column;
             self->checkPhysicalRecordSource();
             const auto primary=self->db_.primaryIndex(self->physicalFormTable_);
-            bool key=false;for(int i=0;i<primary.count();++i)key|=primary.fieldName(i).compare(field,Qt::CaseInsensitive)==0;
-            if(sourceColumn<0||key)
-                throw VbaRuntimeError(3251,"Alle ersetzen ist für Schlüsselfelder nicht verfügbar.");
-            const auto edits=checkedFormBulkPlan(self->recordRows_,self->rowIds_,sourceColumn,arguments,replacement);
+            struct Planned {int column;int ordinal;FormBulkTextEdit edit;};
+            QVector<Planned> edits;qsizetype units=0;QStringList included;QString field;
+            for(const auto& entry:fields) {
+                const int col=entry.second;if(!allScope&&col!=arguments.column)continue;
+                (void)resolve(col);const auto name=fieldName(col);
+                if(included.contains(name))continue;
+                const int sourceColumn=columnIndex(name,self->dataColumns_);
+                bool key=false;for(int i=0;i<primary.count();++i)key|=primary.fieldName(i).compare(name,Qt::CaseInsensitive)==0;
+                if(sourceColumn<0||key) {
+                    if(allScope)continue;
+                    throw VbaRuntimeError(3251,"Alle ersetzen ist für Schlüsselfelder nicht verfügbar.");
+                }
+                field=name;included<<name;
+                const auto plan=checkedFormBulkPlan(self->recordRows_,self->rowIds_,sourceColumn,arguments,replacement);
+                for(const auto& edit:plan) {
+                    units+=edit.original.size()+edit.replaced.size();
+                    if(edits.size()>=1000||units>32*1024*1024)
+                        throw VbaRuntimeError(3251,"Alle ersetzen überschreitet die native Änderungsgrenze.");
+                    const auto ordinal=self->rowIds_.indexOf(edit.id);
+                    if(ordinal<0)throw VbaRuntimeError(2501,"Der Datensatz ist nicht mehr verfügbar.");
+                    edits.append({col,static_cast<int>(ordinal),edit});
+                }
+            }
+            if(included.isEmpty())throw VbaRuntimeError(2046,"Kein bearbeitbares Textfeld.");
+            std::stable_sort(edits.begin(),edits.end(),[](const auto& a,const auto& b){return a.ordinal<b.ordinal;});
             if(edits.isEmpty())return "Keine passenden Feldwerte gefunden.";
             const auto initialIdentity=self->rowIds_.value(self->currentRecordIndex_-1);
             int saved=0;
             const auto partial=[&saved]{return QString("%1 Feldwerte ersetzt; Ersetzen abgebrochen.").arg(saved);};
-            for(const auto& edit:edits) {
+            for(const auto& planned:edits) {
+                const auto& edit=planned.edit;
                 if(!self||!grid||!model||self->closed_||self->openCancelled_)return partial();
                 const auto position=self->rowIds_.indexOf(edit.id);
                 if(position<0)return partial();
@@ -8937,7 +8978,7 @@ void AccessFormPreview::openReplaceDialog() {
                 if(!self||!grid||!model||self->closed_||self->openCancelled_||self->currentRecordIndex_<1||
                    self->rowIds_.value(self->currentRecordIndex_-1)!=edit.id)return partial();
                 QModelIndex target;
-                try {target=resolve(arguments.column);}catch(const VbaRuntimeError&){return partial();}
+                try {target=resolve(planned.column);}catch(const VbaRuntimeError&){return partial();}
                 const auto actual=model->rawValue(target.row(),target.column());
                 if(actual.isNull()||actual.toString()!=edit.original)return partial();
                 if(grid->selectionModel()) {const QSignalBlocker blocked(grid->selectionModel());grid->selectionModel()->setCurrentIndex(target,QItemSelectionModel::ClearAndSelect);}
@@ -8955,8 +8996,8 @@ void AccessFormPreview::openReplaceDialog() {
             if(initialPosition>=0) {
                 self->selectRecord(initialPosition+1);
                 if(self&&grid&&model&&self->currentRecordIndex_>0&&self->rowIds_.value(self->currentRecordIndex_-1)==initialIdentity) {
-                    const auto selected=resolve(arguments.column);
-                    if(grid->selectionModel()) {
+                    const auto selected=model->index(self->currentRecordIndex_-1,restoreColumn);
+                    if(selected.isValid()&&!grid->isColumnHidden(selected.column())&&grid->selectionModel()) {
                         const QSignalBlocker blocked(grid->selectionModel());
                         grid->selectionModel()->setCurrentIndex(selected,QItemSelectionModel::ClearAndSelect);
                         grid->scrollTo(selected);
@@ -8965,20 +9006,23 @@ void AccessFormPreview::openReplaceDialog() {
                 }
             }
             if(self) {
-                self->findState_.text=arguments.text;self->findState_.field=field;self->findState_.mode=arguments.mode;
+                self->setProperty("la_find_allowed_fields",scope);self->setProperty("la_find_match_field",QVariant{});self->setProperty("la_find_match_id",QVariant{});
+                self->findState_.text=arguments.text;self->findState_.field=allScope?QString{}:field;self->findState_.mode=arguments.mode;
                 self->findState_.sensitive=arguments.sensitive;self->findState_.direction=arguments.direction;
                 self->findState_.formatted=false;self->findState_.wildcards=false;self->findState_.value.reset();
                 self->findState_.formatControl.clear();self->findState_.advance=false;
             }
             return QString("%1 Feldwerte ersetzt und gespeichert.").arg(saved);
-        },false);
+        },true);
     if(dialog){dialog->setObjectName("access-form-replace-dialog");dialog->setProperty("la_replace_view","datasheet");connect(this,&QDialog::finished,dialog,&QDialog::reject);}
 }
-QString AccessFormPreview::findNextRecord(QString text,QString field,int mode,bool caseSensitive,int origin,bool requireValidation,int direction,std::optional<linaccess::VbaValue> sought,bool formatted,QString formatControl,bool wildcards) {
+QString AccessFormPreview::findNextRecord(QString text,QString field,int mode,bool caseSensitive,int origin,bool requireValidation,int direction,std::optional<linaccess::VbaValue> sought,bool formatted,QString formatControl,bool wildcards,QStringList allowedFields) {
     using linaccess::VbaRuntimeError;
     ++nativeExecutionDepth(); const auto execution=qScopeGuard([] { --nativeExecutionDepth(); disposeClosedForms(); });
     if(closed_ || openCancelled_ || layout_.kind!=linaccess::AccessDocumentKind::Form || (!directTable_&&(!readOnlyFindDatasheet(*this)||dirty_||insertionStarted_)) || !dataSourceAvailable_ || dataTruncated_)
         throw VbaRuntimeError(3251,"Die Suche ist für diese Datenquelle nicht verfügbar.");
+    if(!allowedFields.isEmpty()&&(!field.isEmpty()||formatted||wildcards||sought))
+        throw VbaRuntimeError(3251,"Scoped Find requires literal visible text fields.");
     if(origin<0 || origin>2 || direction<0 || direction>2) throw VbaRuntimeError(5,"Ungültiger Suchbeginn oder Suchrichtung.");
     if(formatted && (text.size()>16*1024*1024 || text.contains(QChar(0)) || !text.isValidUtf16())) throw VbaRuntimeError(3251,"Formatted search text is not representable");
     if(formatted && sought) throw VbaRuntimeError(3251,"Formatted search requires literal String input");
@@ -8996,8 +9040,11 @@ QString AccessFormPreview::findNextRecord(QString text,QString field,int mode,bo
         if(requireValidation) throw VbaRuntimeError(2501,"FindRecord validation cancelled");
         return "Suche durch Formularvalidierung abgebrochen.";
     }
-    if(search->text!=text || search->field!=field || search->mode!=mode || search->sensitive!=caseSensitive || search->direction!=direction || search->formatted!=formatted || search->wildcards!=wildcards || search->formatControl!=formatControl || !linaccess::sameNativeFindValue(search->value,sought)) {
+    if(search->text!=text || search->field!=field || search->mode!=mode || search->sensitive!=caseSensitive || search->direction!=direction || search->formatted!=formatted || search->wildcards!=wildcards || search->formatControl!=formatControl || !linaccess::sameNativeFindValue(search->value,sought) || self->property("la_find_allowed_fields").toStringList()!=allowedFields) {
         search->text=text; search->field=field; search->mode=mode; search->sensitive=caseSensitive; search->direction=direction; search->value=sought;search->formatted=formatted;search->wildcards=wildcards;search->formatControl=formatControl;search->advance=false;
+        self->setProperty("la_find_allowed_fields",allowedFields);
+        self->setProperty("la_find_match_field",QVariant{});
+        self->setProperty("la_find_match_id",QVariant{});
     }
     QVector<int> columns,echoes,decimalPlaces,displayColumns;QStringList masks,controls;QVector<bool> precise;
     QPointer<FormDatasheetModel> displayed;
@@ -9033,6 +9080,15 @@ QString AccessFormPreview::findNextRecord(QString text,QString field,int mode,bo
         const auto& name=self->dataColumns_[column];const auto type=formFindType(column,self->dataColumns_,self->dataTypes_,self->dataColumnTypes_,self->directTable_);
         if((field.isEmpty() || name.compare(field,Qt::CaseInsensitive)==0) && (sought ? linaccess::nativeFindSupports(*sought,type) : linaccess::nativeFindTextType(type))) columns<<column;
     }
+    if(!allowedFields.isEmpty()) {
+        QVector<int> visible;
+        for(const auto& name:allowedFields) {
+            const int column=columnIndex(name,self->dataColumns_);
+            if(columns.contains(column)&&!visible.contains(column))visible.append(column);
+        }
+        columns=std::move(visible);
+        if(direction==0)std::reverse(columns.begin(),columns.end());
+    }
     if(columns.isEmpty()) throw VbaRuntimeError(3265,"Das Suchfeld ist nicht mehr verfügbar.");
     if(!self->directTable_&&(!readOnlyFindDatasheet(*self)||self->dirty_||self->insertionStarted_))
         throw VbaRuntimeError(3251,"Read-only FindRecord projection changed");
@@ -9041,16 +9097,24 @@ QString AccessFormPreview::findNextRecord(QString text,QString field,int mode,bo
     if(!count) { return "Keine Datensätze vorhanden."; }
     const int current=self->currentRecordIndex_>0 ? self->currentRecordIndex_-1 : virtualRow ? count-1 : 0;
     const int step=direction==0 ? -1 : 1;
-    const int start=origin==1 ? 0 : current+((origin==2 || search->advance) ? step : 0);
+    int previousChoice=-1;
+    if(!allowedFields.isEmpty()&&origin==0&&search->advance&&self->currentRecordIndex_>0&&
+       !self->rowIds_.value(current).isNull()&&self->property("la_find_match_id")==self->rowIds_.value(current)) {
+        previousChoice=columns.indexOf(columnIndex(self->property("la_find_match_field").toString(),self->dataColumns_));
+    }
+    const int start=origin==1 ? 0 : current+((origin==2 || (search->advance&&previousChoice<0)) ? step : 0);
+    const int rowLimit=count+(previousChoice>=0&&direction==2?1:0);
     if((formatted || wildcards) && static_cast<qint64>(count)*columns.size()>1000000) throw VbaRuntimeError(3251,"Formatted search exceeds its native cell bound");
     QElapsedTimer clock;clock.start();
     int found=-1;QString foundField,foundControl;
-    for(int offset=0;offset<count && found<0;++offset) {
+    for(int offset=0;offset<rowLimit && found<0;++offset) {
         if((formatted || wildcards) && clock.hasExpired(5000)) throw VbaRuntimeError(3035,"Formatted search exceeds its native time bound");
         const qint64 candidateRow=static_cast<qint64>(start)+static_cast<qint64>(step)*offset;
         if(direction!=2 && (candidateRow<0 || candidateRow>=count)) break;
         const int row=static_cast<int>((candidateRow%count+count)%count);
-        for(int selection=0;selection<columns.size();++selection) {
+        const int first=offset==0&&previousChoice>=0?previousChoice+1:0;
+        const int last=offset==count&&previousChoice>=0?previousChoice+1:columns.size();
+        for(int selection=first;selection<last;++selection) {
             if((formatted || wildcards) && clock.hasExpired(5000)) throw VbaRuntimeError(3035,"Formatted search exceeds its native time bound");
             const auto column=columns[selection];
             QVariant value=row<self->recordRows_.size() ? self->recordRows_[row][column] : QVariant{};
@@ -9156,6 +9220,10 @@ QString AccessFormPreview::findNextRecord(QString text,QString field,int mode,bo
             self->syncFormDatasheetSelection();
         }
     }
+    if(!allowedFields.isEmpty()) {
+        self->setProperty("la_find_match_field",foundField);
+        self->setProperty("la_find_match_id",self->rowIds_.value(self->currentRecordIndex_-1));
+    }
     search->advance=true;
     return self->currentRecordIndex_==0 ? "Aktueller neuer Datensatz gefunden." : QString("Datensatz %1 gefunden.").arg(self->currentRecordIndex_);
 }
@@ -9163,7 +9231,7 @@ void AccessFormPreview::repeatFind(bool requireValidation) {
     ++nativeExecutionDepth(); const auto execution=qScopeGuard([] { --nativeExecutionDepth(); disposeClosedForms(); });
     if(requireValidation && QApplication::activeModalWidget() && QApplication::activeModalWidget()!=window())throw linaccess::VbaRuntimeError(2046,"FindNext is blocked by a modal window");
     if(findState_.text.isEmpty()) throw linaccess::VbaRuntimeError(2046,"Keine vorherige Suche vorhanden.");
-    const auto message=findNextRecord(findState_.text,findState_.field,findState_.mode,findState_.sensitive,0,requireValidation,findState_.direction,findState_.value,findState_.formatted,findState_.formatControl,findState_.wildcards);
+    const auto message=findNextRecord(findState_.text,findState_.field,findState_.mode,findState_.sensitive,0,requireValidation,findState_.direction,findState_.value,findState_.formatted,findState_.formatControl,findState_.wildcards,property("la_find_allowed_fields").toStringList());
     if(status_) status_->setText(message);
     if(findDialog_) if(auto* result=findDialog_->findChild<QLabel*>("access-find-result")) result->setText(message);
 }

@@ -202,7 +202,7 @@ private:
     bool zoomFocusedText();
     void openFindDialog();
     void openReplaceDialog();
-    QString findNextRecord(QString text,QString field,int mode,bool caseSensitive,int origin=0,bool requireValidation=false,int direction=2,std::optional<linaccess::VbaValue> value={},bool formatted=false,QString formatControl={},bool wildcards=false);
+    QString findNextRecord(QString text,QString field,int mode,bool caseSensitive,int origin=0,bool requireValidation=false,int direction=2,std::optional<linaccess::VbaValue> value={},bool formatted=false,QString formatControl={},bool wildcards=false,QStringList allowedFields={});
     void repeatFind(bool requireValidation=false);
     void selectRecord(int target);
     void selectRecordImpl(int target,const linaccess::VbaValue* bookmark);
