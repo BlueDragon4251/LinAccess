@@ -10488,11 +10488,25 @@ QString AccessFormPreview::normalFormSelectionFilterCriterion(QLineEdit* editor,
     const int col=normalFormFilterColumn(editor);
     if(col<0||currentRecordIndex_<1||currentRecordIndex_>recordRows_.size()||
        currentRecordIndex_>rowIds_.size()||rowIds_.value(currentRecordIndex_-1).isNull())return {};
-    // A partial character selection is distinct from a whole-field filter.
-    // Do not turn a selected substring into equality on the whole raw field.
-    if(editor->hasSelectedText()&&editor->selectedText()!=editor->text())return {};
     const auto type=formFindType(col,dataColumns_,dataTypes_,dataColumnTypes_,true).toUpper();
-    return linaccess::nativeSelectionFilterCriterion(dataColumns_[col],type,recordRows_[currentRecordIndex_-1].value(col),filterOn_?filter_:QString{},exclude);
+    const auto raw=recordRows_[currentRecordIndex_-1].value(col);
+    if(editor->hasSelectedText()&&editor->selectedText()!=editor->text()) {
+        // Access 2003 MDB partial selection: a prefix selection searches
+        // the beginning of the field; a later selection searches anywhere.
+        // Require an exact, unmasked physical text display, and do not
+        // infer the legacy behavior of selected wildcard metacharacters.
+        if(linaccess::nativeFindFieldKind(type)!=linaccess::NativeFindFieldKind::Text||raw.isNull()||
+           raw.metaType().id()!=QMetaType::QString||raw.toString()!=editor->text())return {};
+        auto selected=editor->selectedText();const auto start=editor->selectionStart();
+        if(start<0||selected.isEmpty()||selected.size()>8192||!selected.isValidUtf16()||selected.contains(QChar::Null)||
+           selected.contains('\r')||selected.contains('\n')||std::any_of(selected.cbegin(),selected.cend(),[](QChar c){return QStringView(u"*?#[]_%").contains(c);}))return {};
+        auto field=dataColumns_[col];if(field.isEmpty()||!field.isValidUtf16()||field.contains(QChar::Null))return {};
+        field.replace(']',"]]");selected.replace("'","''");
+        const auto condition="["+field+"]"+(exclude?" NOT LIKE '":" LIKE '")+(start>0?"*":"")+selected+"*'";
+        const auto combined=filterOn_&&!filter_.trimmed().isEmpty()?"("+filter_+") AND ("+condition+")":condition;
+        return combined.size()<=32768?combined:QString{};
+    }
+    return linaccess::nativeSelectionFilterCriterion(dataColumns_[col],type,raw,filterOn_?filter_:QString{},exclude);
 }
 
 bool AccessFormPreview::canRunFormTextFilterCommand(int command,QLineEdit* editor) const {

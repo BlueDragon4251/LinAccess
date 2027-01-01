@@ -1805,6 +1805,25 @@ End Sub
     boundRoot->assign("OrderByOn",VbaValue::logical(true));setCaption("allow");refreshBound();remove->trigger();assert(boundCount()==3&&!boundRoot->member("OrderByOn",{}).truthy());
     setCaption("allow");refreshBound();assert(apply->isEnabled());apply->trigger();assert(boundCount()==3&&boundRoot->member("OrderByOn",{}).truthy()&&!boundRoot->member("FilterOn",{}).truthy());
     assert(bound->close());disposeStoredFormEvents();assert(q.exec("SELECT ID,Note FROM normal_event_filter_probe ORDER BY ID")&&q.next()&&q.value(0).toInt()==1&&q.value(1).toString()=="same"&&q.next()&&q.value(0).toInt()==2&&q.value(1).toString()=="other"&&q.next()&&q.value(0).toInt()==3&&q.value(1).toString()=="same"&&!q.next());q.finish();assert(q.exec("DROP TABLE normal_event_filter_probe"));q.finish();
+    // Distinguish prefix, interior/suffix and exclusion using real distinct
+    // values; the callback sees the pending LIKE criterion before reload.
+    assert(q.exec("CREATE TABLE normal_partial_filter_probe(ID INTEGER PRIMARY KEY, Note TEXT)"));
+    assert(q.exec("INSERT INTO normal_partial_filter_probe VALUES(1,'Alpha tail'),(2,'alphabet'),(3,'tail Alpha'),(4,'Beta'),(5,NULL),(6,'A*literal')"));q.finish();
+    auto partialSource=boundSource;partialSource.replace("normal_event_filter_probe","normal_partial_filter_probe");
+    auto* partial=AccessFormPreview::showDocument(AccessDocumentKind::Form,"Partial selection with ApplyFilter",partialSource,boundCode,db,&window);assert(partial);partial->show();QApplication::setActiveWindow(partial);QApplication::processEvents();
+    auto partialRoot=makePreviewFormObject(*partial);auto* partialNote=partial->findChild<QLineEdit*>("access-control-Note");assert(partialNote);auto partialCommands=makePreviewApplicationObject(*partial)->member("DoCmd",{}).object;
+    const auto selectPart=[&](int start,int size){QApplication::setActiveWindow(partial);partialNote->setFocus();partialNote->setSelection(start,size);QApplication::processEvents();assert(partialNote->hasFocus()&&QMetaObject::invokeMethod(records,"aboutToShow",Qt::DirectConnection));};
+    const auto partialCount=[&]{return partialRoot->member("RecordsetClone",{}).object->member("RecordCount",{}).asNumber();};
+    const auto partialTag=[&]{return QString::fromStdString(partialRoot->member("Tag",{}).asText());};
+    assert(partialCount()==6&&partialRoot->item("ID").asNumber()==1);
+    partialRoot->assign("Caption",VbaValue::string("deny"));partialRoot->assign("Tag",VbaValue::string(""));selectPart(0,2);assert(select->isEnabled());select->trigger();assert(partialCount()==6&&!partialRoot->member("FilterOn",{}).truthy()&&partialTag().contains("LIKE 'Al*'"));
+    partialRoot->assign("Caption",VbaValue::string("allow"));selectPart(0,2);select->trigger();assert(partialCount()==2&&partialRoot->item("ID").asNumber()==1&&partialRoot->member("Filter",{}).asText()=="[Note] LIKE 'Al*'");
+    partialCommands->member("ShowAllRecords",{});assert(partialCount()==6&&partialRoot->item("ID").asNumber()==1);
+    selectPart(6,4);assert(select->isEnabled());select->trigger();assert(partialCount()==2&&partialRoot->member("Filter",{}).asText()=="[Note] LIKE '*tail*'");
+    partialCommands->member("ShowAllRecords",{});selectPart(0,2);assert(exclude->isEnabled());exclude->trigger();assert(partialCount()==3&&partialRoot->member("Filter",{}).asText()=="[Note] NOT LIKE 'Al*'");
+    partialCommands->member("ShowAllRecords",{});partialCommands->member("GoToRecord",{VbaValue::missing(),VbaValue::missing(),VbaValue::integer(3)});assert(partialRoot->item("ID").asNumber()==6);selectPart(0,2);assert(!select->isEnabled()&&!exclude->isEnabled());
+    assert(partial->close());disposeStoredFormEvents();assert(q.exec("SELECT COUNT(*) FROM normal_partial_filter_probe")&&q.next()&&q.value(0).toInt()==6);q.finish();assert(q.exec("DROP TABLE normal_partial_filter_probe"));q.finish();
+
 }
 
 void testNativeFormReplaceAllGrid(QSqlDatabase db) {
@@ -2764,7 +2783,7 @@ void exerciseAuthoredDatasheet(MainWindow& window,QSqlDatabase db,const std::fun
         auto* records=window.findChild<QMenu*>("native-records-menu");assert(records);
         auto* selection=records->findChild<QAction*>("native-filter-selection");auto* remove=records->findChild<QAction*>("native-filter-remove");auto* apply=records->findChild<QAction*>("native-filter-apply");assert(selection&&remove&&apply);
         const auto refreshRecords=[&]{assert(QMetaObject::invokeMethod(records,"aboutToShow",Qt::DirectConnection));};
-        note->setFocus();note->setSelection(0,2);QApplication::processEvents();refreshRecords();assert(!selection->isEnabled());
+        note->setFocus();note->setSelection(0,2);QApplication::processEvents();refreshRecords();assert(selection->isEnabled());
         note->setEchoMode(QLineEdit::Password);note->selectAll();refreshRecords();assert(!selection->isEnabled());note->setEchoMode(QLineEdit::Normal);
         note->selectAll();refreshRecords();assert(selection->isEnabled());amount->setFocus();QApplication::processEvents();selection->trigger();assert(!root->member("FilterOn",{}).truthy());
         note->setFocus();note->selectAll();QApplication::processEvents();refreshRecords();assert(selection->isEnabled());selection->trigger();QApplication::processEvents();
