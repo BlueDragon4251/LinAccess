@@ -71,6 +71,20 @@ public:
                     return true;
                 }
             }
+            if(key->key()==Qt::Key_Space&&modifiers==(Qt::ControlModifier|Qt::AltModifier)) {
+                QPointer<QWidget> editor=qobject_cast<QLineEdit*>(watched);
+                const auto target=watched->property("la_cell_index").value<QPersistentModelIndex>();
+                auto* typed=target.isValid()?qobject_cast<AccessTableModel*>(const_cast<QAbstractItemModel*>(target.model())):nullptr;
+                auto* line=qobject_cast<QLineEdit*>(editor.data());QPointer<QTableView> view;
+                for(auto* parent=line?line->parentWidget():nullptr;parent;parent=parent->parentWidget())
+                    if((view=qobject_cast<QTableView*>(parent)))break;
+                if(line&&line->isVisible()&&line->isEnabled()&&!line->isReadOnly()&&typed&&view&&view->isVisible()&&
+                   !dynamic_cast<NativeLookupCellEditor*>(line)&&!dynamic_cast<NativeShortDateMaskEditor*>(line)&&
+                   view->currentIndex()==target&&!view->isRowHidden(target.row())&&!view->isColumnHidden(target.column())&&
+                   typed->insertExplicitDefault(target)&&editor&&view&&target.isValid()&&view->currentIndex()==target)
+                    setEditorData(editor,target);
+                return true;
+            }
             if(key->key()==Qt::Key_Apostrophe && (key->modifiers() & ~Qt::KeypadModifier)==Qt::ControlModifier) {
                 QPointer<QWidget> editor=qobject_cast<QLineEdit*>(watched);
                 const auto target=watched->property("la_cell_index").value<QPersistentModelIndex>();

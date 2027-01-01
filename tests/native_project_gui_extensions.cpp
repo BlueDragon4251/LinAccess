@@ -956,6 +956,33 @@ void testNativePhysicalDefaultKeys(MainWindow& window,QSqlDatabase db) {
     assert(q.exec("DELETE FROM _la_objects WHERE kind='query' AND name='DefaultKeyProjection'"));assert(q.exec("DROP TABLE default_key_physical"));q.finish();
 }
 
+void testNativeActivePhysicalDefaultKeys(MainWindow& window,QSqlDatabase db) {
+    using namespace linaccess;
+    QSqlQuery q(db);assert(q.exec("CREATE TABLE default_key_active(id INTEGER PRIMARY KEY AUTOINCREMENT, Note TEXT DEFAULT 'preset', Qty INTEGER4 DEFAULT 7, Other TEXT, EmptyText TEXT DEFAULT '', Nullable TEXT DEFAULT NULL, Amount CURRENCY_TICKS DEFAULT 123456, Stamp DATETIME DEFAULT '2027-01-02 03:04:05')"));
+    assert(q.exec("INSERT INTO default_key_active VALUES(1,'first',1,'keep','nonempty','value',10000,'2000-01-01 01:02:03'),(2,'second',2,'keep2','two','value2',20000,'2001-02-03 04:05:06')"));q.finish();
+    q.prepare("INSERT INTO _la_objects(kind,name,definition) VALUES('query',?,?)");q.addBindValue("ActiveDefaultKeyProjection");q.addBindValue(QJsonDocument(QJsonObject{{"sql","SELECT Note AS [Caption], id, Qty, Other, EmptyText, Nullable, Amount, Stamp FROM default_key_active ORDER BY id"}}).toJson(QJsonDocument::Compact));assert(q.exec());q.finish();
+    NativeStandardModuleHost host(&window,db,[] {});auto commands=host.applicationObject()->member("DoCmd",{}).object;auto* tabs=window.findChild<QTabWidget*>();assert(tabs);
+    const auto physical=[&](const QString& note,int qty,const QVariant& empty,const QVariant& nullable,qint64 amount,QString stamp){assert(q.exec("SELECT id,Note,Qty,Other,EmptyText,Nullable,Amount,Stamp FROM default_key_active ORDER BY id")&&q.next()&&q.value(0).toInt()==1&&q.value(1).toString()==note&&q.value(2).toInt()==qty&&q.value(3).toString()=="keep");assert(empty.isNull()?q.value(4).isNull():!q.value(4).isNull()&&q.value(4).toString()==empty.toString());assert(nullable.isNull()?q.value(5).isNull():q.value(5).toString()==nullable.toString());assert(q.value(6).toLongLong()==amount&&q.value(7).toString()==stamp);assert(q.next()&&q.value(0).toInt()==2&&q.value(1).toString()=="second"&&q.value(2).toInt()==2&&q.value(3).toString()=="keep2"&&q.value(4).toString()=="two"&&q.value(5).toString()=="value2"&&q.value(6).toLongLong()==20000&&q.value(7).toString()=="2001-02-03 04:05:06"&&!q.next());q.finish();};
+    for(bool projection:{false,true}){
+        if(projection)commands->member("OpenQuery",{VbaValue::string("ActiveDefaultKeyProjection"),VbaValue::integer(0),VbaValue::integer(1)});else commands->member("OpenTable",{VbaValue::string("default_key_active")});
+        auto* grid=dynamic_cast<AccessTableView*>(tabs->currentWidget()->findChild<QTableView*>());assert(grid);auto* model=qobject_cast<AccessTableModel*>(grid->model());assert(model);
+        const auto rowOf=[&]{for(int i=0;i<model->rowCount();++i)if(model->record(i).value("id").toInt()==1)return i;return -1;};
+        const auto open=[&](QString field){const int row=rowOf(),col=model->fieldIndex(field);assert(row>=0&&col>=0&&!grid->isColumnHidden(col));grid->setCurrentIndex(model->index(row,col));grid->setFocus();QApplication::processEvents();QTest::keyClick(grid,Qt::Key_F2);auto* editor=qobject_cast<QLineEdit*>(QApplication::focusWidget());assert(editor&&grid->isAncestorOf(editor));return editor;};
+        const auto key=[&](QLineEdit* editor){QTest::keyClick(editor,Qt::Key_Space,Qt::ControlModifier|Qt::AltModifier);QApplication::processEvents();assert(editor->hasFocus());};
+        auto* editor=open("Other");editor->selectAll();QTest::keyClicks(editor,"unsaved");key(editor);assert(editor->text()=="unsaved"&&!model->isDirty());QTest::keyClick(editor,Qt::Key_Escape);QApplication::processEvents();assert(!model->isDirty());
+        for(const auto& item:QVector<QPair<QString,QString>>{{"Note","preset"},{"Qty","7"},{"EmptyText",""},{"Nullable",""},{"Amount","12.3456"},{"Stamp","2027-01-02 03:04:05"}}) {
+            editor=open(item.first);editor->selectAll();QTest::keyClicks(editor,"transient");key(editor);assert(editor->text()==item.second&&model->isDirty());
+            physical("first",1,"nonempty","value",10000,"2000-01-01 01:02:03");assert(grid->finishEditing());
+        }
+        const auto pending=model->record(rowOf());assert(pending.value("Note").toString()=="preset"&&pending.value("Qty").toInt()==7&&!pending.value("EmptyText").isNull()&&pending.value("EmptyText").toString().isEmpty()&&pending.value("Nullable").isNull()&&pending.value("Amount").toString()=="12.3456"&&pending.value("Stamp").toString()=="2027-01-02 03:04:05");
+        commands->member("RunCommand",{VbaValue::integer(97)});assert(!model->isDirty());physical("preset",7,QStringLiteral(""),{},123456,"2027-01-02 03:04:05");
+        commands->member("Close",{VbaValue::integer(projection?1:0),VbaValue::string(projection?"ActiveDefaultKeyProjection":"default_key_active"),VbaValue::integer(2)});
+        if(!projection){assert(q.exec("UPDATE default_key_active SET Note='first',Qty=1,EmptyText='nonempty',Nullable='value',Amount=10000,Stamp='2000-01-01 01:02:03' WHERE id=1"));q.finish();}
+    }
+    physical("preset",7,QStringLiteral(""),{},123456,"2027-01-02 03:04:05");
+    assert(q.exec("DELETE FROM _la_objects WHERE kind='query' AND name='ActiveDefaultKeyProjection'"));assert(q.exec("DROP TABLE default_key_active"));q.finish();
+}
+
 void testNativeProjectGuiExtensions(MainWindow& window,QSqlDatabase db,const std::function<void(const char*)>& phase) {
     testNativeFocusedRequery(window,db);
     testNativeDataFieldFocus(window,db);
@@ -964,6 +991,7 @@ void testNativeProjectGuiExtensions(MainWindow& window,QSqlDatabase db,const std
     testLongNativeTableAndQueryEditors(window,db);
     testNativeGeneratedEnterBehavior(window,db);
     testNativePhysicalDefaultKeys(window,db);
+    testNativeActivePhysicalDefaultKeys(window,db);
     testNativeRepaintObject(window,db);
     testNativeSetValueDoubleEvaluation(window,db);
     testNativeFormRecordFields(window,db);

@@ -1402,6 +1402,13 @@ normal SaveRecord, and generated ID and no-default cells are unchanged.
 The direct form fallback is separately tested with Escape and Save.
 The exact original Kassa/Keks field-default inventories check explicit
 and absent declarations across representative DAO types without
-inventing values. Active transient editor behavior, fallback through
-aliased/linked forms, external/control default references and exact
-Access 11.0 event timing remain separate work.
+inventing values. In an actual active plain-text table or projected-query
+cell editor, the same shortcut replaces the editor with the accepted
+native pending default, retaining Null versus empty text in the model.
+A field without a proven default leaves a live unsaved editor unchanged.
+Tests exercise all six typed values in both actual editable surfaces,
+failed default insertion and Escape, and independent physical reads
+before the ordinary record save. Lookup and masked date editors are
+outside this lane. Active form datasheet transient editor behavior,
+fallback through aliased/linked forms, external/control default references
+and exact Access 11.0 event timing remain separate work.
