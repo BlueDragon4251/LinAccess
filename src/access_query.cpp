@@ -5666,6 +5666,13 @@ void AccessQueryModel::executeFiltered(QSqlDatabase db,const QString& source,con
     const auto plan=filterAccessQueryPlan(db,compileAccessQuery(source),criteria);auto result=executeAccessQueryPlan(db,plan,bindAccessQueryParameters(plan,parameters));
     beginResetModel();result_=std::move(result);endResetModel();
 }
+void AccessQueryModel::executeFilteredSorted(QSqlDatabase db,const QString& source,const QMap<QString,QVariant>& parameters,const QString& criteria,const QString& orderBy) {
+    auto plan=filterAccessQueryPlan(db,compileAccessQuery(source),criteria);
+    if(!orderBy.trimmed().isEmpty())plan=sortAccessQueryPlan(db,plan,orderBy);
+    auto result=executeAccessQueryPlan(db,plan,bindAccessQueryParameters(plan,parameters));
+    beginResetModel();result_=std::move(result);endResetModel();
+}
+
 
 void AccessQueryModel::execute(QSqlDatabase db, const QString& source, const QMap<QString,QVariant>& parameters) {
     beginResetModel(); result_ = {}; endResetModel();

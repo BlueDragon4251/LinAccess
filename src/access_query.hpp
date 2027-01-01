@@ -110,6 +110,7 @@ public:
     explicit AccessQueryModel(QObject* parent = nullptr) : QAbstractTableModel(parent) {}
     void execute(QSqlDatabase db, const QString& source, const QMap<QString,QVariant>& parameters = {});
     void executeFiltered(QSqlDatabase db,const QString& source,const QMap<QString,QVariant>& parameters,const QString& criteria);
+    void executeFilteredSorted(QSqlDatabase db,const QString& source,const QMap<QString,QVariant>& parameters,const QString& criteria,const QString& orderBy);
     int rowCount(const QModelIndex& parent = {}) const override { return parent.isValid() ? 0 : result_.rows.size(); }
     int columnCount(const QModelIndex& parent = {}) const override { return parent.isValid() ? 0 : result_.columns.size(); }
     QVariant data(const QModelIndex& index, int role = Qt::DisplayRole) const override;

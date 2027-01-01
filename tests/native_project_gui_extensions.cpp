@@ -352,6 +352,35 @@ void testNativeSelectionValueKinds(MainWindow& window,QSqlDatabase db,const std:
     assert((ordered()==QVector<int>({1,2,3,4})&&model->nativeSortOrdering()==QVector<QPair<int,Qt::SortOrder>>({{0,Qt::AscendingOrder}})));
     assert(sql.exec("SELECT COUNT(*) FROM advanced_order_rows")&&sql.next()&&sql.value(0).toInt()==5);sql.finish();
     commands->member("Close",{VbaValue::integer(0),VbaValue::string("advanced_order_rows")});
+    // Actual readonly query result order, independent of the underlying
+    // table's state. The saved source has a WHERE and its own ORDER BY.
+    sql.prepare("INSERT INTO _la_objects VALUES('query',?,?)");sql.addBindValue("Advanced ordered read-only");
+    sql.addBindValue(QString::fromUtf8(QJsonDocument(QJsonObject{{"sql","SELECT bucket,id,val FROM advanced_order_rows WHERE val=1 ORDER BY id"}}).toJson(QJsonDocument::Compact)));assert(sql.exec());sql.finish();
+    commands->member("OpenQuery",{VbaValue::string("Advanced ordered read-only"),VbaValue::integer(0),VbaValue::integer(2)});
+    page=tabs->currentWidget();view=page->findChild<QTableView*>("native-query-view");assert(view&&view->model()->columnCount()==3);
+    const auto readOrder=[&]{QVector<int> result;for(int r=0;r<view->model()->rowCount();++r)result.append(view->model()->index(r,1).data().toInt());return result;};
+    const auto focusRead=[&]{view->setCurrentIndex(view->model()->index(0,1));view->selectionModel()->select(view->currentIndex(),QItemSelectionModel::ClearAndSelect);QApplication::setActiveWindow(&window);view->setFocus();QApplication::processEvents();refresh();};
+    const auto advancedRead=[&](bool initial){QTimer::singleShot(0,&window,[&,initial]{
+        auto* dialog=qobject_cast<QDialog*>(QApplication::activeModalWidget());assert(dialog&&dialog->objectName()=="access-advanced-filter");
+        const auto field=[&](int col){return dialog->findChild<QComboBox*>("advanced-field-"+QString::number(col));};
+        const auto sort=[&](int col){return dialog->findChild<QComboBox*>("advanced-sort-"+QString::number(col));};
+        auto* criteria=dialog->findChild<QLineEdit*>("advanced-criterion-1-0");assert(criteria);
+        if(initial){field(0)->setCurrentIndex(field(0)->findText("bucket"));sort(0)->setCurrentIndex(sort(0)->findData(int(Qt::AscendingOrder)));
+            field(1)->setCurrentIndex(field(1)->findText("id"));sort(1)->setCurrentIndex(sort(1)->findData(int(Qt::DescendingOrder)));criteria->setText(">1");
+            dialog->findChild<QPushButton*>("access-advanced-filter-apply")->click();
+        }else {assert(field(0)->currentText()=="bucket"&&sort(0)->currentData().toInt()==int(Qt::AscendingOrder)&&field(1)->currentText()=="id"&&sort(1)->currentData().toInt()==int(Qt::DescendingOrder)&&criteria->text()==">1");dialog->reject();}
+    });};
+    assert(readOrder()==QVector<int>({1,2,3,4}));focusRead();assert(advanced->isEnabled());QPointer<QAbstractItemModel> originalRead=view->model();advancedRead(true);advanced->trigger();
+    assert(view->model()!=originalRead&&readOrder()==QVector<int>({4,3,2}));
+    QPointer<QAbstractItemModel> beforeRequery=view->model();commands->member("Requery",{});assert(view->model()!=beforeRequery&&readOrder()==QVector<int>({4,3,2}));
+    focusRead();assert(advanced->isEnabled());advancedRead(false);commands->member("RunCommand",{VbaValue::integer(99)});assert(readOrder()==QVector<int>({4,3,2}));
+    commands->member("RunCommand",{VbaValue::integer(144)});assert(readOrder()==QVector<int>({1,2,3,4}));
+    commands->member("RunCommand",{VbaValue::integer(93)});assert(readOrder()==QVector<int>({4,3,2}));
+    commands->member("ShowAllRecords",{});assert(readOrder()==QVector<int>({4,1,3,2}));
+    focusRead();commands->member("RunCommand",{VbaValue::integer(144)});assert(readOrder()==QVector<int>({1,2,3,4}));
+    commands->member("RunCommand",{VbaValue::integer(93)});assert(readOrder()==QVector<int>({4,1,3,2}));
+    assert(sql.exec("SELECT COUNT(*) FROM advanced_order_rows")&&sql.next()&&sql.value(0).toInt()==5);sql.finish();
+    commands->member("Close",{VbaValue::integer(1),VbaValue::string("Advanced ordered read-only")});
     // Read-only query result transports exact Decimal as canonical text,
     // yet the menu must still form an exact typed predicate.
     sql.prepare("INSERT INTO _la_objects VALUES('query',?,?)");sql.addBindValue("Typed value kinds readonly");
