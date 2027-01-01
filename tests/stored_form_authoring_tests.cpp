@@ -1750,6 +1750,15 @@ End Sub
     refresh();remove->trigger();assert(count()==3&&root->item("ID").asNumber()==1&&root->member("Tag",{}).asText()=="CCCC");
     refresh();assert(exclude->isEnabled());exclude->trigger();assert(count()==1&&root->item("ID").asNumber()==2&&root->member("Tag",{}).asText()=="CCCCC");
     assert(form->close());disposeStoredFormEvents();
+    // An actual direct read-only datasheet may use the same verified
+    // Current callback without pretending that Filter by Selection opens
+    // an Access filter window.
+    auto sheetSource=source;sheetSource.replace("DefaultView =0","DefaultView =2\nAllowEdits =NotDefault\nAllowAdditions =NotDefault\nAllowDeletions =NotDefault");sheetSource.replace("ControlSource =\"Note\"","ControlSource =\"Note\"\nColumnOrder =1\nColumnWidth =2000");
+    auto* sheet=AccessFormPreview::showDocument(AccessDocumentKind::Form,"Eventful selection datasheet",sheetSource,code,db,&window);assert(sheet);sheet->show();QApplication::setActiveWindow(sheet);QApplication::processEvents();
+    auto sheetRoot=makePreviewFormObject(*sheet);auto* grid=sheet->findChild<QTableView*>("access-form-datasheet");assert(grid&&grid->isVisible()&&grid->model()->rowCount()==3&&!grid->model()->flags(grid->model()->index(0,0)).testFlag(Qt::ItemIsEditable));
+    grid->setFocus();grid->setCurrentIndex(grid->model()->index(0,0));QApplication::processEvents();sheetRoot->assign("Tag",VbaValue::string(""));assert(QMetaObject::invokeMethod(records,"aboutToShow",Qt::DirectConnection)&&select->isEnabled());select->trigger();QApplication::processEvents();assert(grid->model()->rowCount()==2&&sheetRoot->item("ID").asNumber()==1&&sheetRoot->member("Tag",{}).asText()=="C");
+    grid->setFocus();assert(QMetaObject::invokeMethod(records,"aboutToShow",Qt::DirectConnection)&&remove->isEnabled());remove->trigger();QApplication::processEvents();assert(grid->model()->rowCount()==3&&sheetRoot->item("ID").asNumber()==1&&sheetRoot->member("Tag",{}).asText()=="CC");
+    assert(sheet->close());disposeStoredFormEvents();
     // A real ApplyFilter event sees the proposed Filter before the user
     // command reloads records; the programmatic methods bypass this event.
     auto boundSource=source;boundSource.replace("OnFilter =", "OnApplyFilter =\"[Event Procedure]\"\nOnFilter =");
@@ -2392,6 +2401,7 @@ void exerciseAuthoredApplyFilter(MainWindow& window,QSqlDatabase db) {
     const QString code=R"VBA(Private Sub Form_ApplyFilter(Cancel As Integer, ApplyType As Integer)
 Me.Tag=CStr(ApplyType)
 If Me.Caption="deny" Then Cancel=True
+If Me.Caption="adjust" And ApplyType=acApplyFilter Then Me.Filter="[ID]=3"
 End Sub
 )VBA";
     QAction* create=nullptr;for(auto* action:window.findChild<QToolBar*>()->actions())if(action->text()=="+ Formular")create=action;assert(create);
@@ -2416,6 +2426,21 @@ End Sub
     {auto* form=open(*stored);auto root=makePreviewFormObject(*form);const auto count=[&]{return root->member("RecordsetClone",{}).object->member("RecordCount",{}).asNumber();};
      root->assign("Caption",VbaValue::string("deny"));refresh(form);assert(select->isEnabled());select->trigger();assert(count()==3&&!root->member("FilterOn",{}).truthy()&&root->member("Tag",{}).asText()=="1");
      root->assign("Caption",VbaValue::string("allow"));refresh(form);select->trigger();assert(count()==2&&root->member("FilterOn",{}).truthy());refresh(form);remove->trigger();assert(count()==3&&root->member("Tag",{}).asText()=="0");assert(form->close());disposeStoredFormEvents();}
+    // The identical native authored source also opens in explicit Datasheet
+    // View and uses its actual selected grid cell and bound callback.
+    NativeStandardModuleHost host(&window,db,[]{});auto commands=host.applicationObject()->member("DoCmd",{}).object;commands->member("OpenForm",{VbaValue::string(name.toStdString()),VbaValue::integer(3)});
+    AccessFormPreview* sheet=nullptr;for(const auto& candidate:AccessFormPreview::projectDocuments(db))if(candidate&&candidate->documentName()==name)sheet=candidate;assert(sheet);
+    auto sheetRoot=makePreviewFormObject(*sheet);auto* grid=sheet->findChild<QTableView*>("access-form-datasheet");assert(grid&&grid->isVisible()&&sheetRoot->member("CurrentView",{}).asNumber()==2);
+    const auto count=[&]{return sheetRoot->member("RecordsetClone",{}).object->member("RecordCount",{}).asNumber();};
+    const auto refreshSheet=[&]{QApplication::setActiveWindow(sheet);grid->setFocus();QApplication::processEvents();assert(grid->hasFocus()&&QMetaObject::invokeMethod(records,"aboutToShow",Qt::DirectConnection));};
+    int noteColumn=-1;for(int i=0;i<grid->model()->columnCount();++i)if(grid->model()->headerData(i,Qt::Horizontal,Qt::UserRole).toString()=="Note")noteColumn=i;assert(noteColumn>=0&&count()==3);grid->setCurrentIndex(grid->model()->index(0,noteColumn));
+    sheetRoot->assign("Caption",VbaValue::string("deny"));refreshSheet();assert(select->isEnabled());select->trigger();assert(count()==3&&!sheetRoot->member("FilterOn",{}).truthy()&&sheetRoot->member("Tag",{}).asText()=="1");
+    sheetRoot->assign("Caption",VbaValue::string("adjust"));refreshSheet();select->trigger();QApplication::processEvents();assert(count()==1&&sheetRoot->item("ID").asNumber()==3&&sheetRoot->member("Filter",{}).asText()=="[ID]=3"&&grid->currentIndex().column()==noteColumn);
+    sheetRoot->assign("Caption",VbaValue::string("allow"));refreshSheet();assert(remove->isEnabled());remove->trigger();assert(count()==3&&sheetRoot->member("Tag",{}).asText()=="0");
+    auto* reapply=records->findChild<QAction*>("native-filter-apply");assert(reapply);refreshSheet();assert(reapply->isEnabled());reapply->trigger();assert(count()==1&&sheetRoot->item("ID").asNumber()==3&&sheetRoot->member("Tag",{}).asText()=="1");
+    refreshSheet();remove->trigger();assert(count()==3&&sheetRoot->item("ID").asNumber()==3);
+    auto* exclude=records->findChild<QAction*>("native-filter-exclude-selection");assert(exclude);refreshSheet();assert(exclude->isEnabled());exclude->trigger();assert(count()==1&&sheetRoot->item("ID").asNumber()==2);
+    sheetRoot->assign("Tag",VbaValue::string(""));commands->member("ShowAllRecords",{});assert(count()==3&&sheetRoot->member("Tag",{}).asText().empty());assert(sheet->close());disposeStoredFormEvents();
     // Explicitly suppress the same saved procedure using the real designer.
     auto* explorer=window.findChild<QTreeWidget*>("database-explorer");assert(explorer);QTreeWidgetItem* entry=nullptr;
     for(auto* item:explorer->findItems(name,Qt::MatchExactly|Qt::MatchRecursive,0))if(item->data(0,Qt::UserRole).toString()=="form")entry=item;

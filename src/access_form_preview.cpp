@@ -1113,17 +1113,27 @@ QJsonObject nativeFormLayoutSnapshot(const linaccess::AccessFormLayout& layout,c
     return linaccess::checkedNativeFormDatasheetLayout(QJsonObject{{"version",1},
         {"row_height",layout.datasheetRowHeight.value_or(-1)},{"columns",columns}},names);
 }
+// Only these form-level callbacks have an established datasheet filter
+// lifecycle. Other bound form/control events still require their own view
+// proof; in particular this must not widen arbitrary query projections.
+bool datasheetFilterEventBindings(const linaccess::AccessFormLayout& layout) {
+    for(auto it=layout.events.cbegin();it!=layout.events.cend();++it) {
+        if(it.value().trimmed().isEmpty())continue;
+        if(!QStringList{"oncurrent","onfilter","onapplyfilter"}.contains(it.key().toCaseFolded())||!eventProcedure(it.value()))return false;
+    }
+    return true;
+}
 // Use one checked projection for both the renderer and complete query
 // membership. A form that does not qualify keeps the original row cap.
 std::optional<QVector<FormDatasheetModel::Column>> formDatasheetColumns(
     const linaccess::AccessFormLayout& layout,const QStringList& dataColumns,
-    const QMap<QString,QString>& dataTypes,const QVector<QString>& dataColumnTypes,bool hasSubforms,bool totalsSource,bool editableExisting=false,const QSet<QString>& generatedFields={},bool allowNaturalOrder=false,int effectiveView=-1) {
+    const QMap<QString,QString>& dataTypes,const QVector<QString>& dataColumnTypes,bool hasSubforms,bool totalsSource,bool editableExisting=false,const QSet<QString>& generatedFields={},bool allowNaturalOrder=false,int effectiveView=-1,bool directFilterEvents=false) {
     // Access Snapshot is inherently read-only, even when the form's
     // individual Allow* properties remain True. Do not equate lack of a
     // native writable-query adapter with an Access Snapshot.
     const bool readOnly=totalsSource||layout.recordsetType==2||(!layout.allowEdits&&!layout.allowAdditions&&!layout.allowDeletions);
     if(layout.kind!=linaccess::AccessDocumentKind::Form||(effectiveView<0?layout.defaultView:effectiveView)!=2||(!readOnly&&!editableExisting)||
-       layout.dataEntry||layout.timerInterval>0||!layout.events.isEmpty()||hasSubforms||
+       layout.dataEntry||layout.timerInterval>0||(!layout.events.isEmpty()&&(!directFilterEvents||!datasheetFilterEventBindings(layout)))||hasSubforms||
        (layout.datasheetGridlinesBehavior&&*layout.datasheetGridlinesBehavior!=0&&*layout.datasheetGridlinesBehavior!=3)) return {};
     struct Ordered {int order,index;bool hidden;FormDatasheetModel::Column column;};
     QVector<Ordered> ordered;QSet<int> explicitPositions,fieldIndices;
@@ -5279,7 +5289,7 @@ void AccessFormPreview::refreshFormDatasheet() {
     if((!editableTable&&draftPending)||(editableTable&&!newSelected&&!layout_.allowEdits&&draftPending)){fallback();return;}
     QSet<QString> generated;
     if(editableTable)try {generated=protectedFormFields();}catch(const linaccess::VbaRuntimeError&){fallback();return;}
-    auto projection=formDatasheetColumns(layout_,dataColumns_,dataTypes_,dataColumnTypes_,!subforms_.isEmpty(),loadedTotalsSource_,editableTable,generated,partialDatasheetQuery_||explicitDatasheetView_,openingFormView_);
+    auto projection=formDatasheetColumns(layout_,dataColumns_,dataTypes_,dataColumnTypes_,!subforms_.isEmpty(),loadedTotalsSource_,editableTable,generated,partialDatasheetQuery_||explicitDatasheetView_,openingFormView_,directTable_&&!layout_.nativeQueryUpdateOnly&&!linkedSubform_);
     if(!projection||!formDatasheetValuesSupported(*projection,recordRows_)){fallback();return;}
     auto& columns=*projection;
     try {
@@ -5629,7 +5639,7 @@ QStringList AccessFormPreview::restorableFormDatasheetColumns() const {
             if((c.type!="TextBox"&&c.type!="CheckBox"&&c.type!="ComboBox")||!c.datasheetColumnHidden.value_or(false)||c.datasheetColumnWidth.value_or(-1)==0)continue;
             (void)formDatasheetControlIndex(c.name);
             auto candidate=layout_;candidate.controls[i].datasheetColumnHidden=false;
-            const auto projection=formDatasheetColumns(candidate,dataColumns_,dataTypes_,dataColumnTypes_,!subforms_.isEmpty(),loadedTotalsSource_,editable,generated,partialDatasheetQuery_||explicitDatasheetView_,openingFormView_);
+            const auto projection=formDatasheetColumns(candidate,dataColumns_,dataTypes_,dataColumnTypes_,!subforms_.isEmpty(),loadedTotalsSource_,editable,generated,partialDatasheetQuery_||explicitDatasheetView_,openingFormView_,directTable_&&!layout_.nativeQueryUpdateOnly&&!linkedSubform_);
             if(projection&&formDatasheetValuesSupported(*projection,recordRows_))try {
                 (void)datasheetComboProofs(db_,candidate,*projection,dataColumns_,dataTypes_,dataColumnTypes_,recordRows_);
                 names.append(c.name);
@@ -5767,7 +5777,7 @@ void AccessFormPreview::commitFormDatasheetColumns(linaccess::AccessFormLayout c
     // unsupported field or a last-column hide is not silently accepted.
     const bool editable=formDatasheetEditableCurrent();
     const auto generated=editable?protectedFormFields():QSet<QString>{};
-    const auto projection=formDatasheetColumns(candidate,dataColumns_,dataTypes_,dataColumnTypes_,!subforms_.isEmpty(),loadedTotalsSource_,editable,generated,partialDatasheetQuery_||explicitDatasheetView_,openingFormView_);
+    const auto projection=formDatasheetColumns(candidate,dataColumns_,dataTypes_,dataColumnTypes_,!subforms_.isEmpty(),loadedTotalsSource_,editable,generated,partialDatasheetQuery_||explicitDatasheetView_,openingFormView_,directTable_&&!layout_.nativeQueryUpdateOnly&&!linkedSubform_);
     if(!projection||!formDatasheetValuesSupported(*projection,recordRows_))throw VbaRuntimeError(3251,"Requested datasheet column arrangement is unsupported");
     try {(void)datasheetComboProofs(db_,candidate,*projection,dataColumns_,dataTypes_,dataColumnTypes_,recordRows_);}
     catch(const std::exception&){throw VbaRuntimeError(3251,"Requested datasheet lookup is unsupported");}
@@ -10127,13 +10137,33 @@ AccessFormPreview* AccessFormPreview::focusedReadOnlyDatasheetChild(QWidget* foc
 }
 
 bool AccessFormPreview::supportsFormDatasheetFilterCommand() const {
-    // Limit this menu command to clean, complete, ordinary datasheets.
-    // The complete Access ApplyFilter/Filter event pipeline remains
-    // separate from the existing typed Filter property controller.
+    // Clean ordinary direct datasheets can use the same proven filter
+    // callbacks as Form View. Read-only projections retain the existing
+    // event-free scope; embedded/linked events need their own proof.
+    const auto binding=layout_.events.value("onapplyfilter").trimmed();
+    const bool applyProcedure=!binding.isEmpty()&&eventProcedure(binding)&&!vba_.trimmed().isEmpty()&&
+        linaccess::validateVbaProcedure(vba_.toUtf8().toStdString(),"Form_ApplyFilter").status!=linaccess::VbaExecutionStatus::ProcedureMissing;
+    const bool directEvents=directTable_&&datasheetFilterEventBindings(layout_)&&
+        (binding.isEmpty()||(!orderByOn_&&applyProcedure&&activePreviewDocument()==this));
     return canChangeFormDatasheetPresentation()&&layout_.allowFilters&&!linkedSubform_&&
         !layout_.nativeQueryUpdateOnly&&!layout_.dataEntry&&!recordParameters_&&!pendingNamedFilter_&&
-        !dataTruncated_&&layout_.events.isEmpty()&&layout_.timerInterval==0&&
-        (directTable_||(!layout_.allowEdits&&!layout_.allowAdditions&&!layout_.allowDeletions&&readOnlyFindDatasheet(*this)));
+        !dataTruncated_&&layout_.timerInterval==0&&!property("la_user_filter_proposal").isValid()&&
+        (directEvents||(layout_.events.isEmpty()&&!layout_.allowEdits&&!layout_.allowAdditions&&!layout_.allowDeletions&&readOnlyFindDatasheet(*this)));
+}
+
+QVariantMap AccessFormPreview::datasheetUserFilterContext(QTableView* grid) const {
+    if(!grid||grid!=findChild<QTableView*>("access-form-datasheet",Qt::FindDirectChildrenOnly)||!grid->isVisible()||
+       !directTable_||layout_.nativeQueryUpdateOnly||linkedSubform_||!canChangeFormDatasheetPresentation()||dataTruncated_)return {};
+    const auto* model=dynamic_cast<const FormDatasheetModel*>(grid->model());if(!model)return {};
+    const auto cell=grid->currentIndex();QString control,field;
+    if(cell.isValid()&&!grid->isColumnHidden(cell.column())&&cell.row()+1==currentRecordIndex_) {
+        control=model->columnNames().value(cell.column());
+        for(const auto& item:layout_.controls)if(item.name==control){const int column=columnIndex(item.controlSource,dataColumns_);if(column>=0)field=dataColumns_[column];break;}
+        if(field.isEmpty())return {};
+    } else if(currentRecordIndex_>0)return {};
+    const auto rowId=currentRecordIndex_>=1&&currentRecordIndex_<=rowIds_.size()?rowIds_[currentRecordIndex_-1]:QVariant{};
+    return {{"source",layout_.recordSource},{"table",physicalFormTable_},{"identity",recordIdentity_},{"field",field},{"control",control},
+        {"record",currentRecordIndex_},{"rowId",rowId},{"schema",loadedPhysicalSchemaVersion_}};
 }
 
 QString AccessFormPreview::currentFormDatasheetFilterCriterion(bool exclude) const {
@@ -10214,7 +10244,10 @@ void AccessFormPreview::runFormDatasheetFilterCommand(int command) {
     const QPointer<QTableView> grid=findChild<QTableView*>("access-form-datasheet",Qt::FindDirectChildrenOnly);
     const auto* model=grid?dynamic_cast<FormDatasheetModel*>(grid->model()):nullptr;
     const auto selected=model?model->columnNames().value(grid->currentIndex().column()):QString{};
-    if(command==208||command==277) {
+    if(!layout_.events.value("onapplyfilter").trimmed().isEmpty()) {
+        const auto proposed=command==208||command==277?currentFormDatasheetFilterCriterion(command==277):filter_;
+        runUserFilterEventCommand(command,proposed,[this,grid]{return grid?datasheetUserFilterContext(grid):QVariantMap{};});
+    } else if(command==208||command==277) {
         const auto criteria=currentFormDatasheetFilterCriterion(command==277);
         if(criteria.isEmpty())throw linaccess::VbaRuntimeError(2046,"Choose a supported complete bound field to filter");
         // Equality keeps the selected source row; exclusion intentionally
@@ -10277,9 +10310,10 @@ bool AccessFormPreview::canRunFormDatasheetEditCommand(int command) const {
     if(command==208||command==277)return !currentFormDatasheetFilterCriterion(command==277).isEmpty();
     if(command==93||command==144) {
         if(!supportsFormDatasheetFilterCommand())return false;
-        if(command==144)return filterOn_||orderByOn_;
+        const bool bound=!layout_.events.value("onapplyfilter").trimmed().isEmpty();
+        if(command==144)return bound?filterOn_:(filterOn_||orderByOn_);
         const auto [filterEnabled,sortEnabled]=savedFormFilterSortState();
-        return !filterOn_&&!orderByOn_&&(filterEnabled||sortEnabled);
+        return !filterOn_&&!orderByOn_&&(bound?(filterEnabled&&!sortEnabled&&!filter_.trimmed().isEmpty()):(filterEnabled||sortEnabled));
     }
     if(command==30) {
         if(dataTruncated_||(!directTable_&&(!readOnlyFindDatasheet(*this)||dirty_||insertionStarted_)))return false;
@@ -10440,8 +10474,10 @@ int AccessFormPreview::normalFormRecordColumn(QLineEdit* editor) const {
 
 int AccessFormPreview::normalFormFilterColumn(QLineEdit* editor) const {
     const auto binding=layout_.events.value("onapplyfilter").trimmed();
+    const bool missingApply=!binding.isEmpty()&&(!eventProcedure(binding)||vba_.trimmed().isEmpty()||
+        linaccess::validateVbaProcedure(vba_.toUtf8().toStdString(),"Form_ApplyFilter").status==linaccess::VbaExecutionStatus::ProcedureMissing);
     if(!layout_.allowFilters||dirty_||insertionStarted_||!pendingControls_.isEmpty()||!bufferedTextControls_.isEmpty()||!recordFieldEdits_.isEmpty()||
-       property("la_user_filter_proposal").isValid()||(!binding.isEmpty()&&(!eventProcedure(binding)||orderByOn_)))return -1;
+       property("la_user_filter_proposal").isValid()||missingApply||(!binding.isEmpty()&&orderByOn_))return -1;
     // Access 2003 Filter is a filter-window event, not the selection
     // command. With no ApplyFilter binding, the existing typed controller
     // already executes the ordinary Current callback after its clean reload.
@@ -10471,13 +10507,13 @@ bool AccessFormPreview::canRunFormTextFilterCommand(int command,QLineEdit* edito
     return false;
 }
 
-QString AccessFormPreview::prepareNormalUserFilterEvent(const QString& proposed,int applyType,QLineEdit* editor) {
+QString AccessFormPreview::prepareUserFilterEvent(const QString& proposed,int applyType,const std::function<QVariantMap()>& capture) {
     using linaccess::VbaRuntimeError;using linaccess::VbaValue;
     const auto binding=layout_.events.value("onapplyfilter").trimmed();
     if(!eventProcedure(binding)||property("la_user_filter_proposal").isValid())throw VbaRuntimeError(3251,"ApplyFilter event binding is unavailable");
-    const auto context=normalFormSearchContext(editor);const QPointer<QLineEdit> target=editor;
+    const auto context=capture();
     const auto oldFilter=filter_,oldOrder=orderBy_;const bool oldFilterOn=filterOn_,oldOrderOn=orderByOn_;
-    if(context.isEmpty())throw VbaRuntimeError(2046,"Filter target unavailable");
+    if(context.isEmpty()||activePreviewDocument()!=this)throw VbaRuntimeError(2046,"Filter target unavailable");
     // The form still holds its prior active rows. Access exposes the
     // proposed criteria to the user ApplyFilter callback before redisplay.
     // Its Filter setter can amend the proposal without a nested reload.
@@ -10488,11 +10524,23 @@ QString AccessFormPreview::prepareNormalUserFilterEvent(const QString& proposed,
     if(result.status!=linaccess::VbaExecutionStatus::Completed)throw VbaRuntimeError(result.errorNumber?result.errorNumber:3251,"ApplyFilter event failed");
     if(args.front().kind==VbaValue::Kind::Null)throw VbaRuntimeError(94,"Invalid Null filter cancellation");
     if(result.cancelled||args.front().truthy())throw VbaRuntimeError(2501,"ApplyFilter event cancelled");
-    if(!target||activePreviewDocument()!=this||normalFormSearchContext(target)!=context||dirty_||insertionStarted_||
+    if(activePreviewDocument()!=this||capture()!=context||dirty_||insertionStarted_||
        !pendingControls_.isEmpty()||!bufferedTextControls_.isEmpty()||!recordFieldEdits_.isEmpty()||
        filter_!=oldFilter||orderBy_!=oldOrder||filterOn_!=oldFilterOn||orderByOn_!=oldOrderOn)
         throw VbaRuntimeError(3420,"Filter target changed during ApplyFilter");
     return property("la_user_filter_proposal").toString();
+}
+
+void AccessFormPreview::runUserFilterEventCommand(int command,const QString& proposed,const std::function<QVariantMap()>& capture) {
+    if(command!=208&&command!=277&&command!=93&&command!=144)throw linaccess::VbaRuntimeError(2046,"Unsupported ApplyFilter command");
+    const bool remove=command==144;
+    if(orderByOn_||(command==93&&(!savedFormFilterSortState().first||savedFormFilterSortState().second))||
+       (remove&&!filterOn_)||(!remove&&proposed.trimmed().isEmpty()))throw linaccess::VbaRuntimeError(2046,"Pure filter command unavailable");
+    const auto accepted=prepareUserFilterEvent(proposed,remove?0:1,capture);
+    if(!remove&&accepted.trimmed().isEmpty())throw linaccess::VbaRuntimeError(3251,"Empty ApplyFilter proposal is unsupported");
+    setFilterState(accepted,!remove);
+    if(remove&&!accepted.trimmed().isEmpty())setProperty("la_form_removed_filter_sort",QVariantMap{{"filter",accepted},{"order",orderBy_},{"filter_on",true},{"order_on",false}});
+    else setProperty("la_form_removed_filter_sort",QVariant{});
 }
 
 void AccessFormPreview::runFormTextFilterCommand(int command,QLineEdit* editor) {
@@ -10500,13 +10548,9 @@ void AccessFormPreview::runFormTextFilterCommand(int command,QLineEdit* editor) 
         throw linaccess::VbaRuntimeError(2046,"Form field filter command is unavailable");
     ++nativeExecutionDepth();const auto executing=qScopeGuard([]{--nativeExecutionDepth();disposeClosedForms();});
     if(!layout_.events.value("onapplyfilter").trimmed().isEmpty()) {
-        const bool remove=command==144;
         const auto proposed=command==208||command==277?normalFormSelectionFilterCriterion(editor,command==277):filter_;
-        const auto accepted=prepareNormalUserFilterEvent(proposed,remove?0:1,editor);
-        if(!remove&&accepted.trimmed().isEmpty())throw linaccess::VbaRuntimeError(3251,"Empty ApplyFilter proposal is unsupported");
-        setFilterState(accepted,!remove);
-        if(remove&&!accepted.trimmed().isEmpty())setProperty("la_form_removed_filter_sort",QVariantMap{{"filter",accepted},{"order",orderBy_},{"filter_on",true},{"order_on",false}});
-        else setProperty("la_form_removed_filter_sort",QVariant{});
+        const QPointer<QLineEdit> target=editor;
+        runUserFilterEventCommand(command,proposed,[this,target]{return target?normalFormSearchContext(target):QVariantMap{};});
         return;
     }
     if(command==208||command==277) {

@@ -230,7 +230,9 @@ private:
     int normalFormRecordColumn(QLineEdit* editor) const;
     int normalFormFilterColumn(QLineEdit* editor) const;
     QString normalFormSelectionFilterCriterion(QLineEdit* editor,bool exclude) const;
-    QString prepareNormalUserFilterEvent(const QString& proposed,int applyType,QLineEdit* editor);
+    QVariantMap datasheetUserFilterContext(QTableView* grid) const;
+    QString prepareUserFilterEvent(const QString& proposed,int applyType,const std::function<QVariantMap()>& capture);
+    void runUserFilterEventCommand(int command,const QString& proposed,const std::function<QVariantMap()>& capture);
     void sortCurrentFormDatasheet(bool descending);
     QString findNextRecord(QString text,QString field,int mode,bool caseSensitive,int origin=0,bool requireValidation=false,int direction=2,std::optional<linaccess::VbaValue> value={},bool formatted=false,QString formatControl={},bool wildcards=false,QStringList allowedFields={});
     void repeatFind(bool requireValidation=false);
