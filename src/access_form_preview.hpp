@@ -219,6 +219,7 @@ private:
     bool dispatchKeyboardEvent(QObject* watched,QKeyEvent* event);
     bool ownsKeyboardFocus() const;
     bool handleDocumentKey(QKeyEvent* event);
+    bool applyFormFieldShortcut(QLineEdit* line,bool insertFieldDefault,bool sheetCell,bool rollbackOnRejected=false);
     void rememberControlEdit(QObject* watched);
     bool undoFormEdit();
     void undoKeyboardEdit();

@@ -380,6 +380,7 @@ public:
     }
     std::function<bool(QKeyEvent*)> documentKeyRequested;
     std::function<bool(const QPersistentModelIndex&)> newlineOnEnter;
+    std::function<bool(const QPersistentModelIndex&,bool)> fieldShortcut;
     bool eventFilter(QObject* watched,QEvent* event) override {
         auto* line=qobject_cast<QLineEdit*>(watched);
         if(line&&(line->property("la_form_datasheet_zoom_open").toBool()||line->property("la_form_datasheet_f2_commit").toBool())&&event->type()==QEvent::FocusOut)
@@ -416,6 +417,19 @@ public:
                             line->insert(*text);
                         return true;
                     }
+            }
+            const bool fieldDefault=key->key()==Qt::Key_Space&&keyModifiers==(Qt::ControlModifier|Qt::AltModifier);
+            if(fieldDefault||(key->key()==Qt::Key_Apostrophe&&keyModifiers==Qt::ControlModifier)) {
+                const QPointer<QLineEdit> editor(line);QPointer<QTableView> sheet;
+                const auto cell=line->property("la_form_datasheet_cell_index").value<QPersistentModelIndex>();
+                for(auto* parent=line->parentWidget();parent;parent=parent->parentWidget())if((sheet=qobject_cast<QTableView*>(parent)))break;
+                if(fieldShortcut&&sheet&&sheet->isVisible()&&editor->isVisible()&&editor->isEnabled()&&!editor->isReadOnly()&&
+                   cell.isValid()&&cell.model()==sheet->model()&&cell==sheet->currentIndex()&&
+                   !editor->property("la_form_datasheet_zoom_open").toBool()&&!editor->property("la_form_datasheet_f2_commit").toBool()&&
+                   fieldShortcut(cell,fieldDefault)&&editor&&sheet&&cell.isValid()&&cell==sheet->currentIndex()) {
+                    setEditorData(editor,cell);editor->setFocus(Qt::OtherFocusReason);
+                }
+                return true;
             }
             if(key->key()==Qt::Key_F2&&(key->modifiers()&~Qt::KeypadModifier)==Qt::ShiftModifier&&documentKeyRequested)
                 if(documentKeyRequested(key))return true; // use ordinary form command/error handling
@@ -4927,6 +4941,15 @@ void AccessFormPreview::buildFormDatasheet(QHBoxLayout* body) {
         for(const auto& control:layout_.controls)if(control.type=="TextBox"&&control.name==name)return control.enterKeyBehavior;
         return false;
     };
+    datasheetDelegate->fieldShortcut=[this,grid,datasheetModel](const QPersistentModelIndex& cell,bool fieldDefault) {
+        if(!property("la_form_datasheet_active").toBool()||closed_||closing_||openCancelled_||loading_||navigating_||recordSelected_||
+           grid->model()!=datasheetModel||!cell.isValid()||cell.model()!=datasheetModel||cell!=grid->currentIndex()||!(cell.flags()&Qt::ItemIsEditable)||
+           (datasheetModel->isNewRow(cell.row())?0:cell.row()+1)!=currentRecordIndex_)return false;
+        const auto name=datasheetModel->columnNames().value(cell.column());
+        auto* line=qobject_cast<QLineEdit*>(controls_.value(name.toCaseFolded()).data());
+        try{return applyFormFieldShortcut(line,fieldDefault,true,true);}
+        catch(const std::exception& error){if(status_)status_->setText(QString::fromUtf8(error.what()));return false;}
+    };
     datasheetDelegate->undoPendingField=[this,grid,datasheetModel](const QPersistentModelIndex& target)->int {
         if(!property("la_form_datasheet_active").toBool()||closed_||closing_||openCancelled_||loading_||navigating_||
            grid->model()!=datasheetModel||target!=grid->currentIndex()||!target.isValid()||target.model()!=datasheetModel||
@@ -8723,6 +8746,73 @@ void AccessFormPreview::printCurrentDocument() {
         showDocumentPrintDialog();
     } catch(const std::exception& error) { if(status_) status_->setText(QString::fromUtf8(error.what())); }
 }
+bool AccessFormPreview::applyFormFieldShortcut(QLineEdit* line,bool insertFieldDefault,bool sheetCell,bool rollbackOnRejected) {
+    ++nativeExecutionDepth(); const auto execution=qScopeGuard([] { --nativeExecutionDepth(); disposeClosedForms(); });
+    const linaccess::AccessVisualControl* selected=nullptr;
+    for(const auto& control:layout_.controls)
+        if(line && controls_.value(control.name.toCaseFolded())==line) { selected=&control; break; }
+    if(!selected || selected->type!="TextBox" || layout_.kind!=linaccess::AccessDocumentKind::Form
+        || !directTable_ || !dataSourceAvailable_ || line->isReadOnly() || !line->isEnabled())
+        throw linaccess::VbaRuntimeError(2046,insertFieldDefault?"Inserting the control default is unavailable":"Copying the previous field is unavailable");
+    if(auto* modal=QApplication::activeModalWidget(); modal && modal!=window() && !modal->isAncestorOf(line)) return false;
+    ensureWritableControl(selected->name.toStdString());
+    const auto column=columnIndex(selected->controlSource,dataColumns_);
+    if(column<0)throw linaccess::VbaRuntimeError(2046,"No bound field is available");
+    QVariant value;
+    if(insertFieldDefault) {
+        if(selected->defaultValue.trimmed().isEmpty()) {
+            if(physicalFormTable_.isEmpty()||layout_.nativeQueryUpdateOnly||linkedSubform_||layout_.recordSource.trimmed().compare(physicalFormTable_,Qt::CaseInsensitive)!=0)
+                throw linaccess::VbaRuntimeError(2046,"No explicit control default is available on this source");
+            checkPhysicalRecordSource();
+            const auto initial=linaccess::nativeTableExplicitFieldDefault(db_,physicalFormTable_,dataColumns_[column]);
+            if(!initial)throw linaccess::VbaRuntimeError(2046,"No explicit table field default is available");
+            value=*initial;
+        } else {
+            // Only the existing pure control-default expression
+            // evaluator is used; external references are not guessed.
+            const auto initial=linaccess::nativeControlDefaultLiteral(selected->defaultValue);
+            value=boundFieldSqlValue(initial,dataColumns_[column],dataTypes_.value(dataColumns_[column].toCaseFolded()));
+        }
+    } else {
+        const auto row=currentRecordIndex_>0 ? currentRecordIndex_-2 : recordRows_.size()-1;
+        if(row<0||row>=recordRows_.size())throw linaccess::VbaRuntimeError(2046,"No previous bound field is available");
+        value=recordRows_[row][column];
+    }
+    if(value.metaType().id()==QMetaType::QByteArray) throw linaccess::VbaRuntimeError(3251,"Copying binary fields is not implemented");
+    const auto text=linaccess::qtFieldText(value,dataTypes_.value(dataColumns_[column].toCaseFolded())); const bool null=value.isNull();
+    if(text.size()>line->maxLength()) throw linaccess::VbaRuntimeError(3251,"Previous field exceeds the native editor capacity");
+    if(line->text()==text && line->property("la_null").toBool()==null) {
+        if(sheetCell&&pendingControls_.contains(selected->name)) {
+            const bool committed=commitControl(selected->name);if(committed)updateDirtyFromRecord();
+            else if(rollbackOnRejected&&pendingControls_.contains(selected->name))(void)undoControlEdit(selected->name);
+            refreshFormDatasheet();if(!committed)return false;
+        }
+        return true;
+    }
+    const auto name=selected->name,binding=selected->onChange;
+    rememberControlEdit(line);
+    if(!editOriginals_.contains(name)) throw linaccess::VbaRuntimeError(3251,"Current field value cannot be buffered safely");
+    clearDefaultError(line);
+    bufferedTextControls_.insert(name); pendingControls_.insert(name);
+    {
+        QScopedValueRollback<bool> loading(loading_,true);
+        setText(line,text,null); line->setProperty("la_null",null);
+        line->setProperty("la_vba_kind",static_cast<int>(null ? linaccess::VbaValue::Kind::Null : linaccess::VbaValue::Kind::Text));
+    }
+    markDirty(name,true);
+    if(closed_ || openCancelled_ || line->property("la_insert_rejected").toBool() || !dispatchBufferedTextDirty(name,line)) return false;
+    refreshCalculatedControls();
+    if(!binding.isEmpty()) (void)runControlBinding(name,"Change",binding);
+    // Datasheet field shortcuts validate the chosen bound draft;
+    // record saving remains separate. The active transient editor
+    // is updated only after the actual field accepts its value.
+    if(sheetCell&&!closed_&&!openCancelled_) {
+        const bool committed=commitControl(name);if(committed)updateDirtyFromRecord();
+        else if(rollbackOnRejected&&pendingControls_.contains(name))(void)undoControlEdit(name);
+        refreshFormDatasheet();if(!committed)return false;
+    }
+    return !closed_&&!openCancelled_;
+}
 bool AccessFormPreview::handleDocumentKey(QKeyEvent* event) {
     if (closed_ || openCancelled_) return false;
     const auto modifiers=event->modifiers() & ~Qt::KeypadModifier;
@@ -8823,10 +8913,8 @@ bool AccessFormPreview::handleDocumentKey(QKeyEvent* event) {
         }
         const bool insertFieldDefault=event->key()==Qt::Key_Space&&modifiers==(Qt::ControlModifier|Qt::AltModifier);
         if ((event->key()==Qt::Key_Apostrophe && modifiers==Qt::ControlModifier)||insertFieldDefault) {
-            ++nativeExecutionDepth(); const auto execution=qScopeGuard([] { --nativeExecutionDepth(); disposeClosedForms(); });
             auto* focus=QApplication::focusWidget();
             auto* line=qobject_cast<QLineEdit*>(focus);
-            const linaccess::AccessVisualControl* selected=nullptr;
             bool sheetCell=false;
             if(property("la_form_datasheet_active").toBool()&&!recordSelected_) {
                 auto* grid=findChild<QTableView*>("access-form-datasheet",Qt::FindDirectChildrenOnly);
@@ -8840,67 +8928,7 @@ bool AccessFormPreview::handleDocumentKey(QKeyEvent* event) {
                     sheetCell=true;
                 }
             }
-            for(const auto& control:layout_.controls)
-                if(line && controls_.value(control.name.toCaseFolded())==line) { selected=&control; break; }
-            if(!selected || selected->type!="TextBox" || layout_.kind!=linaccess::AccessDocumentKind::Form
-                || !directTable_ || !dataSourceAvailable_ || line->isReadOnly() || !line->isEnabled())
-                throw linaccess::VbaRuntimeError(2046,insertFieldDefault?"Inserting the control default is unavailable":"Copying the previous field is unavailable");
-            if(auto* modal=QApplication::activeModalWidget(); modal && modal!=window() && !modal->isAncestorOf(line)) return true;
-            ensureWritableControl(selected->name.toStdString());
-            const auto column=columnIndex(selected->controlSource,dataColumns_);
-            if(column<0)throw linaccess::VbaRuntimeError(2046,"No bound field is available");
-            QVariant value;
-            if(insertFieldDefault) {
-                if(selected->defaultValue.trimmed().isEmpty()) {
-                    if(physicalFormTable_.isEmpty()||layout_.nativeQueryUpdateOnly||linkedSubform_||layout_.recordSource.trimmed().compare(physicalFormTable_,Qt::CaseInsensitive)!=0)
-                        throw linaccess::VbaRuntimeError(2046,"No explicit control default is available on this source");
-                    checkPhysicalRecordSource();
-                    const auto initial=linaccess::nativeTableExplicitFieldDefault(db_,physicalFormTable_,dataColumns_[column]);
-                    if(!initial)throw linaccess::VbaRuntimeError(2046,"No explicit table field default is available");
-                    value=*initial;
-                } else {
-                    // Only the existing pure control-default expression
-                    // evaluator is used; external references are not guessed.
-                    const auto initial=linaccess::nativeControlDefaultLiteral(selected->defaultValue);
-                    value=boundFieldSqlValue(initial,dataColumns_[column],dataTypes_.value(dataColumns_[column].toCaseFolded()));
-                }
-            } else {
-                const auto row=currentRecordIndex_>0 ? currentRecordIndex_-2 : recordRows_.size()-1;
-                if(row<0||row>=recordRows_.size())throw linaccess::VbaRuntimeError(2046,"No previous bound field is available");
-                value=recordRows_[row][column];
-            }
-            if(value.metaType().id()==QMetaType::QByteArray) throw linaccess::VbaRuntimeError(3251,"Copying binary fields is not implemented");
-            const auto text=linaccess::qtFieldText(value,dataTypes_.value(dataColumns_[column].toCaseFolded())); const bool null=value.isNull();
-            if(text.size()>line->maxLength()) throw linaccess::VbaRuntimeError(3251,"Previous field exceeds the native editor capacity");
-            if(line->text()==text && line->property("la_null").toBool()==null) {
-                if(sheetCell&&pendingControls_.contains(selected->name)) {
-                    if(commitControl(selected->name))updateDirtyFromRecord();
-                    refreshFormDatasheet();
-                }
-                return true;
-            }
-            const auto name=selected->name,binding=selected->onChange;
-            rememberControlEdit(line);
-            if(!editOriginals_.contains(name)) throw linaccess::VbaRuntimeError(3251,"Current field value cannot be buffered safely");
-            clearDefaultError(line);
-            bufferedTextControls_.insert(name); pendingControls_.insert(name);
-            {
-                QScopedValueRollback<bool> loading(loading_,true);
-                setText(line,text,null); line->setProperty("la_null",null);
-                line->setProperty("la_vba_kind",static_cast<int>(null ? linaccess::VbaValue::Kind::Null : linaccess::VbaValue::Kind::Text));
-            }
-            markDirty(name,true);
-            if(closed_ || openCancelled_ || line->property("la_insert_rejected").toBool() || !dispatchBufferedTextDirty(name,line)) return true;
-            refreshCalculatedControls();
-            if(!binding.isEmpty()) (void)runControlBinding(name,"Change",binding);
-            // The datasheet is in navigation mode rather than a live text
-            // editor. Its ordinary cell action validates the copied bound
-            // draft now, while record saving remains separate.
-            if(sheetCell&&!closed_&&!openCancelled_) {
-                if(commitControl(name))updateDirtyFromRecord();
-                refreshFormDatasheet();
-            }
-            return true;
+            (void)applyFormFieldShortcut(line,insertFieldDefault,sheetCell);return true;
         }
         if (event->key()==Qt::Key_Delete && modifiers==Qt::NoModifier && recordSelected_) {
             (void)dispatchPreviewDocumentCommand(*this,"runcommand",{linaccess::VbaValue::numeric(223)}); return true;

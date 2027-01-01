@@ -1271,8 +1271,8 @@ CRLF and Unicode, integer input, distinct Null and zero-length string
 values, the first record, and an actual new row. Independent SQL checks
 verify that the previous record is unchanged, the destination is not
 written before a normal save, and AutoNumber insertion happens only
-through that save. Active transient editor and other control types
-remain outside this specific keyboard path.
+through that save. Other control types remain outside this specific keyboard path. Active
+form text editors are addressed by the shared bound field action below.
 
 
 ### Date and time insertion keyboard shortcuts
@@ -1409,6 +1409,15 @@ A field without a proven default leaves a live unsaved editor unchanged.
 Tests exercise all six typed values in both actual editable surfaces,
 failed default insertion and Escape, and independent physical reads
 before the ordinary record save. Lookup and masked date editors are
-outside this lane. Active form datasheet transient editor behavior,
-fallback through aliased/linked forms, external/control default references
-and exact Access 11.0 event timing remain separate work.
+outside this lane. An active native form datasheet text editor now
+also uses the same validated bound field action for Ctrl+Alt+Space and
+Ctrl+apostrophe. It refreshes the actual tagged editor only after the
+same current cell accepts the field value. Earlier accepted fields and
+the existing record-save boundary are retained; unsupported expressions
+or typed defaults do not replace a live uncommitted editor in the tested
+contexts. Native tests verify previous-record copy, accepted neighboring
+field draft, live explicit default, distinct Null and empty string,
+refused reference and numeric conversion, and independent physical reads
+before ordinary Shift+Enter. Fallback through aliased/linked forms,
+external/control default references, other control kinds and exact
+Access 11.0 event timing remain separate work.

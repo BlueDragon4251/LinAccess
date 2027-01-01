@@ -1318,6 +1318,58 @@ End
     assert(q.exec("DROP TABLE native_physical_default_rows"));q.finish();
 }
 
+void testNativeActiveFormShortcuts(QSqlDatabase db) {
+    using namespace linaccess;
+    QSqlQuery q(db);assert(q.exec("CREATE TABLE native_active_form_shortcut_rows(ID INTEGER PRIMARY KEY AUTOINCREMENT, Note TEXT, Qty INTEGER4)"));assert(q.exec("INSERT INTO native_active_form_shortcut_rows VALUES(1,'first',1),(2,'second',2)"));q.finish();
+    const QByteArray source=R"FORM(Begin Form
+RecordSource ="native_active_form_shortcut_rows"
+DefaultView =0
+Begin Section
+Begin TextBox
+Name ="Note"
+ControlSource ="Note"
+DefaultValue ="""preset"""
+Width =3000
+Height =500
+TabIndex =0
+End
+Begin TextBox
+Name ="Qty"
+ControlSource ="Qty"
+DefaultValue ="=2+5"
+Top =600
+Width =3000
+Height =500
+TabIndex =1
+End
+End
+End
+)FORM";
+    const auto physical=[&](const QVariant& note,int qty){assert(q.exec("SELECT ID,Note,Qty FROM native_active_form_shortcut_rows ORDER BY ID")&&q.next()&&q.value(0).toInt()==1&&(note.isNull()?q.value(1).isNull():!q.value(1).isNull()&&q.value(1).toString()==note.toString())&&q.value(2).toInt()==qty&&q.next()&&q.value(0).toInt()==2&&q.value(1).toString()=="second"&&q.value(2).toInt()==2&&!q.next());q.finish();};
+    {
+        QByteArray sheetSource=source;sheetSource.replace("DefaultView =0","DefaultView =2");sheetSource.replace("ControlSource =\"Note\"","ControlSource =\"Note\"\nColumnOrder =1\nColumnWidth =2400");sheetSource.replace("ControlSource =\"Qty\"","ControlSource =\"Qty\"\nColumnOrder =2\nColumnWidth =2400");
+        AccessFormPreview form("Active form field shortcuts",sheetSource,{},db);form.show();form.resize(1000,700);QApplication::setActiveWindow(&form);QApplication::processEvents();
+        auto root=makePreviewFormObject(form);auto* grid=form.findChild<QTableView*>("access-form-datasheet");assert(grid&&grid->isVisible()&&form.property("la_form_datasheet_editable").toBool());
+        const auto column=[&](QString name){for(int i=0;i<grid->model()->columnCount();++i)if(grid->model()->headerData(i,Qt::Horizontal,Qt::UserRole).toString()==name)return i;return -1;};const int col=column("Note"),qty=column("Qty");assert(col>=0&&qty>=0);
+        const auto open=[&](int row,int field){grid->setFocus();grid->setCurrentIndex(grid->model()->index(row,field));QApplication::processEvents();QTest::keyClick(grid,Qt::Key_F2);auto* editor=qobject_cast<QLineEdit*>(QApplication::focusWidget());assert(editor&&grid->isAncestorOf(editor));return editor;};
+        const auto physical=[&](const QVariant& note,int quantity){assert(q.exec("SELECT ID,Note,Qty FROM native_active_form_shortcut_rows ORDER BY ID")&&q.next()&&q.value(0).toInt()==1&&q.value(1).toString()=="first"&&q.value(2).toInt()==1&&q.next()&&q.value(0).toInt()==2&&(note.isNull()?q.value(1).isNull():!q.value(1).isNull()&&q.value(1).toString()==note.toString())&&q.value(2).toInt()==quantity&&!q.next());q.finish();};
+        auto note=root->objectMember("Note",{}).object;auto qtyObject=root->objectMember("Qty",{}).object;
+        auto* editor=open(1,col);editor->selectAll();QTest::keyClicks(editor,"unsaved");QTest::keyClick(editor,Qt::Key_Apostrophe,Qt::ControlModifier);QApplication::processEvents();assert(editor->hasFocus()&&editor->text()=="first"&&root->item("Note").asText()=="first"&&form.hasUnsavedChanges());physical(QString("second"),2);
+        QTest::keyClick(editor,Qt::Key_Return,Qt::ShiftModifier);assert(!form.hasUnsavedChanges());physical(QString("first"),2);
+        editor=open(1,qty);editor->selectAll();QTest::keyClicks(editor,"9");QTest::keyClick(editor,Qt::Key_F2);assert(form.hasUnsavedChanges()&&root->item("Qty").asNumber()==9);physical(QString("first"),2);
+        editor=open(1,col);editor->selectAll();QTest::keyClicks(editor,"transient");QTest::keyClick(editor,Qt::Key_Space,Qt::ControlModifier|Qt::AltModifier);assert(editor->hasFocus()&&editor->text()=="preset"&&root->item("Note").asText()=="preset"&&root->item("Qty").asNumber()==9);physical(QString("first"),2);
+        QTest::keyClick(editor,Qt::Key_Return,Qt::ShiftModifier);QApplication::processEvents();assert(!form.hasUnsavedChanges());physical(QString("preset"),9);
+        note->assign("DefaultValue",VbaValue::string("Null"));editor=open(1,col);QTest::keyClick(editor,Qt::Key_Space,Qt::ControlModifier|Qt::AltModifier);assert(editor->hasFocus()&&editor->text().isEmpty()&&root->item("Note").kind==VbaValue::Kind::Null&&form.hasUnsavedChanges());physical(QString("preset"),9);
+        QTest::keyClick(editor,Qt::Key_Return,Qt::ShiftModifier);QApplication::processEvents();assert(!form.hasUnsavedChanges());physical({},9);
+        note->assign("DefaultValue",VbaValue::string("\"\""));editor=open(1,col);QTest::keyClick(editor,Qt::Key_Space,Qt::ControlModifier|Qt::AltModifier);assert(editor->hasFocus()&&editor->text().isEmpty()&&root->item("Note").kind==VbaValue::Kind::Text&&root->item("Note").asText().empty());physical({},9);
+        QTest::keyClick(editor,Qt::Key_Return,Qt::ShiftModifier);QApplication::processEvents();assert(!form.hasUnsavedChanges());physical(QStringLiteral(""),9);
+        note->assign("DefaultValue",VbaValue::string("[MissingControl]"));editor=open(1,col);QTest::keyClicks(editor,"keep draft");QTest::keyClick(editor,Qt::Key_Space,Qt::ControlModifier|Qt::AltModifier);assert(editor->hasFocus()&&editor->text()=="keep draft"&&!form.hasUnsavedChanges());QTest::keyClick(editor,Qt::Key_Escape);physical(QStringLiteral(""),9);
+        qtyObject->assign("DefaultValue",VbaValue::string("\"bad\""));editor=open(1,qty);editor->selectAll();QTest::keyClicks(editor,"12");QTest::keyClick(editor,Qt::Key_Space,Qt::ControlModifier|Qt::AltModifier);assert(editor->hasFocus()&&editor->text()=="12"&&!form.hasUnsavedChanges());QTest::keyClick(editor,Qt::Key_Escape);physical(QStringLiteral(""),9);
+        assert(form.close());
+    }
+    assert(q.exec("DROP TABLE native_active_form_shortcut_rows"));q.finish();
+}
+
 void testDatasheetCheckBoxes(QSqlDatabase db) {
     using namespace linaccess;
     QSqlQuery q(db);
@@ -2533,6 +2585,7 @@ void exerciseStoredForm(MainWindow& window,QSqlDatabase db) {
     testNativeEnterKeyBehaviorDesign();
     testNativeInsertFieldDefault(db);
     testNativePhysicalFieldDefault(db);
+    testNativeActiveFormShortcuts(db);
     QSqlQuery sql(db);
     assert(sql.exec("CREATE TABLE native_designed_records(id INTEGER PRIMARY KEY,first TEXT,\"second value\" TEXT)"));
     assert(sql.exec("INSERT INTO native_designed_records VALUES(1,'before','initial')"));
