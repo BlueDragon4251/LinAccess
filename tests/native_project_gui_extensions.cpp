@@ -299,6 +299,18 @@ void testNativeSelectionValueKinds(MainWindow& window,QSqlDatabase db) {
     sql.addBindValue(QString::fromUtf8(QJsonDocument(QJsonObject{{"sql","SELECT id,stamp,precise FROM typed_selection_values ORDER BY id"}}).toJson(QJsonDocument::Compact)));assert(sql.exec());sql.finish();
     commands->member("OpenQuery",{VbaValue::string("Typed value kinds readonly"),VbaValue::integer(0),VbaValue::integer(2)});
     page=tabs->currentWidget();view=page->findChild<QTableView*>("native-query-view");assert(view&&view->model()->rowCount()==3);
+    // Actual saved read-only physical projection, not a table substitution.
+    // Date and integer criteria use the underlying physical types; Decimal
+    // is not exposed as a BuildCriteria input until its grammar is proven.
+    const auto queryCriteria=[&](bool initial,bool apply){QTimer::singleShot(0,&window,[&,initial,apply]{auto* dialog=qobject_cast<QDialog*>(QApplication::activeModalWidget());assert(dialog&&dialog->objectName()=="access-filter-by-form");auto* tabs=dialog->findChild<QTabWidget*>("access-filter-by-form-tabs");assert(tabs&&tabs->count()>=2);
+        auto* id=tabs->widget(0)->findChild<QLineEdit*>("access-filter-by-form-id");auto* stamp=tabs->widget(0)->findChild<QLineEdit*>("access-filter-by-form-stamp");auto* alternative=tabs->widget(1)->findChild<QLineEdit*>("access-filter-by-form-stamp");assert(id&&stamp&&alternative&&!tabs->widget(0)->findChild<QLineEdit*>("access-filter-by-form-precise")&&stamp->width()==qMax(20,view->columnWidth(1)));
+        if(initial){assert(id->text().isEmpty()&&stamp->text().isEmpty()&&alternative->text().isEmpty());id->setText("<>2");stamp->setText("<2004-03-01");alternative->setText("Is Null");}
+        else {assert(id->text()=="<>2"&&stamp->text()=="<2004-03-01"&&alternative->text()=="Is Null");id->setText("2");}
+        if(apply)dialog->findChild<QPushButton*>("access-filter-by-form-apply")->click();else dialog->reject();});};
+    select(1,1);refresh();assert(byForm->isEnabled());queryCriteria(true,true);byForm->trigger();assert(displayed()==QSet<int>({1,3})&&digest()==before);
+    select(1,1);refresh();assert(byForm->isEnabled());queryCriteria(false,false);byForm->trigger();assert(displayed()==QSet<int>({1,3}));
+    select(1,1);queryCriteria(false,true);commands->member("RunCommand",{VbaValue::integer(207)});assert(displayed()==QSet<int>({2,3}));
+    commands->member("ShowAllRecords",{});assert(view->model()->rowCount()==3);
     commands->member("ApplyFilter",{VbaValue::missing(),VbaValue::string("[precise] = CDec('9007199254740993.0001')")});
     assert(view->model()->rowCount()==1&&view->model()->index(0,0).data().toInt()==1);
     commands->member("ShowAllRecords",{});assert(view->model()->rowCount()==3);
