@@ -1392,6 +1392,37 @@ End
     assert(completeRoot->member("CurrentRecord",{}).asNumber()==10017&&completeRoot->item("ID").asNumber()==10017);
     assert(whole->model()->data(whole->model()->index(10016,0)).toString()=="row 10017");
     assert(!complete.hasUnsavedChanges()&&complete.close());
+
+    // A read-only simple query can keep an independently proved projected
+    // physical primary key even when its output name differs from the
+    // hidden bound control name. Do not invent identity for keyless SQL.
+    assert(sql.exec("CREATE TABLE SortRows(ID INTEGER4 NOT NULL PRIMARY KEY,Note TEXT,Amount CURRENCY_TICKS,Secret TEXT)"));
+    assert(sql.exec("INSERT INTO SortRows SELECT ID,Note,Amount,Secret FROM SheetRows"));sql.finish();
+    auto aliased=source;aliased.replace("SheetRows","SELECT ID AS SourceKey,Note,Amount,Secret FROM SortRows ORDER BY ID");
+    aliased.replace("ControlSource =\"ID\"","ControlSource =\"SourceKey\"");
+    AccessFormPreview aliasSort("Read-only keyed alias sort",aliased,{},db);
+    aliasSort.show();QApplication::setActiveWindow(&aliasSort);QApplication::processEvents();
+    auto aliasRoot=makePreviewFormObject(aliasSort);auto* aliasGrid=aliasSort.findChild<QTableView*>("access-form-datasheet");
+    assert(aliasGrid&&aliasGrid->isVisible()&&aliasGrid->model()->rowCount()==2);
+    aliasGrid->setCurrentIndex(aliasGrid->model()->index(1,0));aliasGrid->setFocus();QApplication::processEvents();
+    assert(aliasRoot->item("ID").asNumber()==2);
+    makePreviewApplicationObject(aliasSort)->member("DoCmd",{}).object->member("RunCommand",{VbaValue::integer(164)});
+    assert(aliasRoot->item("ID").asNumber()==2&&aliasRoot->member("CurrentRecord",{}).asNumber()==1&&aliasGrid->currentIndex().column()==0&&
+           aliasGrid->model()->data(aliasGrid->model()->index(0,0)).toString()=="updated"&&!aliasSort.hasUnsavedChanges());
+    assert(aliasSort.close());
+    auto keyless=source;keyless.replace("SheetRows","SELECT Note,Amount,Secret FROM SortRows ORDER BY Note");
+    const QByteArray hiddenId="Begin TextBox\nName =\"ID\"\nControlSource =\"ID\"\nColumnOrder =1\nColumnHidden =NotDefault\nColumnWidth =0\nEnd\n";
+    assert(keyless.count(hiddenId)==1);keyless.replace(hiddenId,"");
+    keyless.replace("ColumnOrder =2","ColumnOrder =1");keyless.replace("ColumnOrder =3","ColumnOrder =2");
+    AccessFormPreview noKey("Read-only keyless sort refusal",keyless,{},db);
+    noKey.show();QApplication::setActiveWindow(&noKey);QApplication::processEvents();
+    auto noKeyRoot=makePreviewFormObject(noKey);auto* noKeyGrid=noKey.findChild<QTableView*>("access-form-datasheet");
+    assert(noKeyGrid&&noKeyGrid->isVisible()&&noKeyGrid->model()->rowCount()==2);
+    noKeyGrid->setCurrentIndex(noKeyGrid->model()->index(0,0));noKeyGrid->setFocus();QApplication::processEvents();
+    int sortError=0;try{makePreviewApplicationObject(noKey)->member("DoCmd",{}).object->member("RunCommand",{VbaValue::integer(164)});}
+    catch(const VbaRuntimeError& error){sortError=error.number;}
+    assert(sortError==2046&&!noKeyRoot->member("OrderByOn",{}).truthy()&&noKeyRoot->item("Note").asText()=="first"&&!noKey.hasUnsavedChanges());
+    assert(noKey.close());
     auto unsupported=longSource;unsupported.replace("AllowEdits =NotDefault\n","");
     AccessFormPreview limited("Unsupported query preview",unsupported,{},db);
     auto* boundedSelector=limited.findChild<QComboBox*>("access-record-selector");

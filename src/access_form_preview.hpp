@@ -130,7 +130,8 @@ private:
     static void applyControlTipText(QWidget* widget,const QString& text);
     void refreshTextAlignments();
     void buildControls(QWidget* canvas);
-    void loadRecords();
+    struct ReadOnlySortAnchor {QString field;qlonglong key{};};
+    bool loadRecords(const std::optional<ReadOnlySortAnchor>& anchor=std::nullopt);
     void buildFormDatasheet(QHBoxLayout* body);
     void buildContinuousForm(QHBoxLayout* body);
     bool canRenderContinuousForm() const;
@@ -158,7 +159,7 @@ private:
     void setDataEntryState(bool enabled);
     void setRecordsetTypeState(int mode);
     void setAdditionPolicy(bool enabled);
-    void setOrderState(const QString& orderBy,bool enabled);
+    void setOrderState(const QString& orderBy,bool enabled,const std::optional<ReadOnlySortAnchor>& anchor=std::nullopt);
     void setRecordSourceState(const QString& source);
     void setTextControlSourceState(const QString& name,const QString& source);
     void loadBoundControl(const linaccess::AccessVisualControl& control);
@@ -205,6 +206,7 @@ private:
     bool zoomFocusedText();
     void openFindDialog(bool menuTarget=false);
     void openReplaceDialog();
+    std::optional<ReadOnlySortAnchor> readOnlyQuerySortAnchor() const;
     QString currentFormDatasheetSortField() const;
     void sortCurrentFormDatasheet(bool descending);
     QString findNextRecord(QString text,QString field,int mode,bool caseSensitive,int origin=0,bool requireValidation=false,int direction=2,std::optional<linaccess::VbaValue> value={},bool formatted=false,QString formatControl={},bool wildcards=false,QStringList allowedFields={});

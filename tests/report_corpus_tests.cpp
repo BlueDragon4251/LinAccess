@@ -3562,8 +3562,67 @@ End Sub
     selectionError=0;try{root->assign("SelLeft",VbaValue::longInteger(2));}catch(const VbaRuntimeError& failure){selectionError=failure.number;}
     assert(selectionError==3251&&root->member("SelWidth",{}).asNumber()==2);
     root->assign("SelWidth",VbaValue::longInteger(0));
+
+    // The original journal is a read-only, six-field, keyed SQL projection.
+    // Sort its actual bound Currency field, not a copied synthetic table or
+    // displayed rounded strings. The hidden integral ID anchors the same row.
+    QApplication::setActiveWindow(&preview);grid->setFocus();
+    grid->setCurrentIndex(model->index(29999,1));QApplication::processEvents();
+    const auto anchorId=root->item("ID").asNumber();const auto anchorAmount=root->item("Summe");
+    const auto sameAmount=[](const VbaValue& left,const VbaValue& right) {
+        return left.kind==right.kind&&(left.kind==VbaValue::Kind::Null||
+            (left.kind==VbaValue::Kind::Currency&&left.currencyUnits==right.currencyUnits));
+    };
+    const auto layout=parseAccessFormLayout(decodeVbaSource(bytes));
+    const auto sumControl=std::find_if(layout.controls.cbegin(),layout.controls.cend(),[](const auto& control){return control.name=="Summe";});
+    assert(sumControl!=layout.controls.cend()&&sumControl->controlSource=="Summe");
+    const auto displayAmount=[&](const QVariant& value) {
+        if(sumControl->format.isEmpty())return qtFieldText(value,"CURRENCY_TICKS");
+        if(value.isNull()) {
+            const auto nullText=accessExplicitNullDisplay(sumControl->format.toUtf8().toStdString());
+            return nullText?QString::fromStdString(*nullText):QString{};
+        }
+        return QString::fromStdString(formatAccessTableNumber(qtFieldValue(value,"CURRENCY_TICKS"),
+            sumControl->format.toUtf8().toStdString(),sumControl->decimalPlaces).asText());
+    };
+    auto commands=makePreviewApplicationObject(caller)->member("DoCmd",{}).object;
+    for(const bool descending:{true,false}) {
+        commands->member("RunCommand",{VbaValue::integer(descending?164:163)});QApplication::processEvents();
+        model=grid->model();
+        assert(model->rowCount()==59960&&model->columnCount()==2&&grid->currentIndex().column()==1&&
+            root->item("ID").asNumber()==anchorId&&sameAmount(root->item("Summe"),anchorAmount)&&
+            root->member("OrderByOn",{}).truthy()&&!root->member("AllowEdits",{}).truthy()&&!preview.hasUnsavedChanges());
+        const int position=static_cast<int>(root->member("CurrentRecord",{}).asNumber())-1;
+        assert(position==grid->currentIndex().row()&&position>=0&&position<59960);
+        assert(check.exec(QString("SELECT Summe FROM tblJournal ORDER BY Summe ")+(descending?"DESC":"ASC")));
+        QVector<QVariant> sample;
+        int row=0;
+        while(check.next()) {
+            assert(row<model->rowCount()&&!(model->flags(model->index(row,1))&Qt::ItemIsEditable));
+            const auto value=check.value(0);
+            assert(model->data(model->index(row,1),Qt::DisplayRole).toString()==displayAmount(value));
+            if(row==0||row==29999||row==59959)sample.append(value);
+            ++row;
+        }
+        assert(row==59960&&sample.size()==3&&!check.lastError().isValid());check.finish();
+        const int positions[]{0,29999,59959};
+        for(int i=0;i<3;++i) {
+            grid->setCurrentIndex(model->index(positions[i],1));QApplication::processEvents();
+            assert(sameAmount(root->item("Summe"),qtFieldValue(sample[i],"CURRENCY_TICKS")));
+        }
+        grid->setCurrentIndex(model->index(position,1));grid->setFocus();QApplication::processEvents();
+        assert(root->item("ID").asNumber()==anchorId&&sameAmount(root->item("Summe"),anchorAmount)&&!preview.hasUnsavedChanges());
+    }
+    // A selected multi-field range is not silently interpreted as one sort key.
+    grid->setCurrentIndex(model->index(grid->currentIndex().row(),0));QApplication::processEvents();
+    QTest::keyClick(grid,Qt::Key_F8);QTest::keyClick(grid,Qt::Key_Right);
+    const auto order=root->member("OrderBy",{}).asText();int sortError=0;
+    try{commands->member("RunCommand",{VbaValue::integer(164)});}catch(const VbaRuntimeError& error){sortError=error.number;}
+    assert(sortError==2046&&root->member("OrderBy",{}).asText()==order&&root->item("ID").asNumber()==anchorId&&!preview.hasUnsavedChanges());
+    QTest::keyClick(grid,Qt::Key_Escape);
     assert(caller.close()&&preview.close());
     std::cout<<"Original ufrmJournal control focus: 59960 rows, separate VBA caller, exact visible fields and hidden ID refusal verified\n";
+    std::cout<<"Original ufrmJournal sort: 59960 actual Currency values in both orders, hidden primary-key anchor and read-only state verified\n";
 }
 
 void testCashFloatOnly(const QDir& directory,const QJsonArray& objects,const QString& mdb) {

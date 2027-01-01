@@ -5922,7 +5922,7 @@ bool AccessFormPreview::advanceTabFocus(bool next) {
     return true;
 }
 
-void AccessFormPreview::loadRecords() {
+bool AccessFormPreview::loadRecords(const std::optional<ReadOnlySortAnchor>& anchor) {
     if(linkedSubform_) {layout_.allowAdditions=linkedSubform_->addNew && linkedValue_.has_value();layout_.allowDeletions=linkedSubform_->deleteExisting && linkedValue_.has_value();}
     reportAggregateValues_.clear();loadedReportSourceSql_.clear();
     if (reportPageView_) reportPageView_->setProperty("la_report_pages_valid",false);
@@ -6146,6 +6146,20 @@ void AccessFormPreview::loadRecords() {
     int selected = wasNew ? 0 : !oldId.isNull() ? rowIds_.indexOf(oldId)+1
         : oldIndex > 0 ? qMin(oldIndex,recordSelector_->count()-1) : recordSelector_->count() > 1 ? 1 : 0;
     if (selected <= 0 && !wasNew && recordSelector_->count() > 1) selected = 1;
+    bool anchorRestored=!anchor.has_value();
+    if(anchor&&dataSourceAvailable_&&!dataTruncated_&&!directTable_) {
+        const int col=columnIndex(anchor->field,dataColumns_);
+        int match=-1;bool valid=col>=0;
+        for(int row=0;valid&&row<recordRows_.size();++row) {
+            const auto value=recordRows_[row].value(col);
+            if(value.isNull()||(value.metaType().id()!=QMetaType::Int&&value.metaType().id()!=QMetaType::LongLong)){valid=false;break;}
+            if(value.toLongLong()==anchor->key) {
+                if(match>=0){valid=false;break;}
+                match=row;
+            }
+        }
+        if(valid&&match>=0){selected=match+1;anchorRestored=true;}
+    }
     if(auto* model=qobject_cast<QStandardItemModel*>(recordSelector_->model());model && model->item(0)) {
         const bool available=layout_.kind==linaccess::AccessDocumentKind::Form && dataSourceAvailable_ && directTable_ && layout_.allowAdditions;
         model->item(0)->setEnabled(available);
@@ -6165,6 +6179,7 @@ void AccessFormPreview::loadRecords() {
     if(status_&&openingFormView_==1&&!property("la_form_continuous_active").toBool()&&dataSourceAvailable_)
         status_->setText(status_->text()+" Endlosformular außerhalb des unterstützten Bereichs; Einzelansicht.");
     refreshReportPageView();
+    return anchorRestored;
 }
 
 void AccessFormPreview::refreshExistingRecords(bool currentOnly) {
@@ -6432,7 +6447,7 @@ void AccessFormPreview::setAdditionPolicy(bool enabled) {
     if(currentRecordIndex_==0) loadRecord();
 }
 
-void AccessFormPreview::setOrderState(const QString& orderBy,bool enabled) {
+void AccessFormPreview::setOrderState(const QString& orderBy,bool enabled,const std::optional<ReadOnlySortAnchor>& anchor) {
     if(linkedSubform_ && (enabled))throw linaccess::VbaRuntimeError(3251,"Linked browsing subform cannot change source, edit policy or overlay");
     if(enabled && layout_.nativeQueryUpdateOnly && layout_.dataEntry &&
        (!layout_.nativeQueryFullWrites||recordParameters_||!queryWritePredicate_.isEmpty()))
@@ -6447,11 +6462,12 @@ void AccessFormPreview::setOrderState(const QString& orderBy,bool enabled) {
     if(!saveRecord()) throw linaccess::VbaRuntimeError(2501,"Sort change cancelled");
     const auto oldOrder=orderBy_; const bool oldEnabled=orderByOn_; const auto oldIndex=currentRecordIndex_;
     const auto oldId=oldIndex>0 && oldIndex<=rowIds_.size() ? rowIds_[oldIndex-1] : QVariant{};
-    orderBy_=orderBy; orderByOn_=enabled; loadRecords();
-    if(!dataSourceAvailable_) {
-        const auto number=dataSourceErrorNumber_ ? dataSourceErrorNumber_ : 3146;
-        orderBy_=oldOrder; orderByOn_=oldEnabled; loadRecords();
-        if(dataSourceAvailable_) {
+    orderBy_=orderBy; orderByOn_=enabled;
+    const bool restored=loadRecords(anchor);
+    if(!dataSourceAvailable_||!restored) {
+        const auto number=dataSourceErrorNumber_ ? dataSourceErrorNumber_ : !restored?2501:3146;
+        orderBy_=oldOrder; orderByOn_=oldEnabled; (void)loadRecords(anchor);
+        if(dataSourceAvailable_&&!anchor) {
             const auto index=oldIndex==0 ? 0 : !oldId.isNull() ? rowIds_.indexOf(oldId)+1 : qMin(oldIndex,recordSelector_->count()-1);
             const QSignalBlocker blocked(recordSelector_); recordSelector_->setCurrentIndex(qMax(0,index)); currentRecordIndex_=qMax(0,index); loadRecord();
         }
@@ -9953,13 +9969,51 @@ void AccessFormPreview::keyPressEvent(QKeyEvent* event) {
 void AccessFormPreview::keyReleaseEvent(QKeyEvent* event) {
     if (!ownsKeyboardFocus() && dispatchKeyboardEvent(this,event)) event->accept(); else QDialog::keyReleaseEvent(event);
 }
+std::optional<AccessFormPreview::ReadOnlySortAnchor> AccessFormPreview::readOnlyQuerySortAnchor() const {
+    // This reuses the already checked single-table projection grammar for
+    // read-only row identity only. It must not enable writes or synthesize
+    // a key for joined, parameterized, filtered or eventful sources.
+    if(directTable_||layout_.nativeQueryUpdateOnly||linkedSubform_||recordParameters_||filterOn_||
+       layout_.allowEdits||layout_.allowAdditions||layout_.allowDeletions||!layout_.events.isEmpty()||
+       layout_.timerInterval>0||dataTruncated_||!dataSourceAvailable_||!readOnlyFindDatasheet(*this)||
+       currentRecordIndex_<1||currentRecordIndex_>recordRows_.size())return std::nullopt;
+    try {
+        const auto proof=linaccess::nativeFormQueryWriteProof(db_,layout_.recordSource.trimmed());
+        if(proof.parameterized||proof.visibleFields.size()!=dataColumns_.size())return std::nullopt;
+        for(int i=0;i<dataColumns_.size();++i)
+            if(proof.visibleFields[i].compare(dataColumns_[i],Qt::CaseInsensitive)!=0)return std::nullopt;
+        const auto primary=db_.primaryIndex(proof.table);
+        if(primary.count()!=1)return std::nullopt;
+        const auto physical=primary.fieldName(0);
+        const auto type=linaccess::sqliteColumnTypes(db_,proof.table).value(physical.toCaseFolded()).toUpper();
+        if(type!="INT"&&type!="INTEGER"&&type!="INTEGER4")return std::nullopt;
+        int column=-1;
+        for(int i=0;i<proof.physicalFields.size();++i)if(proof.physicalFields[i].compare(physical,Qt::CaseInsensitive)==0) {
+            if(column>=0)return std::nullopt;
+            column=i;
+        }
+        if(column<0)return std::nullopt;
+        const auto selected=recordRows_[currentRecordIndex_-1].value(column);
+        if(selected.isNull()||(selected.metaType().id()!=QMetaType::Int&&selected.metaType().id()!=QMetaType::LongLong))return std::nullopt;
+        const qlonglong key=selected.toLongLong();int matches=0;
+        for(const auto& row:recordRows_) {
+            const auto value=row.value(column);
+            if(value.isNull()||(value.metaType().id()!=QMetaType::Int&&value.metaType().id()!=QMetaType::LongLong))return std::nullopt;
+            if(value.toLongLong()==key&&++matches>1)return std::nullopt;
+        }
+        if(matches!=1)return std::nullopt;
+        return ReadOnlySortAnchor{dataColumns_[column],key};
+    } catch(const std::exception&) {return std::nullopt;}
+}
+
 QString AccessFormPreview::currentFormDatasheetSortField() const {
-    // Limit this to an actual physical table row, one visible bound field,
-    // and a stable navigation-mode buffer. Explicit query/linked sorts or
-    // unproved column selections do not become silently different sources.
-    if(!canChangeFormDatasheetPresentation()||!directTable_||linkedSubform_||layout_.nativeQueryUpdateOnly||
-       dataTruncated_||recordSelected_||currentRecordIndex_<1||currentRecordIndex_>rowIds_.size()||
-       rowIds_.value(currentRecordIndex_-1).isNull())return {};
+    // One visible bound field and a stable navigation-mode record. Keep
+    // native writable query overlays separate from proved read-only keys.
+    if(!canChangeFormDatasheetPresentation()||linkedSubform_||layout_.nativeQueryUpdateOnly||
+       dataTruncated_||recordSelected_||currentRecordIndex_<1)return {};
+    if(directTable_) {
+        if(currentRecordIndex_>rowIds_.size()||rowIds_.value(currentRecordIndex_-1).isNull())return {};
+    } else if(!readOnlyQuerySortAnchor())return {};
     const auto* grid=findChild<QTableView*>("access-form-datasheet",Qt::FindDirectChildrenOnly);
     const auto* model=grid?dynamic_cast<const FormDatasheetModel*>(grid->model()):nullptr;
     const auto index=grid?grid->currentIndex():QModelIndex{};
@@ -9971,7 +10025,16 @@ QString AccessFormPreview::currentFormDatasheetSortField() const {
         const int col=columnIndex(control.controlSource,dataColumns_);
         if(col<0)return {};
         const auto field=dataColumns_[col];
-        const auto type=dataTypes_.value(field.toCaseFolded());
+        auto type=dataTypes_.value(field.toCaseFolded());
+        if(!directTable_)try {
+            // The checked physical projection also establishes the
+            // original field's type when SQL result metadata omits it.
+            // This only authorizes the order operation; no value is
+            // retyped and no writable query lane is opened.
+            const auto proof=linaccess::nativeFormQueryWriteProof(db_,layout_.recordSource.trimmed());
+            if(col>=proof.physicalFields.size()||proof.visibleFields.value(col).compare(field,Qt::CaseInsensitive)!=0)return {};
+            type=linaccess::sqliteColumnTypes(db_,proof.table).value(proof.physicalFields[col].toCaseFolded());
+        }catch(const std::exception&){return {};}
         if(type.isEmpty()||type.contains("BLOB",Qt::CaseInsensitive)||
            linaccess::nativeFindFieldKind(type)==linaccess::NativeFindFieldKind::Unsupported)return {};
         return field;
@@ -9982,8 +10045,21 @@ QString AccessFormPreview::currentFormDatasheetSortField() const {
 void AccessFormPreview::sortCurrentFormDatasheet(bool descending) {
     auto field=currentFormDatasheetSortField();
     if(field.isEmpty())throw linaccess::VbaRuntimeError(2046,"Sorting requires a stable bound datasheet field");
+    const auto anchor=directTable_?std::optional<ReadOnlySortAnchor>{}:readOnlyQuerySortAnchor();
+    if(!directTable_&&!anchor)throw linaccess::VbaRuntimeError(2046,"Read-only sort identity unavailable");
+    const QPointer<QTableView> grid=findChild<QTableView*>("access-form-datasheet",Qt::FindDirectChildrenOnly);
+    const auto* model=grid?dynamic_cast<FormDatasheetModel*>(grid->model()):nullptr;
+    const auto selected=model?model->columnNames().value(grid->currentIndex().column()):QString{};
     field.replace(']',"]]");
-    setOrderState('['+field+']'+(descending?" DESC":" ASC"),true);
+    setOrderState('['+field+']'+(descending?" DESC":" ASC"),true,anchor);
+    if(closed_||openCancelled_||!grid||currentRecordIndex_<1||selected.isEmpty())return;
+    if(auto* live=dynamic_cast<FormDatasheetModel*>(grid->model())) {
+        const int col=live->columnNames().indexOf(selected);
+        if(col>=0&&!grid->isColumnHidden(col)) {
+            const auto cell=live->index(currentRecordIndex_-1,col);
+            if(cell.isValid()){grid->setCurrentIndex(cell);grid->scrollTo(cell);}
+        }
+    }
 }
 
 bool AccessFormPreview::canRunFormDatasheetEditCommand(int command) const {

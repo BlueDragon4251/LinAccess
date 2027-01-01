@@ -525,9 +525,18 @@ existing typed search / writable text replacement validation. The
 Access 2003 Records > Sort submenu and acCmdSortAscending / Descending
 also route a stable selected bound TextBox on a complete direct table
 datasheet to the existing native OrderBy implementation. The actual
-current primary row remains selected after sorting; query overlays,
-linked subforms, transient editors, arbitrary ranges and unproved
-sources are not added to this command scope. See Microsoft's
+current primary row remains selected after sorting. The same command now
+accepts a complete, explicitly read-only, stable one-table SQL projection
+with an independently proved single integral primary key output, including
+a hidden or aliased key. The row is selected by that key before the normal
+record-load path; no writes are enabled and the original source is not
+rewritten. Loss or ambiguity of the anchor refuses the sort and restores
+the previous order. The exact original ufrmJournal's 59,960 actual Currency
+values are compared in both sort directions against independent physical SQL,
+including its selected hidden ID and read-only state. Writable query
+overlays, keyless or joined sources, linked subforms, active filter overlays,
+transient editors, eventful query sources and arbitrary ranges remain outside
+this scope. Complete Windows collation and event parity remain open. See Microsoft's
 [Access 2003 OrderBy property](https://learn.microsoft.com/en-us/previous-versions/office/developer/office-2003/aa173175(v=office.11))
 and [Access 2003 RunCommand](https://learn.microsoft.com/en-us/previous-versions/office/developer/office-2003/aa221579(v=office.11)).
 
