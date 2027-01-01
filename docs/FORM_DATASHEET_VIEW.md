@@ -1476,8 +1476,8 @@ shortcut and VBA command, checks a changed physical row, and verifies
 that a non-match and neighboring fields remain unchanged. A rejected
 physical CHECK retains the ordinary correction draft without a write;
 Escape restores the stored value. A read-only native form refuses Replace.
-Whole-form scope, Replace All, lookup fields, formatted/wildcard
-replacement and exact Windows Access 11 event timing are not claimed.
+Whole-form scope, lookup fields, formatted/wildcard replacement and
+exact Windows Access 11 event timing are not claimed.
 [Access 2003 RunCommand](https://learn.microsoft.com/en-us/previous-versions/office/developer/office-2003/aa221579(v=office.11)).
 
 
@@ -1490,3 +1490,20 @@ non-match, physical constraint refusal and ordinary Escape correction.
 The test also executes actual bound Dirty, Change, BeforeUpdate and
 AfterUpdate VBA handlers in the native edit pipeline, without claiming
 a Windows Access 11 timing oracle.
+
+
+Replace All is now available for the selected visible plain TextBox field
+in a direct physical-table form datasheet. It checks the complete loaded
+record membership, computes literal matches, and uses the ordinary model
+edit and SaveRecord for each exact physical record (not a blind SQL update).
+The supported bound is 10,000 loaded records, at most 1,000 changed fields
+and 32 Mi UTF-16 code units in the replacement plan. Each occurrence
+within the field is replaced. A later validation refusal reports the
+already saved fields and retains the actual failed correction draft;
+it does not replay or silently roll back earlier saved records.
+Successful completion restores the previously selected physical record.
+Tests verify multi-occurrence replacement, unchanged other fields, no
+match, and a later physical CHECK failure with prior saved effects and
+ordinary Escape correction. Bulk replacement in normal Form View,
+whole-form scope, projected query forms, and exact Access 11 failure
+sequencing remain separate work.

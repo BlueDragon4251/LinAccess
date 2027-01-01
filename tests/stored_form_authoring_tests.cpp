@@ -1683,6 +1683,57 @@ End Sub
     assert(q.exec("SELECT Note,Other FROM native_form_view_replace ORDER BY ID")&&q.next()&&q.value(0).toString()=="first"&&q.value(1).toString()=="one"&&q.next()&&q.value(0).toString()=="updated"&&q.value(1).toString()=="target"&&q.next()&&q.value(0).toString()=="third"&&q.value(1).toString()=="another"&&!q.next());q.finish();assert(q.exec("DROP TABLE native_form_view_replace"));
 }
 
+void testNativeFormReplaceAllGrid(QSqlDatabase db) {
+    using namespace linaccess;
+    QSqlQuery q(db);assert(q.exec("CREATE TABLE native_form_replace_all_grid(ID INTEGER PRIMARY KEY AUTOINCREMENT, Note TEXT CHECK(Note <> 'blocked'), Other TEXT)"));assert(q.exec("INSERT INTO native_form_replace_all_grid VALUES(1,'alpha alpha','alpha'),(2,'alpha','alpha'),(3,'other','alpha')"));q.finish();
+    const QByteArray source=R"FORM(Begin Form
+RecordSource ="native_form_replace_all_grid"
+DefaultView =2
+Begin Section
+Begin TextBox
+Name ="Note"
+ControlSource ="Note"
+ColumnOrder =1
+ColumnWidth =2400
+Width =3000
+Height =500
+TabIndex =0
+End
+Begin TextBox
+Name ="Other"
+ControlSource ="Other"
+ColumnOrder =2
+ColumnWidth =2400
+Top =600
+Width =3000
+Height =500
+TabIndex =1
+End
+End
+End
+)FORM";
+    AccessFormPreview form("Find form datasheet",source,{},db);form.show();form.resize(1000,700);QApplication::setActiveWindow(&form);QApplication::processEvents();
+    auto root=makePreviewFormObject(form);auto* grid=form.findChild<QTableView*>("access-form-datasheet");assert(grid&&grid->isVisible());
+    const auto column=[&](QString name){for(int i=0;i<grid->model()->columnCount();++i)if(grid->model()->headerData(i,Qt::Horizontal,Qt::UserRole).toString()==name)return i;return -1;};const int note=column("Note"),other=column("Other");assert(note>=0&&other>=0);
+    grid->setFocus();grid->setCurrentIndex(grid->model()->index(1,note));QApplication::processEvents();
+    QTest::keyClick(grid,Qt::Key_H,Qt::ControlModifier);QApplication::processEvents();
+    auto* dialog=form.findChild<QDialog*>("access-form-replace-dialog");assert(dialog&&dialog->isVisible());
+    auto* field=dialog->findChild<QComboBox*>("native-table-find-field");auto* match=dialog->findChild<QComboBox*>("native-table-find-match");
+    auto* query=dialog->findChild<QLineEdit*>("native-table-find-text");auto* replacement=dialog->findChild<QLineEdit*>("native-table-replace-with");
+    auto* all=dialog->findChild<QPushButton*>("native-table-replace-all");auto* result=dialog->findChild<QLabel*>("native-table-find-result");
+    assert(field&&match&&query&&replacement&&all&&result&&field->currentData().toInt()==note);
+    match->setCurrentIndex(0);query->setText("alpha");replacement->setText("beta");all->click();QApplication::processEvents();
+    assert(!form.hasUnsavedChanges()&&grid->currentIndex()==grid->model()->index(1,note)&&result->text().contains("2"));
+    assert(q.exec("SELECT Note,Other FROM native_form_replace_all_grid ORDER BY ID")&&q.next()&&q.value(0).toString()=="beta beta"&&q.value(1).toString()=="alpha"&&q.next()&&q.value(0).toString()=="beta"&&q.value(1).toString()=="alpha"&&q.next()&&q.value(0).toString()=="other"&&q.value(1).toString()=="alpha"&&!q.next());q.finish();
+    query->setText("no match");replacement->setText("wrong");all->click();assert(!form.hasUnsavedChanges()&&grid->currentIndex()==grid->model()->index(1,note));
+    query->setText("beta");replacement->setText("blocked");all->click();QApplication::processEvents();
+    assert(form.hasUnsavedChanges()&&root->member("CurrentRecord",{}).asNumber()==2&&result->text().contains("1")&&result->text().contains("abgebrochen"));
+    assert(q.exec("SELECT Note,Other FROM native_form_replace_all_grid ORDER BY ID")&&q.next()&&q.value(0).toString()=="blocked blocked"&&q.value(1).toString()=="alpha"&&q.next()&&q.value(0).toString()=="beta"&&q.value(1).toString()=="alpha"&&q.next()&&q.value(0).toString()=="other"&&q.value(1).toString()=="alpha"&&!q.next());q.finish();
+    dialog->reject();QCoreApplication::sendPostedEvents(nullptr,QEvent::DeferredDelete);QApplication::setActiveWindow(&form);grid->setFocus();QApplication::processEvents();QTest::keyClick(grid,Qt::Key_Escape);
+    assert(!form.hasUnsavedChanges()&&root->item("Note").asText()=="beta");assert(form.close());
+    assert(q.exec("SELECT Note,Other FROM native_form_replace_all_grid ORDER BY ID")&&q.next()&&q.value(0).toString()=="blocked blocked"&&q.value(1).toString()=="alpha"&&q.next()&&q.value(0).toString()=="beta"&&q.value(1).toString()=="alpha"&&q.next()&&q.value(0).toString()=="other"&&q.value(1).toString()=="alpha"&&!q.next());q.finish();assert(q.exec("DROP TABLE native_form_replace_all_grid"));
+}
+
 void testDatasheetCheckBoxes(QSqlDatabase db) {
     using namespace linaccess;
     QSqlQuery q(db);
@@ -2904,6 +2955,7 @@ void exerciseStoredForm(MainWindow& window,QSqlDatabase db) {
     testNativeActiveFormFindGrid(db);
     testNativeFormReplaceGrid(db);
     testNativeFormViewReplace(db);
+    testNativeFormReplaceAllGrid(db);
     QSqlQuery sql(db);
     assert(sql.exec("CREATE TABLE native_designed_records(id INTEGER PRIMARY KEY,first TEXT,\"second value\" TEXT)"));
     assert(sql.exec("INSERT INTO native_designed_records VALUES(1,'before','initial')"));
