@@ -75,6 +75,8 @@ public:
     AccessFormPreview* focusedReadOnlyDatasheetChild(QWidget* focus) const;
     bool canRunFormDatasheetEditCommand(int command) const;
     void runFormDatasheetEditCommand(int command);
+    bool canRunFormTextFilterCommand(int command,QLineEdit* editor) const;
+    void runFormTextFilterCommand(int command,QLineEdit* editor);
     QLineEdit* clipboardTextEditor(QWidget* candidate) const;
     bool canRunFormTextEditCommand(int command,QLineEdit* editor) const;
     void runFormTextEditCommand(int command,QLineEdit* editor);
@@ -220,7 +222,9 @@ private:
     QString currentFormDatasheetFilterCriterion(bool exclude=false) const;
     void runFormDatasheetFilterCommand(int command);
     QPair<bool,bool> savedFormFilterSortState() const;
-    void changeFormDatasheetFilterSort(bool filterEnabled,bool sortEnabled,bool preserveAnchor);
+    void changeFormDatasheetFilterSort(bool filterEnabled,bool sortEnabled,bool preserveAnchor,QLineEdit* normalEditor=nullptr);
+    int normalFormFilterColumn(QLineEdit* editor) const;
+    QString normalFormSelectionFilterCriterion(QLineEdit* editor,bool exclude) const;
     void sortCurrentFormDatasheet(bool descending);
     QString findNextRecord(QString text,QString field,int mode,bool caseSensitive,int origin=0,bool requireValidation=false,int direction=2,std::optional<linaccess::VbaValue> value={},bool formatted=false,QString formatControl={},bool wildcards=false,QStringList allowedFields={});
     void repeatFind(bool requireValidation=false);

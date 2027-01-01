@@ -313,6 +313,24 @@ End
     assert(preview.canRunFormDatasheetEditCommand(277));assert(executeVbaProcedure("Sub ExcludeDate()\nDoCmd.RunCommand acCmdFilterExcludingSelection\nEnd Sub","ExcludeDate",host).status==VbaExecutionStatus::Completed);
     assert(grid->model()->rowCount()==1&&root->item("id").asNumber()==2);
     formCommands->member("RunCommand",{VbaValue::integer(144)});assert(grid->model()->rowCount()==3&&!preview.hasUnsavedChanges()&&preview.close()&&digest()==before);
+    // Same exact physical values, now ordinary Form View with real active
+    // fields. Compare the raw typed recordset, not formatted textbox text.
+    auto normalSource=source;normalSource.replace("DefaultView =2","DefaultView =0");
+    normalSource.replace("ColumnWidth =1800","ColumnWidth =1800\nWidth =3000\nHeight =400");
+    normalSource.replace("Name =\"precise\"","Name =\"precise\"\nTop =500");
+    AccessFormPreview normal("Typed selection normal form",normalSource,{},db,&window);normal.show();QApplication::setActiveWindow(&normal);QApplication::processEvents();
+    auto normalRoot=makePreviewFormObject(normal);auto normalCommands=makePreviewApplicationObject(normal)->member("DoCmd",{}).object;
+    auto* precision=normal.findChild<QLineEdit*>("access-control-precise");auto* stamp=normal.findChild<QLineEdit*>("access-control-stamp");assert(precision&&stamp&&precision->isVisible()&&stamp->isVisible());
+    const auto count=[&]{return normalRoot->member("RecordsetClone",{}).object->member("RecordCount",{}).asNumber();};
+    assert(count()==3&&normalRoot->item("id").asNumber()==1);precision->setFocus();precision->deselect();QApplication::processEvents();assert(precision->hasFocus());
+    normalRoot->assign("OrderBy",VbaValue::string("[id] DESC"));normalRoot->assign("OrderByOn",VbaValue::logical(true));
+    precision->setFocus();precision->deselect();QApplication::processEvents();assert(normalRoot->item("id").asNumber()==1);
+    normalCommands->member("RunCommand",{VbaValue::integer(208)});assert(count()==1&&normalRoot->item("id").asNumber()==1&&normalRoot->member("OrderByOn",{}).truthy());
+    precision->setFocus();normalCommands->member("RunCommand",{VbaValue::integer(144)});assert(count()==3&&!normalRoot->member("FilterOn",{}).truthy()&&!normalRoot->member("OrderByOn",{}).truthy());
+    precision->setFocus();normalCommands->member("RunCommand",{VbaValue::integer(93)});assert(count()==1&&normalRoot->member("FilterOn",{}).truthy()&&normalRoot->member("OrderByOn",{}).truthy());
+    precision->setFocus();normalCommands->member("RunCommand",{VbaValue::integer(144)});assert(count()==3&&normalRoot->item("id").asNumber()==1);
+    stamp->setFocus();stamp->deselect();QApplication::processEvents();assert(stamp->hasFocus());normalCommands->member("RunCommand",{VbaValue::integer(277)});assert(count()==1&&normalRoot->item("id").asNumber()==2);
+    stamp->setFocus();normalCommands->member("RunCommand",{VbaValue::integer(144)});assert(count()==3&&normal.close()&&digest()==before);
     assert(sql.exec("DELETE FROM _la_objects WHERE kind='query' AND name='Typed value kinds readonly'"));sql.finish();
     dao->member("TableDefs",{}).object->member("Delete",{VbaValue::string("typed_selection_values")});
 }

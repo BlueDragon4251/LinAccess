@@ -2680,9 +2680,13 @@ public:
         auto& document=datasheetCommandDocument();
         const auto* grid=document.findChild<QTableView*>("access-form-datasheet",Qt::FindDirectChildrenOnly);
         const auto* focus=QApplication::focusWidget();
-        if(!grid||(focus!=grid&&focus!=grid->viewport())||!document.canRunFormDatasheetEditCommand(command))
-            throw linaccess::VbaRuntimeError(2046,"Filter command requires a supported current form datasheet");
-        document.runFormDatasheetFilterCommand(command);
+        if(grid&&(focus==grid||focus==grid->viewport())&&document.canRunFormDatasheetEditCommand(command)) {
+            document.runFormDatasheetFilterCommand(command);return;
+        }
+        if(auto* editor=document.clipboardTextEditor(QApplication::focusWidget());document.canRunFormTextFilterCommand(command,editor)) {
+            document.runFormTextFilterCommand(command,editor);return;
+        }
+        throw linaccess::VbaRuntimeError(2046,"Filter command requires a supported current bound form field");
     }
     void undoDatasheetRecord() {
         auto& document=datasheetCommandDocument();
@@ -10160,9 +10164,9 @@ QPair<bool,bool> AccessFormPreview::savedFormFilterSortState() const {
     return {!filter_.trimmed().isEmpty(),!orderBy_.trimmed().isEmpty()};
 }
 
-void AccessFormPreview::changeFormDatasheetFilterSort(bool filterEnabled,bool sortEnabled,bool preserveAnchor) {
+void AccessFormPreview::changeFormDatasheetFilterSort(bool filterEnabled,bool sortEnabled,bool preserveAnchor,QLineEdit* normalEditor) {
     using linaccess::VbaRuntimeError;
-    if(!supportsFormDatasheetFilterCommand()||changingFilter_||changingOrder_||
+    if((normalEditor?normalFormFilterColumn(normalEditor)<0:!supportsFormDatasheetFilterCommand())||changingFilter_||changingOrder_||
        (filterEnabled&&filter_.trimmed().isEmpty())||(sortEnabled&&orderBy_.trimmed().isEmpty()))
         throw VbaRuntimeError(2046,"Filter/sort overlay unavailable");
     if(sortEnabled)(void)linaccess::accessOrderByClause(orderBy_,dataColumns_,directTable_?
@@ -10380,6 +10384,75 @@ QLineEdit* AccessFormPreview::clipboardTextEditor(QWidget* candidate) const {
         if(target.isValid()&&target.model()==grid->model()&&target==grid->currentIndex())return editor;
     }
     return nullptr;
+}
+
+int AccessFormPreview::normalFormFilterColumn(QLineEdit* editor) const {
+    // Ordinary, clean, direct physical Form View only. The eventful and
+    // editable-query paths need their own Access reference sequence.
+    if(layout_.kind!=linaccess::AccessDocumentKind::Form||openingFormView_!=0||
+       property("la_form_datasheet_active").toBool()||!directTable_||!dataSourceAvailable_||!layout_.allowFilters||
+       !subforms_.isEmpty()||linkedSubform_||layout_.nativeQueryUpdateOnly||layout_.dataEntry||recordParameters_||pendingNamedFilter_||
+       dataTruncated_||!linaccess::nativeFormRangeEventFree(layout_,true)||layout_.timerInterval>0||closed_||closing_||openCancelled_||loading_||navigating_||
+       recordCommandRunning_||formRecordsetEditor_||dirty_||insertionStarted_||!pendingControls_.isEmpty()||!bufferedTextControls_.isEmpty()||
+       !recordFieldEdits_.isEmpty()||recordSelected_||!editor||clipboardTextEditor(editor)!=editor||!editor->isEnabled()||
+       editor->echoMode()!=QLineEdit::Normal||!editor->inputMask().isEmpty()||
+       (QApplication::activeModalWidget()&&QApplication::activeModalWidget()!=this))return -1;
+    // Native authored forms include ordinary unbound New/Save buttons.
+    // Their Click is not invoked by a focused field's filter command.
+    // Other button callbacks, including focus changes, remain excluded.
+    for(const auto& c:layout_.controls)if(c.type=="CommandButton"&&c.controlSource.trimmed().isEmpty())
+        for(const auto* binding:{&c.onChange,&c.onUndo,&c.onDirty,&c.onGotFocus,&c.onLostFocus,&c.onExit,&c.onEnter,
+            &c.onNotInList,&c.afterUpdate,&c.beforeUpdate,&c.onDblClick,&c.onKeyDown,&c.onKeyPress,&c.onKeyUp,&c.onMouseDown,&c.onMouseUp,&c.onMouseMove})
+            if(!binding->trimmed().isEmpty())return -1;
+    for(const auto& control:layout_.controls)if(control.type=="TextBox"&&controls_.value(control.name.toCaseFolded()).data()==editor) {
+        const int col=columnIndex(control.controlSource,dataColumns_);
+        if(col<0||std::count_if(dataColumns_.cbegin(),dataColumns_.cend(),[&](const auto& other){return other.compare(dataColumns_[col],Qt::CaseInsensitive)==0;})!=1)return -1;
+        const auto type=formFindType(col,dataColumns_,dataTypes_,dataColumnTypes_,true);
+        if(type.isEmpty()||linaccess::nativeFindFieldKind(type)==linaccess::NativeFindFieldKind::Unsupported)return -1;
+        return col;
+    }
+    return -1;
+}
+
+QString AccessFormPreview::normalFormSelectionFilterCriterion(QLineEdit* editor,bool exclude) const {
+    const int col=normalFormFilterColumn(editor);
+    if(col<0||currentRecordIndex_<1||currentRecordIndex_>recordRows_.size()||
+       currentRecordIndex_>rowIds_.size()||rowIds_.value(currentRecordIndex_-1).isNull())return {};
+    // A partial character selection is distinct from a whole-field filter.
+    // Do not turn a selected substring into equality on the whole raw field.
+    if(editor->hasSelectedText()&&editor->selectedText()!=editor->text())return {};
+    const auto type=formFindType(col,dataColumns_,dataTypes_,dataColumnTypes_,true).toUpper();
+    return linaccess::nativeSelectionFilterCriterion(dataColumns_[col],type,recordRows_[currentRecordIndex_-1].value(col),filterOn_?filter_:QString{},exclude);
+}
+
+bool AccessFormPreview::canRunFormTextFilterCommand(int command,QLineEdit* editor) const {
+    if(normalFormFilterColumn(editor)<0)return false;
+    if(command==208||command==277)return !normalFormSelectionFilterCriterion(editor,command==277).isEmpty();
+    if(command==144)return filterOn_||orderByOn_;
+    if(command==93) {
+        const auto [filterEnabled,sortEnabled]=savedFormFilterSortState();
+        return !filterOn_&&!orderByOn_&&(filterEnabled||sortEnabled);
+    }
+    return false;
+}
+
+void AccessFormPreview::runFormTextFilterCommand(int command,QLineEdit* editor) {
+    if(activePreviewDocument()!=this||!canRunFormTextFilterCommand(command,editor))
+        throw linaccess::VbaRuntimeError(2046,"Form field filter command is unavailable");
+    ++nativeExecutionDepth();const auto executing=qScopeGuard([]{--nativeExecutionDepth();disposeClosedForms();});
+    if(command==208||command==277) {
+        const auto criterion=normalFormSelectionFilterCriterion(editor,command==277);
+        if(criterion.isEmpty())throw linaccess::VbaRuntimeError(2046,"Choose a supported complete bound field to filter");
+        setFilterState(criterion,true);
+        setProperty("la_form_removed_filter_sort",QVariant{});
+    } else if(command==93) {
+        const auto [filterEnabled,sortEnabled]=savedFormFilterSortState();
+        changeFormDatasheetFilterSort(filterEnabled,sortEnabled,!filterEnabled,editor);
+    } else if(command==144) {
+        const QVariantMap previous{{"filter",filter_},{"order",orderBy_},{"filter_on",filterOn_},{"order_on",orderByOn_}};
+        changeFormDatasheetFilterSort(false,false,true,editor);
+        setProperty("la_form_removed_filter_sort",previous);
+    }
 }
 
 bool AccessFormPreview::canRunFormTextEditCommand(int command,QLineEdit* editor) const {

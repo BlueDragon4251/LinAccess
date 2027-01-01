@@ -234,3 +234,7 @@ the actual proven typed fields before the existing save boundary. An
 untyped preflight no longer rejects otherwise valid Decimal criteria in
 that specific context. Other named/query/report contexts and the full
 Access event/reference sequence are not expanded by this change.
+
+## Ordinary Form View whole-field filter commands
+
+Access 2003's [Filter property](https://learn.microsoft.com/en-us/previous-versions/office/developer/office-2003/aa195885(v=office.11)) documents the Records menu in both Form and Datasheet View. A clean single-record direct physical form now supports the same whole-field selection, exclusion, remove and reapply commands through its actually focused bound TextBox, including when a saved datasheet form is opened explicitly in Form View. Exact physical values, not the formatted display, determine the checked predicate. Combined active filter/sort removal and reapply use the same atomic overlay controller. A stale focus or partial text selection is not treated as a whole-field command. Actual authored menu and typed physical form tests check row identity, the recordset count, and unchanged physical rows. Unbound command-button Click bindings (including the native New/Save buttons) are not invoked by these field commands; other bound callbacks stay outside this scope. Partial-text selection, masked input, continuous forms, query forms, dirty edits and the full event sequence are not expanded.

@@ -636,13 +636,22 @@ MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent) {
         return root;
     };
     auto* editMenu=linaccess::addNativeEditMenu(menuBar(),this,activeDataForm);
-    struct MenuDocumentTarget {bool formScope{};QPointer<AccessFormPreview> form;QPointer<QWidget> page;};
+    struct MenuDocumentTarget {bool formScope{};QPointer<AccessFormPreview> form;QPointer<QWidget> page;QPointer<QLineEdit> textEditor;QPointer<QMenu> textMenu;};
     auto searchTarget=std::make_shared<MenuDocumentTarget>();
     const auto invokeDataMenu=[this,activeDataForm](const std::shared_ptr<MenuDocumentTarget>& target,int code) {
         if(target->formScope) {
             const auto form=activeDataForm();
-            if(!form||form!=target->form||!form->canRunFormDatasheetEditCommand(code))return;
-            try{form->runFormDatasheetEditCommand(code);}
+            if(!form||form!=target->form)return;
+            try {
+                if(target->textMenu) {
+                    const auto editor=linaccess::nativeEditFocusedFormText(form,this,target->textMenu);
+                    if(!editor||editor!=target->textEditor||!form->canRunFormTextFilterCommand(code,editor))return;
+                    form->runFormTextFilterCommand(code,editor);
+                } else {
+                    if(!form->canRunFormDatasheetEditCommand(code))return;
+                    form->runFormDatasheetEditCommand(code);
+                }
+            }
             catch(const linaccess::VbaRuntimeError& error){statusBar()->showMessage(QString::fromUtf8(error.what())+" ("+QString::number(error.number)+")",10000);}
             return;
         }
@@ -1078,6 +1087,11 @@ MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent) {
         if(const auto form=activeDataForm();form&&linaccess::nativeEditFocusedFormGrid(form,this,recordsMenu)) {
             recordTarget->formScope=true;recordTarget->form=form;
             for(const auto& item:recordCommands)item.first->setEnabled(form->canRunFormDatasheetEditCommand(item.second));
+        } else if(form) {
+            if(auto* editor=linaccess::nativeEditFocusedFormText(form,this,recordsMenu)) {
+                recordTarget->formScope=true;recordTarget->form=form;recordTarget->textEditor=editor;recordTarget->textMenu=recordsMenu;
+                for(const auto& item:recordCommands)item.first->setEnabled(form->canRunFormTextFilterCommand(item.second,editor));
+            }
         } else if(!activePreviewDocument()&&AccessFormPreview::databaseWindowActive(this)&&activeDataPage_&&
             tabs_->currentWidget()==activeDataPage_&&!QApplication::activeModalWidget()) {
             for(auto* candidate:activeDataPage_->findChildren<QTableView*>())if(auto* table=dynamic_cast<linaccess::AccessTableView*>(candidate)) {

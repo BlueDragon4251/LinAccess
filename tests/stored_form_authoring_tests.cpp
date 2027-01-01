@@ -2559,6 +2559,17 @@ void exerciseAuthoredDatasheet(MainWindow& window,QSqlDatabase db,const std::fun
         assert(note->text()==text.mid(2)&&form->hasUnsavedChanges()&&read()==original&&QApplication::clipboard()->text()==text.left(2));
         refresh();assert(paste->isEnabled());paste->trigger();assert(note->text()==text&&read()==original);
         root->member("Undo",{});assert(!form->hasUnsavedChanges()&&read()==original);
+        auto* records=window.findChild<QMenu*>("native-records-menu");assert(records);
+        auto* selection=records->findChild<QAction*>("native-filter-selection");auto* remove=records->findChild<QAction*>("native-filter-remove");auto* apply=records->findChild<QAction*>("native-filter-apply");assert(selection&&remove&&apply);
+        const auto refreshRecords=[&]{assert(QMetaObject::invokeMethod(records,"aboutToShow",Qt::DirectConnection));};
+        note->setFocus();note->setSelection(0,2);QApplication::processEvents();refreshRecords();assert(!selection->isEnabled());
+        note->setEchoMode(QLineEdit::Password);note->selectAll();refreshRecords();assert(!selection->isEnabled());note->setEchoMode(QLineEdit::Normal);
+        note->selectAll();refreshRecords();assert(selection->isEnabled());amount->setFocus();QApplication::processEvents();selection->trigger();assert(!root->member("FilterOn",{}).truthy());
+        note->setFocus();note->selectAll();QApplication::processEvents();refreshRecords();assert(selection->isEnabled());selection->trigger();QApplication::processEvents();
+        assert(root->member("FilterOn",{}).truthy()&&root->item("ID").asNumber()==1&&root->member("RecordsetClone",{}).object->member("RecordCount",{}).asNumber()==1);
+        note->setFocus();refreshRecords();assert(remove->isEnabled());remove->trigger();assert(!root->member("FilterOn",{}).truthy());
+        note->setFocus();refreshRecords();assert(apply->isEnabled());apply->trigger();assert(root->member("FilterOn",{}).truthy()&&read()==original&&!form->hasUnsavedChanges());
+        note->setFocus();refreshRecords();remove->trigger();root->assign("Filter",VbaValue::string(""));
         // Live view switching is a separate, not yet implemented command.
         int error=0;try{commands->member("OpenForm",{VbaValue::string(name.toStdString()),VbaValue::integer(3)});}catch(const VbaRuntimeError& failure){error=failure.number;}
         assert(error==3251&&current()==form&&root->member("CurrentView",{}).asNumber()==1);
