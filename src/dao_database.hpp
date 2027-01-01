@@ -46,7 +46,8 @@ void deleteDaoFormRow(QSqlDatabase database,const QString& table,qlonglong rowid
     const QString& membershipPredicate={},const QString& masterPredicate={},const std::function<void(bool)>& verifyLinkedRows={});
 std::shared_ptr<VbaObject> makeDaoSnapshot(QSqlDatabase database,const QStringList& columns,
                                         const QMap<QString,QString>& types,const QVector<QVariantList>& rows,const QVector<QVariant>& ids={},
-                                        const QString& physicalMetadataSource={},const QStringList& physicalMetadataFields={});
+                                        const QString& physicalMetadataSource={},const QStringList& physicalMetadataFields={},
+                                        std::optional<int> provenFormRecordsetType={});
 void refreshDaoSnapshot(const std::shared_ptr<VbaObject>& recordset,const QStringList& columns,
                         const QMap<QString,QString>& types,const QVector<QVariantList>& rows,const QVector<QVariant>& ids,
                         const QMap<qlonglong,qlonglong>& identityChanges={});

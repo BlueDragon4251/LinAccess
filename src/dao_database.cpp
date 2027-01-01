@@ -1227,8 +1227,9 @@ public:
         reload();
         data_->cursors.insert(this);
     }
-    Recordset(QSqlDatabase db,QStringList columns,QMap<QString,QString> types,QVector<QVariantList> rows,QVector<QVariant> ids,const QString& physicalMetadataSource={},const QStringList& physicalMetadataFields={})
-        : db_(std::move(db)),readOnly_(true),frozen_(true) {
+    Recordset(QSqlDatabase db,QStringList columns,QMap<QString,QString> types,QVector<QVariantList> rows,QVector<QVariant> ids,const QString& physicalMetadataSource={},const QStringList& physicalMetadataFields={},std::optional<int> provenFormRecordsetType={})
+        : db_(std::move(db)),readOnly_(true),frozen_(true),frozenReportedType_(provenFormRecordsetType) {
+        if(frozenReportedType_&&*frozenReportedType_!=2&&*frozenReportedType_!=4)throw VbaRuntimeError(3251,"DAO: Unsupported proven form recordset type");
         data_->workspace=workspaceState(db_); data_->rollbackRevision=data_->workspace->rollbackRevision;
         data_->columns=std::move(columns); data_->types=std::move(types); data_->rows=std::move(rows); data_->ids=std::move(ids);
         // A proven physical form source can supply declaration metadata.
@@ -1681,8 +1682,9 @@ public:
         }
         if(key=="type") {
             if(!args.empty()) throw VbaRuntimeError(450,"DAO: Recordset.Type takes no arguments");
-            if(!recordsetType_) throw VbaRuntimeError(3251,"DAO: Frozen form cursor has no proven Recordset.Type");
-            return VbaValue::integer(static_cast<std::int16_t>(*recordsetType_));
+            const auto reported=recordsetType_?recordsetType_:frozenReportedType_;
+            if(!reported) throw VbaRuntimeError(3251,"DAO: Frozen form cursor has no proven Recordset.Type");
+            return VbaValue::integer(static_cast<std::int16_t>(*reported));
         }
         if(key=="requery"&&!args.empty()) {
             if(args.size()!=1)throw VbaRuntimeError(450,"DAO: Requery accepts one optional QueryDef");
@@ -2069,7 +2071,7 @@ private:
     struct CloneTag {};
     Recordset(const Recordset& source,CloneTag)
         : data_(source.data_),db_(source.db_),source_(source.source_),openingName_(source.openingName_),bindings_(source.bindings_),
-          table_(source.table_),readOnly_(source.readOnly_),strictReadOnly_(source.strictReadOnly_),frozen_(source.frozen_),queryBased_(source.queryBased_),joinedProjection_(source.joinedProjection_),recordsetType_(source.recordsetType_),tableGeneration_(source.tableGeneration_),authorSchemaVersion_(source.authorSchemaVersion_),indexName_(source.indexName_),position_(-1),queryPlan_(source.queryPlan_),exactReadParameters_(source.exactReadParameters_),queryDefinitionSource_(source.queryDefinitionSource_),filter_(source.filter_),sort_(source.sort_),queryWhere_(source.queryWhere_),queryOrdering_(source.queryOrdering_),queryProjection_(source.queryProjection_),queryOutputNames_(source.queryOutputNames_) {
+          table_(source.table_),readOnly_(source.readOnly_),strictReadOnly_(source.strictReadOnly_),frozen_(source.frozen_),queryBased_(source.queryBased_),joinedProjection_(source.joinedProjection_),recordsetType_(source.recordsetType_),frozenReportedType_(source.frozenReportedType_),tableGeneration_(source.tableGeneration_),authorSchemaVersion_(source.authorSchemaVersion_),indexName_(source.indexName_),position_(-1),queryPlan_(source.queryPlan_),exactReadParameters_(source.exactReadParameters_),queryDefinitionSource_(source.queryDefinitionSource_),filter_(source.filter_),sort_(source.sort_),queryWhere_(source.queryWhere_),queryOrdering_(source.queryOrdering_),queryProjection_(source.queryProjection_),queryOutputNames_(source.queryOutputNames_) {
         cloneCounted_=true; ++data_->workspace->clones;
         data_->cursors.insert(this);
     }
@@ -2518,6 +2520,7 @@ private:
     QMap<QString,QVariant> bindings_;
     bool table_{}, readOnly_{}, strictReadOnly_{}, closed_{}, frozen_{},noMatch_{},cloneCounted_{},queryBased_{},joinedProjection_{},catalogued_{};
     std::optional<int> recordsetType_; // Opening kind, independent of write capability; unknown for host-only frozen adapters.
+    std::optional<int> frozenReportedType_; // Form metadata only; does not change frozen cursor operations.
     std::optional<quint64> tableGeneration_;
     std::optional<qlonglong> authorSchemaVersion_;
     std::optional<qlonglong> formRow_;bool formAdding_{};
@@ -8300,8 +8303,8 @@ void deleteDaoFormRow(QSqlDatabase database,const QString& table,qlonglong rowid
     recordset->member("CancelUpdate",{});recordset->deleteScopedFormRow(loadedIds,loadedRows,masterPredicate,verifyLinkedRows);
 }
 std::shared_ptr<VbaObject> makeDaoSnapshot(QSqlDatabase database,const QStringList& columns,
-                                        const QMap<QString,QString>& types,const QVector<QVariantList>& rows,const QVector<QVariant>& ids,const QString& physicalMetadataSource,const QStringList& physicalMetadataFields) {
-    return std::make_shared<Recordset>(std::move(database),columns,types,rows,ids,physicalMetadataSource,physicalMetadataFields);
+                                        const QMap<QString,QString>& types,const QVector<QVariantList>& rows,const QVector<QVariant>& ids,const QString& physicalMetadataSource,const QStringList& physicalMetadataFields,std::optional<int> provenFormRecordsetType) {
+    return std::make_shared<Recordset>(std::move(database),columns,types,rows,ids,physicalMetadataSource,physicalMetadataFields,provenFormRecordsetType);
 }
 void refreshDaoSnapshot(const std::shared_ptr<VbaObject>& recordset,const QStringList& columns,
                         const QMap<QString,QString>& types,const QVector<QVariantList>& rows,const QVector<QVariant>& ids,

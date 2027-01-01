@@ -2028,7 +2028,7 @@ public:
                 return linaccess::VbaValue::reference(std::make_shared<PreviewWritableCloneObject>(&preview,snapshot,clone.object));
             return clone;
         }
-        if (key=="recordcount" || key=="bookmarkable") return snapshot->member(name,arguments);
+        if (key=="recordcount" || key=="bookmarkable" || key=="type") return snapshot->member(name,arguments);
         if (key=="bookmark") {
             if (!arguments.empty()) throw linaccess::VbaRuntimeError(450,"Unexpected bookmark arguments");
             if(preview.formRecordsetDeletedOrdinal_)throw linaccess::VbaRuntimeError(3167,"Current form Recordset row was deleted");
@@ -2107,7 +2107,7 @@ public:
     }
     void assign(std::string_view name,const linaccess::VbaValue& value) override {
         auto& preview=checked();const auto key=text(name).toCaseFolded();
-        if(key=="lastmodified" || key=="editmode")throw linaccess::VbaRuntimeError(383,"Form Recordset property is read-only");
+        if(key=="lastmodified" || key=="editmode" || key=="type")throw linaccess::VbaRuntimeError(383,"Form Recordset property is read-only");
         if(key=="bookmark" || key=="absoluteposition") {
             if(preview.formRecordsetEditor_)throw linaccess::VbaRuntimeError(2501,"Complete or cancel the live DAO buffer before moving");
             auto snapshot=preview.recordsetSnapshot();const auto origin=preview.currentRecordIndex_;

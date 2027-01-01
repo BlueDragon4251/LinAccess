@@ -346,6 +346,9 @@ End Sub
 Sub EnableSnapshot()
 Me.RecordsetType=2
 End Sub
+Function CurrentDaoType() As Integer
+CurrentDaoType=Me.Recordset.Type
+End Function
 Sub NewRow()
 DoCmd.GoToRecord , , acNewRec
 End Sub
@@ -362,6 +365,14 @@ End Sub
         auto* selector=preview.findChild<QComboBox*>("access-record-selector");
         auto* model=qobject_cast<QStandardItemModel*>(selector->model());assert(model && editor);
         assert(preview.hasDataSource() && root->member("RecordsetType",{}).asNumber()==2 && editor->isReadOnly() && !model->item(0)->isEnabled());
+        auto liveType=root->member("Recordset",{}).object,initialSnapshot=root->member("RecordsetClone",{}).object;
+        assert(liveType->member("Type",{}).asNumber()==4&&initialSnapshot->member("Type",{}).asNumber()==4);
+        auto snapshotClone=liveType->member("Clone",{}).object;
+        assert(snapshotClone->member("Type",{}).asNumber()==4&&!snapshotClone->member("Updatable",{}).truthy());
+        int typeError=0;try{liveType->assign("Type",VbaValue::integer(2));}catch(const VbaRuntimeError& e){typeError=e.number;}assert(typeError==383);
+        typeError=0;try{(void)liveType->member("Type",{VbaValue::integer(0)});}catch(const VbaRuntimeError& e){typeError=e.number;}assert(typeError==450);
+        std::vector<VbaValue> typeArgs;auto typeResult=preview.executeProcedure("CurrentDaoType",typeArgs);
+        assert(typeResult.status==VbaExecutionStatus::Completed&&typeResult.typedReturnValue&&typeResult.typedReturnValue->asNumber()==4);
         root->assign("AllowAdditions",VbaValue::logical(false));root->assign("AllowAdditions",VbaValue::logical(true));
         assert(!model->item(0)->isEnabled() && root->member("Recordset",{}).object->member("RecordCount",{}).asNumber()==2);
         int error=0;try {label->assign("Value",VbaValue::string("bad"));}catch(const VbaRuntimeError& e){error=e.number;}assert(error==2448);
@@ -371,6 +382,10 @@ End Sub
         assert(preview.executeProcedure("EnableDynaset",args).status==VbaExecutionStatus::Completed);
         assert(root->member("RecordsetType",{}).asNumber()==0 && !editor->isReadOnly() && model->item(0)->isEnabled());
         auto oldClone=root->member("RecordsetClone",{}).object;
+        assert(liveType->member("Type",{}).asNumber()==2&&oldClone->member("Type",{}).asNumber()==2&&initialSnapshot->member("Type",{}).asNumber()==4);
+        auto dynasetClone=liveType->member("Clone",{}).object;
+        assert(dynasetClone->member("Type",{}).asNumber()==2&&dynasetClone->member("Updatable",{}).truthy());dynasetClone->member("Close",{});
+        typeResult=preview.executeProcedure("CurrentDaoType",typeArgs);assert(typeResult.status==VbaExecutionStatus::Completed&&typeResult.typedReturnValue&&typeResult.typedReturnValue->asNumber()==2);
         oldClone->member("FindFirst",{VbaValue::string("id=2")});const auto secondBookmark=oldClone->member("Bookmark",{});
         root->assign("RecordsetType",VbaValue::numeric(0));root->assign("Bookmark",secondBookmark);assert(editor->text()=="second");
         oldClone->member("FindFirst",{VbaValue::string("id=1")});root->assign("Bookmark",oldClone->member("Bookmark",{}));
@@ -380,7 +395,9 @@ End Sub
         assert(preview.executeProcedure("EnableSnapshot",args).status==VbaExecutionStatus::Completed);
         assert(root->member("RecordsetType",{}).asNumber()==2 && editor->isReadOnly() && editor->text()=="saved");
         error=0;try {root->assign("Bookmark",secondBookmark);}catch(const VbaRuntimeError& e){error=e.number;}assert(error!=0 && editor->text()=="saved");
-        auto freshClone=root->member("RecordsetClone",{}).object;freshClone->member("FindFirst",{VbaValue::string("id=2")});
+        auto freshClone=root->member("RecordsetClone",{}).object;
+        assert(liveType->member("Type",{}).asNumber()==4&&freshClone->member("Type",{}).asNumber()==4&&oldClone->member("Type",{}).asNumber()==2);
+        freshClone->member("FindFirst",{VbaValue::string("id=2")});
         root->assign("Bookmark",freshClone->member("Bookmark",{}));assert(editor->text()=="second");
 
         assert(query.exec("SELECT label FROM snapshot_probe WHERE id=1") && query.next() && query.value(0).toString()=="saved");query.finish();

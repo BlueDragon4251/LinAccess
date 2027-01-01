@@ -1806,7 +1806,15 @@ std::shared_ptr<linaccess::VbaObject> AccessFormPreview::recordsetSnapshot() {
                 }
             }
         }
-        recordsetSnapshot_=linaccess::makeDaoSnapshot(db_,dataColumns_,dataTypes_,recordRows_,rowIds_,metadataSource,metadataFields);
+        // Preserve the actual saved Access form recordset kind only where
+        // it is independently established. The underlying frozen read
+        // adapter remains frozen; this is DAO Type metadata, not permission
+        // to edit or a new cursor mode. Generic query/host snapshots without
+        // a physical origin continue to report unsupported Type.
+        std::optional<int> reportedType;
+        if(layout_.recordsetType==2)reportedType=4;
+        else if(layout_.recordsetType==0&&directTable_&&!metadataSource.isEmpty())reportedType=2;
+        recordsetSnapshot_=linaccess::makeDaoSnapshot(db_,dataColumns_,dataTypes_,recordRows_,rowIds_,metadataSource,metadataFields,reportedType);
     }
     return recordsetSnapshot_;
 }
