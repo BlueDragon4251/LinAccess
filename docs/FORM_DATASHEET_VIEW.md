@@ -1444,3 +1444,13 @@ independent SQL. A missing match leaves the selection and physical records
 unchanged. This does not enable edits or inserts to read-only queries.
 Live editor search text and exact Windows Access 2003 search-dialog
 behavior remain separate work.
+
+
+Formatted Find in the actual native form datasheet uses the visible
+bound TextBox column’s rendered model display, not its hidden Form View
+widget. The original journal's displayed Currency amount selects the
+matching original row, with its independent database ID checked.
+A separate editable native form searches a locked integer displayed with
+leading zeroes and checks no-match and untouched physical rows. The
+existing search bounds remain in force. Lookup, CheckBox, Null display
+literals and live transient editor behavior are not inferred by this lane.

@@ -8611,15 +8611,37 @@ QString AccessFormPreview::findNextRecord(QString text,QString field,int mode,bo
     if(search->text!=text || search->field!=field || search->mode!=mode || search->sensitive!=caseSensitive || search->direction!=direction || search->formatted!=formatted || search->wildcards!=wildcards || search->formatControl!=formatControl || !linaccess::sameNativeFindValue(search->value,sought)) {
         search->text=text; search->field=field; search->mode=mode; search->sensitive=caseSensitive; search->direction=direction; search->value=sought;search->formatted=formatted;search->wildcards=wildcards;search->formatControl=formatControl;search->advance=false;
     }
-    QVector<int> columns,echoes,decimalPlaces;QStringList masks,controls;QVector<bool> precise;
-    if(formatted) {
+    QVector<int> columns,echoes,decimalPlaces,displayColumns;QStringList masks,controls;QVector<bool> precise;
+    QPointer<FormDatasheetModel> displayed;
+    if(formatted&&self->property("la_form_datasheet_active").toBool()) {
+        auto* grid=self->findChild<QTableView*>("access-form-datasheet",Qt::FindDirectChildrenOnly);
+        if(grid&&grid->isVisible()&&!formDatasheetHasTransientEditor(*grid)) {
+            displayed=dynamic_cast<FormDatasheetModel*>(grid->model());
+            if(displayed) {
+                const auto names=displayed->columnNames();
+                for(int visual=0;visual<grid->horizontalHeader()->count();++visual) {
+                    const int col=grid->horizontalHeader()->logicalIndex(visual);
+                    if(col<0||col>=names.size()||grid->isColumnHidden(col))continue;
+                    const auto definition=std::find_if(self->layout_.controls.cbegin(),self->layout_.controls.cend(),[&](const auto& c){
+                        return c.name==names[col]&&c.type=="TextBox"&&(formatControl.isEmpty()||c.name.compare(formatControl,Qt::CaseInsensitive)==0);
+                    });
+                    if(definition==self->layout_.controls.cend())continue;
+                    const int column=columnIndex(definition->controlSource,self->dataColumns_);
+                    if(column<0||(!field.isEmpty()&&self->dataColumns_[column].compare(field,Qt::CaseInsensitive)!=0)||
+                       linaccess::nativeFindFieldKind(formFindType(column,self->dataColumns_,self->dataTypes_,self->dataColumnTypes_,self->directTable_))==linaccess::NativeFindFieldKind::Unsupported)continue;
+                    columns<<column;displayColumns<<col;controls<<definition->name;
+                }
+            }
+        }
+    }
+    if(formatted&&!displayed) {
         for(const auto& control:self->layout_.controls) {
             const int column=columnIndex(control.controlSource,self->dataColumns_);const auto widget=self->controls_.value(control.name.toCaseFolded());
             if(control.type!="TextBox" || !control.visible || !widget || !widget->isVisibleTo(self.data()) || !qobject_cast<QLineEdit*>(widget.data()) || column<0 || (!field.isEmpty() && self->dataColumns_[column].compare(field,Qt::CaseInsensitive)!=0) || (!formatControl.isEmpty() && control.name.compare(formatControl,Qt::CaseInsensitive)!=0)) continue;
             if(linaccess::nativeFindFieldKind(formFindType(column,self->dataColumns_,self->dataTypes_,self->dataColumnTypes_,self->directTable_))==linaccess::NativeFindFieldKind::Unsupported) continue;
             columns<<column;masks<<control.format;decimalPlaces<<control.decimalPlaces;controls<<control.name;precise<<widget->property("la_format_ever_set").toBool();echoes<<qobject_cast<QLineEdit*>(widget.data())->echoMode();
         }
-    } else for(int column=0;column<self->dataColumns_.size();++column) {
+    } else if(!formatted) for(int column=0;column<self->dataColumns_.size();++column) {
         const auto& name=self->dataColumns_[column];const auto type=formFindType(column,self->dataColumns_,self->dataTypes_,self->dataColumnTypes_,self->directTable_);
         if((field.isEmpty() || name.compare(field,Qt::CaseInsensitive)==0) && (sought ? linaccess::nativeFindSupports(*sought,type) : linaccess::nativeFindTextType(type))) columns<<column;
     }
@@ -8655,15 +8677,24 @@ QString AccessFormPreview::findNextRecord(QString text,QString field,int mode,bo
             }
             if(value.isNull() || (value.metaType().id()==QMetaType::QByteArray && formFindType(column,self->dataColumns_,self->dataTypes_,self->dataColumnTypes_,self->directTable_)!="DECIMAL_EXACT")) continue;
             auto candidate=value.toString();
-            if(formatted) {
+            if(formatted&&displayed) {
+                // Search what the native datasource actually renders in
+                // this visible field, not its hidden Form View widget or
+                // an independently reconstructed numeric format.
+                const auto cell=displayed->index(row,displayColumns[selection]);
+                if(!cell.isValid())continue;
+                candidate=displayed->data(cell,Qt::DisplayRole).toString();
+            } else if(formatted) {
                 const auto type=formFindType(column,self->dataColumns_,self->dataTypes_,self->dataColumnTypes_,self->directTable_);const auto actual=editedValue ? *editedValue : linaccess::qtFieldValue(value,type);
                 if(actual.kind==linaccess::VbaValue::Kind::Null) continue;
                 candidate=!masks[selection].isEmpty() ? QString::fromStdString(linaccess::formatAccessTableNumber(actual,masks[selection].toStdString(),decimalPlaces[selection]).asText()) : precise[selection] && actual.kind==linaccess::VbaValue::Kind::Number ? QString::number(actual.number,'g',std::numeric_limits<double>::max_digits10) : linaccess::qtFieldText(editedValue ? self->boundFieldSqlValue(actual,self->dataColumns_[column],type) : value,type);
             }
             if(formatted) {
                 if(candidate.contains(QChar(0)) || !candidate.isValidUtf16()) throw VbaRuntimeError(3251,"Formatted search cell is not representable");
-                if(echoes[selection]==QLineEdit::NoEcho) candidate.clear();
-                else if(echoes[selection]!=QLineEdit::Normal) candidate=QString(candidate.size(),QChar('*'));
+                if(!displayed) {
+                    if(echoes[selection]==QLineEdit::NoEcho) candidate.clear();
+                    else if(echoes[selection]!=QLineEdit::Normal) candidate=QString(candidate.size(),QChar('*'));
+                }
             }
             const auto cs=caseSensitive ? Qt::CaseSensitive : Qt::CaseInsensitive;
             bool matches=false;

@@ -3345,6 +3345,32 @@ End Sub
     assert(root->item("ID").asNumber()==targetId&&root->member("CurrentRecord",{}).asNumber()==targetRow+1&&grid->currentIndex()==model->index(targetRow,0)&&!preview.hasUnsavedChanges());
     text->setText("linaccess-original-journal-nonmatch-7dfab0f1");next->click();assert(root->item("ID").asNumber()==targetId&&grid->currentIndex()==model->index(targetRow,0)&&!preview.hasUnsavedChanges());
     dialog->reject();
+    // Find a real rendered currency amount as it appears in the original
+    // selected datasheet, with the independent raw ID/amount SQL as oracle.
+    assert(check.exec("SELECT ID, Summe FROM tblJournal ORDER BY ID DESC"));
+    QString wanted;qlonglong wantedId=0;int wantedRow=-1;
+    const auto firstDisplay=model->data(model->index(0,1),Qt::DisplayRole).toString();
+    for(int row=0;check.next();++row) {
+        const auto display=model->data(model->index(row,1),Qt::DisplayRole).toString();
+        if(row>0&&!check.value(1).isNull()&&!display.isEmpty()&&display!=firstDisplay) {
+            assert(!display.contains(QChar(0)));
+            wanted=display;wantedId=check.value(0).toLongLong();wantedRow=row;break;
+        }
+    }
+    check.finish();assert(wantedRow>0);
+    QCoreApplication::sendPostedEvents(nullptr,QEvent::DeferredDelete);
+    QApplication::setActiveWindow(&preview);grid->setFocus();grid->setCurrentIndex(model->index(0,1));QApplication::processEvents();assert(grid->hasFocus());
+    QTest::keyClick(grid,Qt::Key_F,Qt::ControlModifier);QApplication::processEvents();
+    auto* displayDialog=preview.findChild<QDialog*>("access-find-dialog");assert(displayDialog&&displayDialog->isVisible());
+    auto* displayScope=displayDialog->findChild<QComboBox*>("access-find-field");
+    auto* displayMatch=displayDialog->findChild<QComboBox*>("access-find-match");
+    auto* displayFormat=displayDialog->findChild<QCheckBox*>("access-find-formatted");
+    auto* displayQuery=displayDialog->findChild<QLineEdit*>("access-find-text");
+    auto* displayNext=displayDialog->findChild<QPushButton*>("access-find-next");
+    assert(displayScope&&displayMatch&&displayFormat&&displayQuery&&displayNext&&displayScope->currentData().toString()=="Summe");
+    displayFormat->setChecked(true);displayMatch->setCurrentIndex(1);displayQuery->setText(wanted);displayNext->click();QApplication::processEvents();
+    assert(root->item("ID").asNumber()==wantedId&&root->member("CurrentRecord",{}).asNumber()==wantedRow+1&&grid->currentIndex()==model->index(wantedRow,1)&&!preview.hasUnsavedChanges());
+    displayDialog->reject();
     assert(caller.close()&&preview.close());
     std::cout<<"Original ufrmJournal control focus: 59960 rows, separate VBA caller, exact visible fields and hidden ID refusal verified\n";
 }
