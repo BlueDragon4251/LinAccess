@@ -387,7 +387,14 @@ editor click, checkbox or lookup interaction. The active record follows
 the starting field, not the dragged endpoint; the rectangle shrinks or
 extends within visible stored rows and never includes the virtual new
 record. Release preserves the selection for plain-text copy without
-headings, and Escape clears it. The native four-field test and the exact
+headings, and Escape clears it. A single stored-row rectangle in the
+proved writable direct form lane also carries exact native typed values
+and physical field names using the same schema-checked encoder as
+record/column ranges; external text stays cell-only. Multi-row and
+unproved typed rectangles retain their previous plain-text behavior.
+The actual copy/paste test verifies Null versus zero-length text, exact
+Currency, Byte and Date/Time between two native forms. The native
+four-field test and the exact
 original journal regression exercise these actual mouse paths.
 Unselected rectangle initialization, repeated F8 word/field/record/all
 escalation and multi-record rectangle writing remain separate. References:

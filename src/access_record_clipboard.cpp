@@ -41,6 +41,54 @@ QString tabCell(QString value) {
 void AccessFormPreview::copyCurrentRecord() {
     if (recordCommandRunning_) throw VbaRuntimeError(2046,"Copy during record command unavailable");
     auto* datasheet=findChild<QTableView*>("access-form-datasheet",Qt::FindDirectChildrenOnly);
+    const auto encodeTypedRange=[&](QAbstractItemModel* model,const QVector<int>& columns,int first,int last) {
+        if(!model||columns.isEmpty()||columns.size()>255||first<0||last<first||last>=recordRows_.size()||last-first+1>1000)
+            throw VbaRuntimeError(3251,"Typed clipboard range is not proved");
+        checkPhysicalRecordSource();
+        QSqlQuery schema(db_);
+        if(!schema.exec("PRAGMA main.schema_version")||!schema.next()||schema.value(0).toLongLong()!=loadedPhysicalSchemaVersion_)
+            throw VbaRuntimeError(3420,"Clipboard source schema changed");
+        schema.finish();
+        QVector<int> physical;QJsonArray names;QStringList physicalLabels;QSet<int> seen;
+        for(int column:columns) {
+            const auto name=model->headerData(column,Qt::Horizontal,Qt::UserRole).toString();
+            int field=-1;const linaccess::AccessVisualControl* control=nullptr;
+            for(const auto& item:layout_.controls)if(item.name.compare(name,Qt::CaseInsensitive)==0) {
+                if(control)throw VbaRuntimeError(3251,"Ambiguous clipboard control");control=&item;
+            }
+            if(!control||control->type!="TextBox")
+                throw VbaRuntimeError(3251,"Clipboard field binding is not proved");
+            auto binding=control->controlSource.trimmed();
+            if(binding.startsWith('[')&&binding.endsWith(']'))binding=binding.mid(1,binding.size()-2).replace("]]","]");
+            if(binding.isEmpty()||binding.startsWith('='))
+                throw VbaRuntimeError(3251,"Clipboard field binding is not proved");
+            // The visible control name is not necessarily the
+            // physical field name. Resolve its direct ControlSource,
+            // not the attached label or the displayed value.
+            for(int i=0;i<dataColumns_.size();++i) if(dataColumns_[i].compare(binding,Qt::CaseInsensitive)==0) {
+                if(field>=0)throw VbaRuntimeError(3251,"Ambiguous clipboard field");field=i;
+            }
+            if(field<0||seen.contains(field)||dataTypes_.value(dataColumns_[field].toCaseFolded()).isEmpty())
+                throw VbaRuntimeError(3251,"Clipboard physical field is not proved");
+            seen.insert(field);physical.append(field);names.append(dataColumns_[field]);physicalLabels.append(tabCell(dataColumns_[field]));
+        }
+        QJsonArray rows;
+        for(int row=first;row<=last;++row) {
+            if(recordRows_.at(row).size()!=dataColumns_.size())throw VbaRuntimeError(3251,"Clipboard source row changed");
+            QJsonArray cells;
+            for(int field:physical) {
+                auto value=recordRows_.at(row).at(field);
+                const auto type=dataTypes_.value(dataColumns_[field].toCaseFolded());
+                if(!value.isNull()&&type=="DECIMAL_EXACT")
+                    value=QString::fromStdString(linaccess::qtFieldValue(value,type).asText());
+                cells.append(linaccess::nativeGridEncode(value,type));
+            }
+            rows.append(cells);
+        }
+        const auto data=QJsonDocument(QJsonObject{{"version",1},{"fields",names},{"rows",rows},{"form_range",true}}).toJson(QJsonDocument::Compact);
+        if(data.size()>linaccess::nativeGridMimeLimit)throw VbaRuntimeError(3035,"Typed clipboard exceeds its native limit");
+        return std::pair<QByteArray,QStringList>{data,physicalLabels};
+    };
     const bool columnSelected=datasheet&&datasheet->property("la_form_column_anchor").isValid();
     const auto extend=datasheet?datasheet->property("la_form_extend_selection").toMap():QVariantMap{};
     if(extend.value("selected").toBool()) {
@@ -53,6 +101,33 @@ void AccessFormPreview::copyCurrentRecord() {
             if(datasheet->model()->data(cell,Qt::CheckStateRole).isValid())throw VbaRuntimeError(3251,"Unsupported Extend clipboard field");
             return datasheet->model()->data(cell,Qt::DisplayRole).toString();
         });
+        // Preserve the plain cell-only clipboard for all rectangles.
+        // On a single stored row of a proved direct writable form, also
+        // attach the exact native field values so a matching rectangle
+        // paste can preserve Null, empty text and Currency units.
+        if(property("la_form_column_range_capable").toBool()&&linaccess::nativeFormColumnRangeEventFree(layout_)&&directTable_)try {
+            auto* model=datasheet->model();auto* selection=datasheet->selectionModel();
+            if(!model||!selection)throw VbaRuntimeError(3251,"No visible source selection");
+            const auto selected=selection->selectedIndexes();
+            if(selected.isEmpty()||selected.size()>255)throw VbaRuntimeError(3251,"Unproved single-row clipboard selection");
+            const int row=selected.front().row();
+            if(row<0||row>=recordRows_.size()||row>=rowIds_.size()||rowIds_.value(row).isNull())
+                throw VbaRuntimeError(3251,"Unproved stored clipboard row");
+            for(const auto& cell:selected)if(cell.row()!=row||datasheet->isColumnHidden(cell.column()))
+                throw VbaRuntimeError(3251,"Clipboard rectangle contains other rows or hidden fields");
+            QVector<int> columns;
+            for(int visual=0;visual<datasheet->horizontalHeader()->count();++visual) {
+                const int column=datasheet->horizontalHeader()->logicalIndex(visual);
+                if(!datasheet->isColumnHidden(column)&&selection->isSelected(model->index(row,column)))columns.append(column);
+            }
+            if(columns.size()!=selected.size())throw VbaRuntimeError(3251,"Unproved single-row clipboard fields");
+            const auto [data,labels]=encodeTypedRange(model,columns,row,row);
+            auto* mime=new QMimeData;mime->setText(text);mime->setData(linaccess::nativeGridMime,data);
+            QApplication::clipboard()->setMimeData(mime);return;
+        }catch(const VbaRuntimeError&) {
+            // Keep the already proved displayed text when native physical
+            // typing is unavailable or the range spans multiple rows.
+        }
         QApplication::clipboard()->setText(text);return;
     }
     if (!recordSelected_&&!columnSelected) {
@@ -118,49 +193,7 @@ void AccessFormPreview::copyCurrentRecord() {
         if(typedRange&&directTable_&&!dataTruncated_&&
             last-first+1<=1000&&columns.size()<=255) {
             try {
-                checkPhysicalRecordSource();
-                QSqlQuery schema(db_);
-                if(!schema.exec("PRAGMA main.schema_version")||!schema.next()||schema.value(0).toLongLong()!=loadedPhysicalSchemaVersion_)
-                    throw VbaRuntimeError(3420,"Clipboard source schema changed");
-                schema.finish();
-                QVector<int> physical;QJsonArray names;QStringList physicalLabels;QSet<int> seen;
-                for(int column:columns) {
-                    const auto name=model->headerData(column,Qt::Horizontal,Qt::UserRole).toString();
-                    int field=-1;const linaccess::AccessVisualControl* control=nullptr;
-                    for(const auto& item:layout_.controls)if(item.name.compare(name,Qt::CaseInsensitive)==0) {
-                        if(control)throw VbaRuntimeError(3251,"Ambiguous clipboard control");control=&item;
-                    }
-                    if(!control||control->type!="TextBox")
-                        throw VbaRuntimeError(3251,"Clipboard field binding is not proved");
-                    auto binding=control->controlSource.trimmed();
-                    if(binding.startsWith('[')&&binding.endsWith(']'))binding=binding.mid(1,binding.size()-2).replace("]]","]");
-                    if(binding.isEmpty()||binding.startsWith('='))
-                        throw VbaRuntimeError(3251,"Clipboard field binding is not proved");
-                    // The visible control name is not necessarily the
-                    // physical field name. Resolve its direct ControlSource,
-                    // not the attached label or the displayed value.
-                    for(int i=0;i<dataColumns_.size();++i) if(dataColumns_[i].compare(binding,Qt::CaseInsensitive)==0) {
-                        if(field>=0)throw VbaRuntimeError(3251,"Ambiguous clipboard field");field=i;
-                    }
-                    if(field<0||seen.contains(field)||dataTypes_.value(dataColumns_[field].toCaseFolded()).isEmpty())
-                        throw VbaRuntimeError(3251,"Clipboard physical field is not proved");
-                    seen.insert(field);physical.append(field);names.append(dataColumns_[field]);physicalLabels.append(tabCell(dataColumns_[field]));
-                }
-                QJsonArray rows;
-                for(int row=first;row<=last;++row) {
-                    if(recordRows_.at(row).size()!=dataColumns_.size())throw VbaRuntimeError(3251,"Clipboard source row changed");
-                    QJsonArray cells;
-                    for(int field:physical) {
-                        auto value=recordRows_.at(row).at(field);
-                        const auto type=dataTypes_.value(dataColumns_[field].toCaseFolded());
-                        if(!value.isNull()&&type=="DECIMAL_EXACT")
-                            value=QString::fromStdString(linaccess::qtFieldValue(value,type).asText());
-                        cells.append(linaccess::nativeGridEncode(value,type));
-                    }
-                    rows.append(cells);
-                }
-                const auto data=QJsonDocument(QJsonObject{{"version",1},{"fields",names},{"rows",rows},{"form_range",true}}).toJson(QJsonDocument::Compact);
-                if(data.size()>linaccess::nativeGridMimeLimit)throw VbaRuntimeError(3035,"Typed clipboard exceeds its native limit");
+                const auto [data,physicalLabels]=encodeTypedRange(model,columns,first,last);
                 const auto namedText=physicalLabels.join('\t')+text.mid(labels.join('\t').size());
                 if(namedText.size()>4*1024*1024)throw VbaRuntimeError(3035,"Named clipboard text exceeds its native limit");
                 auto* mime=new QMimeData;mime->setText(namedText);mime->setData(linaccess::nativeGridMime,data);
