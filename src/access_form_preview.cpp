@@ -10709,7 +10709,7 @@ void AccessFormPreview::runFormTextFilterCommand(int command,QLineEdit* editor) 
     ++nativeExecutionDepth();const auto executing=qScopeGuard([]{--nativeExecutionDepth();disposeClosedForms();});
     if(command==99){runFormAdvancedCriteria(editor);return;}
     if(command==207) {
-        using linaccess::VbaRuntimeError;using linaccess::VbaValue;
+        using namespace linaccess;
         // Filter can legitimately hide or disable the focused control.
         // Observe the actual source and current record independently of
         // that presentation change, while retaining the clean overlay.
@@ -10775,7 +10775,59 @@ void AccessFormPreview::runFormTextFilterCommand(int command,QLineEdit* editor) 
         }
         const auto saved=initialFilter.trimmed().isEmpty()?QVariantList{}:priorCriteria.value("rows").toList();
         const bool boundApply=!layout_.events.value("onapplyfilter").trimmed().isEmpty();
-        const auto result=linaccess::nativeFilterCriteriaWindow(this,formName_,surfaceSize,fields,labels,saved,boundApply);
+        // Direct physical sources share the actual saved-query store. Keep
+        // the proposed sort separate until Apply; closing the draft must
+        // not reorder the live form.
+        QVector<NativeAdvancedFilterField> advancedFields;
+        for(int col=0;col<dataColumns_.size();++col) {
+            const auto field=dataColumns_[col],type=formFindType(col,dataColumns_,dataTypes_,dataColumnTypes_,true).toUpper();
+            if(std::count_if(dataColumns_.cbegin(),dataColumns_.cend(),[&](const auto& other){return other.compare(field,Qt::CaseInsensitive)==0;})==1&&nativeFindFieldKind(type)!=NativeFindFieldKind::Unsupported)
+                advancedFields.append({field,col,nativeCriteriaDaoType(type),true});
+        }
+        const auto currentSort=[&] {
+            QVector<QPair<int,Qt::SortOrder>> keys;if(!orderByOn_||orderBy_.trimmed().isEmpty())return keys;
+            QStringList names;auto text=accessOrderByClause(orderBy_,dataColumns_,accessDirectOrderQualifier(db_,layout_.recordSource.trimmed(),dataColumns_),&names);
+            if(!text.startsWith(" ORDER BY "))throw VbaRuntimeError(3251,"Form sort unavailable");
+            text.remove(0,10);
+            for(int i=0;i<names.size();++i) {
+                const auto prefix=sqlIdentifier(names[i]);if(!text.startsWith(prefix))throw VbaRuntimeError(3251,"Form sort field cannot be represented");
+                text.remove(0,prefix.size());auto direction=Qt::AscendingOrder;
+                if(text.startsWith(" DESC")){direction=Qt::DescendingOrder;text.remove(0,5);}else if(text.startsWith(" ASC"))text.remove(0,4);
+                const auto physical=columnIndex(names[i],dataColumns_);if(physical<0)throw VbaRuntimeError(3420,"Form sort field changed");
+                keys.append({physical,direction});if(i+1<names.size()){if(!text.startsWith(','))throw VbaRuntimeError(3251,"Form order list unavailable");text.remove(0,1);}
+            }
+            if(!text.isEmpty())throw VbaRuntimeError(3251,"Unexpected form sort suffix");return keys;
+        };
+        std::optional<QVector<QPair<int,Qt::SortOrder>>> pendingSort;std::unique_ptr<NativeAdvancedTableQueryStore> store;NativeCriteriaIO io;bool savedAny=false;
+        QPointer<QWidget> projectOwner;for(auto* parent=parentWidget();parent;parent=parent->parentWidget())if(qobject_cast<QMainWindow*>(parent)){projectOwner=parent;break;}
+        const bool hadOwner=bool(projectOwner);const auto generation=projectOwner?projectOwner->property("la_project_generation"):QVariant{};
+        const auto proveQuery=[&] {
+            QSqlQuery liveSchema(db_);if(activePreviewDocument()!=this||capture()!=initial||
+               (hadOwner&&(!projectOwner||projectOwner->property("la_project_generation")!=generation))||
+               !liveSchema.exec("PRAGMA main.schema_version")||!liveSchema.next()||liveSchema.value(0).toLongLong()!=loadedPhysicalSchemaVersion_)
+                throw VbaRuntimeError(3420,"Filter By Form query source changed");
+        };
+        QSqlQuery schema(db_);schema.prepare("SELECT sql FROM main.sqlite_schema WHERE type='table' AND name=? COLLATE NOCASE");schema.addBindValue(physicalFormTable_);
+        if(schema.exec()&&schema.next()) {
+            const auto schemaText=schema.value(0).toString();schema.finish();QStringList physicalFields;const auto physical=db_.record(physicalFormTable_);
+            for(int i=0;i<physical.count();++i)physicalFields.append(physical.fieldName(i));
+            if(physicalFields==dataColumns_&&!advancedFields.isEmpty()) {
+                store=std::make_unique<NativeAdvancedTableQueryStore>(db_,physicalFormTable_,schemaText,physicalFields,advancedFields,proveQuery);
+                io.save=[&](QWidget* dialog,const NativeCriteriaWindowResult& draft){
+                    const auto advanced=advancedFromCriteriaRows(advancedFields,fields,draft.rows,pendingSort?*pendingSort:currentSort());
+                    const bool wrote=store->save(dialog,advanced);savedAny|=wrote;return wrote;
+                };
+                io.load=[&](QWidget* dialog)->std::optional<QVariantList>{
+                    const auto entries=store->load(dialog);if(!entries)return std::nullopt;
+                    const auto advanced=compileNativeAdvancedColumns(advancedFields,*entries);
+                    const auto rows=criteriaRowsFromAdvanced(advanced,fields);
+                    pendingSort=advanced.sort;return rows;
+                };
+            }
+        }
+        const auto result=linaccess::nativeFilterCriteriaWindow(this,formName_,surfaceSize,fields,labels,saved,boundApply,io);
+        if(savedAny&&projectOwner&&projectOwner->property("la_project_generation")==generation)
+            (void)QMetaObject::invokeMethod(projectOwner,"refreshNativeQueryCatalog",Qt::DirectConnection,Q_ARG(QString,db_.connectionName()),Q_ARG(QString,db_.databaseName()));
         const auto proposed=result.filter;const auto accepted=result.rows;
         if(activePreviewDocument()!=this||capture()!=initial)throw VbaRuntimeError(3420,"Filter By Form source changed");
         if(!result.applied) {
@@ -10786,8 +10838,16 @@ void AccessFormPreview::runFormTextFilterCommand(int command,QLineEdit* editor) 
             }
             return;
         }
-        const auto actual=boundApply?prepareUserFilterEvent(proposed,proposed.isEmpty()?0:1,capture):proposed;
-        setFilterState(actual,!actual.isEmpty());setProperty("la_form_removed_filter_sort",QVariant{});
+        const auto actual=boundApply?prepareUserFilterEvent(proposed,proposed.isEmpty()&&(!pendingSort||pendingSort->isEmpty())?0:1,capture):proposed;
+        if(pendingSort) {
+            QStringList terms;for(const auto key:*pendingSort){
+                auto field=dataColumns_.value(key.first);if(field.isEmpty())throw VbaRuntimeError(3420,"Loaded form sort field changed");field.replace(']',"]]");
+                terms.append("["+field+"]"+(key.second==Qt::DescendingOrder?" DESC":" ASC"));
+            }
+            const auto order=terms.join(", ");
+            changeFormDatasheetFilterSort(!actual.isEmpty(),!order.isEmpty(),actual.isEmpty(),editor,actual,order);
+        } else setFilterState(actual,!actual.isEmpty());
+        setProperty("la_form_removed_filter_sort",QVariant{});
         if(sheet&&!closed_&&!openCancelled_&&currentRecordIndex_>0&&!selected.isEmpty())
             if(auto* live=dynamic_cast<FormDatasheetModel*>(sheet->model())) {const int column=live->columnNames().indexOf(selected);if(column>=0&&!sheet->isColumnHidden(column)){const auto cell=live->index(currentRecordIndex_-1,column);if(cell.isValid()){sheet->setCurrentIndex(cell);sheet->scrollTo(cell);}}}
         if(actual==proposed)setProperty("la_filter_by_form_state",QVariantMap{{"filter",proposed},{"source",layout_.recordSource},{"schema",loadedPhysicalSchemaVersion_},{"rows",accepted}});

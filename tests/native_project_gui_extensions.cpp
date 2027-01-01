@@ -604,6 +604,54 @@ End
     assert(view->model()->index(0,0).data().toInt()==2&&view->model()->index(1,0).data().toInt()==1&&digest()==before);
     commands->member("Close",{VbaValue::integer(1),VbaValue::string("Advanced form saved")});
     phase("advanced filter in ordinary direct normal/datasheet forms and saved query");
+    auto shapeSource=normalSource;
+    const QByteArray shapeControls=R"FORM(Begin TextBox
+Name ="money"
+ControlSource ="money"
+ColumnOrder =3
+ColumnWidth =1800
+Top =1000
+Width =3000
+Height =400
+End
+Begin TextBox
+Name ="id"
+ControlSource ="id"
+ColumnOrder =4
+ColumnWidth =1800
+Top =1500
+Width =3000
+Height =400
+End
+)FORM";
+    shapeSource.insert(shapeSource.indexOf("Begin TextBox"),shapeControls);
+    for(bool datasheet:{false,true}) {
+        auto actualSource=shapeSource;if(datasheet)actualSource.replace("DefaultView =0","DefaultView =2");
+        AccessFormPreview shaped(datasheet?"Shaped saved filter datasheet":"Shaped saved filter normal",actualSource,{},db,&window);shaped.show();QApplication::setActiveWindow(&shaped);QApplication::processEvents();
+        auto root=makePreviewFormObject(shaped);auto cmds=makePreviewApplicationObject(shaped)->member("DoCmd",{}).object;
+        auto* table=shaped.findChild<QTableView*>("access-form-datasheet");auto* edit=shaped.findChild<QLineEdit*>("access-control-money");
+        if(datasheet){assert(table&&table->isVisible());int column=-1;for(int i=0;i<table->model()->columnCount();++i)if(table->model()->headerData(i,Qt::Horizontal).toString().compare("money",Qt::CaseInsensitive)==0)column=i;assert(column>=0);table->setCurrentIndex(table->model()->index(0,column));table->setFocus();}
+        else{assert(edit&&edit->isVisible());edit->setFocus();edit->deselect();}QApplication::processEvents();
+        const auto count=[&]{return root->member("RecordsetClone",{}).object->member("RecordCount",{}).asNumber();};assert(count()==3);
+        QTimer::singleShot(0,&window,[&,datasheet]{auto* dialog=qobject_cast<QDialog*>(QApplication::activeModalWidget());assert(dialog&&dialog->objectName()=="access-filter-by-form");
+            auto* loadQuery=dialog->findChild<QPushButton*>("filter-by-form-load-query");auto* saveQuery=dialog->findChild<QPushButton*>("filter-by-form-save-query");assert(loadQuery&&saveQuery);
+            QTimer::singleShot(0,&window,[&,datasheet]{auto* prompt=qobject_cast<QInputDialog*>(QApplication::activeModalWidget());assert(prompt);const QString name=datasheet?"Form shaped saved":"Advanced form saved";assert(prompt->comboBoxItems().contains(name));prompt->setTextValue(name);prompt->accept();});
+            loadQuery->click();auto* tabs=dialog->findChild<QTabWidget*>("access-filter-by-form-tabs");
+            assert(tabs&&tabs->widget(0)->findChild<QLineEdit*>("access-filter-by-form-money")->text()==">1.2345"&&tabs->widget(1)->findChild<QLineEdit*>("access-filter-by-form-id")->text()=="1"&&count()==3);
+            if(!datasheet) {
+                QTimer::singleShot(0,&window,[&]{auto* prompt=qobject_cast<QInputDialog*>(QApplication::activeModalWidget());assert(prompt);prompt->setTextValue("Form shaped saved");prompt->accept();});
+                saveQuery->click();assert(accessQuerySource(db,"Form shaped saved").contains("ORDER BY")&&count()==3&&digest()==before);
+            }
+            dialog->findChild<QPushButton*>("access-filter-by-form-apply")->click();
+        });cmds->member("RunCommand",{VbaValue::integer(207)});
+        assert(count()==2&&root->member("FilterOn",{}).truthy()&&root->member("OrderByOn",{}).truthy());
+        cmds->member("RunCommand",{VbaValue::integer(67)});assert(root->item("id").asNumber()==2&&!shaped.hasUnsavedChanges()&&shaped.close()&&digest()==before);
+    }
+    commands->member("OpenQuery",{VbaValue::string("Form shaped saved"),VbaValue::integer(0),VbaValue::integer(2)});
+    page=tabs->currentWidget();view=page->findChild<QTableView*>("native-query-view");assert(view&&view->model()->columnCount()==7&&view->model()->rowCount()==2);
+    assert(view->model()->index(0,0).data().toInt()==2&&view->model()->index(1,0).data().toInt()==1&&digest()==before);
+    commands->member("Close",{VbaValue::integer(1),VbaValue::string("Form shaped saved")});
+    phase("form-shaped criteria query save and cross-load");
     // Event-bound form windows: Access 2003 explicitly uses FilterType=1,
     // ApplyType=2 on close, and exposes the draft predicate before applying.
     const QByteArray eventCode=R"VBA(Sub Form_Filter(Cancel As Integer, FilterType As Integer)
