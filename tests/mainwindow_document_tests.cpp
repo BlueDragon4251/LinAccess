@@ -6768,11 +6768,14 @@ int main(int argc,char** argv) {
     phase("datasheet editing and navigation");
     exerciseDateDefaultBuffers();
     exerciseCalculatedTableDefaultBuffers();
+    phase("date and calculated default buffers");
     exerciseScalarRelationDesigner(window,5);
     exerciseScalarRelationDesigner(window,6);
     exerciseScalarRelationDesigner(window,8);
     exerciseScalarRelationDesigner(window,20);
+    phase("scalar relation designer cases");
     exerciseStoredForm(window,db);
+    phase("stored form layouts and controls");
     exerciseStoredReport(window,db);phase("before-table-wizard");
     {
         QTimer::singleShot(0,&window,[&] {

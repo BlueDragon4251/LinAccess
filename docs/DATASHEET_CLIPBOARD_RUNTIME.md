@@ -110,3 +110,14 @@ formatting remain open. Main-window/Currency checks pass 2/2 (2.60 s); the rebui
 complete suite passes 48/48 (88.41 s). Debian payload/permissions/Build-ID/pinned
 SQLite checks and all four original fixture hashes pass. GUI-free core remains
 checked 1/1 (1.53 s), with subsequent Qt-only changes.
+
+## Regional date and time entry (2027-01-01)
+
+Native table datasheets and editable physical query projections now share the
+checked numeric regional date-plus-time conversion already used by native form
+datasheets. Austrian day-month-year and US month-day-year entries followed by
+a 24-hour time (optional seconds) are validated and converted to canonical
+stored Date/Time values. Invalid dates or times do not create a pending edit.
+The native Qt clipboard and Save Record path was exercised through both a
+table and an editable aliased query, including the unchanged adjacent field.
+This is a scoped native test, not a new Access 2003 reference measurement.

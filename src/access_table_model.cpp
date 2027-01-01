@@ -112,6 +112,7 @@ QVariant AccessTableModel::checkedColumnInput(int column,const QVariant& input) 
     }
     if(type.contains("DATE",Qt::CaseInsensitive) && input.metaType().id()==QMetaType::QString) {
         if(const auto date=numericShortDateEntry(input.toString(),QLocale()))return checkedInput(type,*date);
+        if(const auto dateTime=numericRegionalDateTimeEntry(input.toString(),QLocale()))return checkedInput(type,*dateTime);
     }
     if(type!="DECIMAL_EXACT") return checkedInput(type,input);
     const auto shape=decimalTypes_.constFind(record().fieldName(column).toCaseFolded());if(shape==decimalTypes_.cend()) throw VbaRuntimeError(3251,"Decimal column write context is not proven");

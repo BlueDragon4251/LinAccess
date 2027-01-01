@@ -1,3 +1,6 @@
+#include <QScopeGuard>
+#include <QLocale>
+#include <QClipboard>
 #include "execution_capabilities.hpp"
 #include "native_project_gui_extensions.hpp"
 #include "native_schema_editor.hpp"
@@ -983,6 +986,44 @@ void testNativeActivePhysicalDefaultKeys(MainWindow& window,QSqlDatabase db) {
     assert(q.exec("DELETE FROM _la_objects WHERE kind='query' AND name='ActiveDefaultKeyProjection'"));assert(q.exec("DROP TABLE default_key_active"));q.finish();
 }
 
+
+void testNativeRegionalDateTimePaste(MainWindow& window,QSqlDatabase db) {
+    using namespace linaccess;
+    const auto previousLocale=QLocale();
+    const auto restore=qScopeGuard([&]{QLocale::setDefault(previousLocale);});
+    QSqlQuery q(db);assert(q.exec("CREATE TABLE regional_datetime_ui(ID INTEGER PRIMARY KEY,Stamp DATETIME,Label TEXT)"));
+    assert(q.exec("INSERT INTO regional_datetime_ui VALUES(1,'2026-12-31 13:15:00','keep')"));q.finish();
+    q.prepare("INSERT INTO _la_objects(kind,name,definition) VALUES('query',?,?)");q.addBindValue("RegionalDateTimeProjection");
+    q.addBindValue(QJsonDocument(QJsonObject{{"sql","SELECT Stamp AS [Moment], ID, Label FROM regional_datetime_ui ORDER BY ID"}}).toJson(QJsonDocument::Compact));assert(q.exec());q.finish();
+    NativeStandardModuleHost host(&window,db,[] {});auto commands=host.applicationObject()->member("DoCmd",{}).object;
+    auto* tabs=window.findChild<QTabWidget*>();assert(tabs);
+    const auto physical=[&]{assert(q.exec("SELECT Stamp,Label FROM regional_datetime_ui WHERE ID=1")&&q.next()&&q.value(1).toString()=="keep");const auto value=q.value(0).toString();q.finish();return value;};
+    for(bool projection:{false,true}) {
+        if(projection)commands->member("OpenQuery",{VbaValue::string("RegionalDateTimeProjection"),VbaValue::integer(0),VbaValue::integer(1)});
+        else commands->member("OpenTable",{VbaValue::string("regional_datetime_ui")});
+        auto* grid=dynamic_cast<AccessTableView*>(tabs->currentWidget()->findChild<QTableView*>());auto* model=grid?qobject_cast<AccessTableModel*>(grid->model()):nullptr;assert(grid&&model);
+        const auto select=[&]{
+            int row=-1;for(int i=0;i<model->rowCount();++i)if(model->record(i).value("ID").toInt()==1){row=i;break;}
+            const int column=model->fieldIndex("Stamp");assert(row>=0&&column>=0&&!grid->isColumnHidden(column));
+            const auto cell=model->index(row,column);QApplication::setActiveWindow(&window);grid->setCurrentIndex(cell);grid->setFocus();QApplication::processEvents();return cell;};
+        const auto paste=[&](QString text){QApplication::clipboard()->setText(text);QTest::keyClick(grid,Qt::Key_V,Qt::ControlModifier);QApplication::processEvents();};
+        QLocale::setDefault(QLocale(QLocale::German,QLocale::Austria));
+        auto cell=select();paste("30.12.2026 14:25:36");
+        assert(model->data(cell,Qt::EditRole).toString()=="2026-12-30 14:25:36"&&physical()=="2026-12-31 13:15:00"&&model->hasPendingRecord(cell.row()));
+        commands->member("RunCommand",{VbaValue::integer(97)});assert(!model->isDirty()&&physical()=="2026-12-30 14:25:36");
+        QLocale::setDefault(QLocale(QLocale::English,QLocale::UnitedStates));
+        cell=select();paste("12/29/2026 08:09");
+        assert(model->data(cell,Qt::EditRole).toString()=="2026-12-29 08:09:00"&&physical()=="2026-12-30 14:25:36");
+        commands->member("RunCommand",{VbaValue::integer(97)});assert(!model->isDirty()&&physical()=="2026-12-29 08:09:00");
+        cell=select();paste("02/31/2026 13:01:00");assert(!model->isDirty()&&physical()=="2026-12-29 08:09:00");
+        paste("12/29/2026 24:10:00");assert(!model->isDirty()&&physical()=="2026-12-29 08:09:00");
+        commands->member("Close",{VbaValue::integer(projection?1:0),VbaValue::string(projection?"RegionalDateTimeProjection":"regional_datetime_ui"),VbaValue::integer(2)});
+        if(!projection){assert(q.exec("UPDATE regional_datetime_ui SET Stamp='2026-12-31 13:15:00' WHERE ID=1"));q.finish();}
+    }
+    assert(q.exec("DELETE FROM _la_objects WHERE kind='query' AND name='RegionalDateTimeProjection'"));
+    assert(q.exec("DROP TABLE regional_datetime_ui"));q.finish();
+}
+
 void testNativeProjectGuiExtensions(MainWindow& window,QSqlDatabase db,const std::function<void(const char*)>& phase) {
     testNativeFocusedRequery(window,db);
     testNativeDataFieldFocus(window,db);
@@ -992,6 +1033,7 @@ void testNativeProjectGuiExtensions(MainWindow& window,QSqlDatabase db,const std
     testNativeGeneratedEnterBehavior(window,db);
     testNativePhysicalDefaultKeys(window,db);
     testNativeActivePhysicalDefaultKeys(window,db);
+    testNativeRegionalDateTimePaste(window,db);phase("native regional datetime paste");
     testNativeRepaintObject(window,db);
     testNativeSetValueDoubleEvaluation(window,db);
     testNativeFormRecordFields(window,db);
