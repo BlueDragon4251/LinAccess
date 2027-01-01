@@ -2093,6 +2093,19 @@ End Sub)VBA";
                 assert(query.exec("DELETE FROM native_numeric_intervals WHERE id=64"));query.finish();
             }
         }
+        // Preserve the full Decimal value through formatted Min and Last,
+        // including a distinction below binary Double precision.
+        for(const auto& expression:{QString("=Min([precise])"),QString("=Last([precise])")}) {
+            QJsonObject definition{{"sql","SELECT id,precise FROM native_numeric_intervals WHERE id IN (2,4) ORDER BY id DESC"},
+                {"footer_expression",expression},{"footer_format","0.00000000000000000000000000"}};
+            const auto packet=linaccess::nativeStoredReport("Exact decimal footer",definition,db);
+            AccessFormPreview report(packet.name,packet.layout,packet.code,db,nullptr,false,{}, {},0,-1,packet.recordSource);
+            const auto value=makePreviewControlsObject(report)->member("Item",{VbaValue::string("native_report_summary")}).object->member("Value",{});
+            assert(value.kind==VbaValue::Kind::Decimal&&value.asText()=="9.99999999999999999999999999");
+            const auto pdf=output.filePath("exact-decimal-footer.pdf");assert(report.exportReportPdf(pdf));
+            if(!textTool.isEmpty()){QProcess text;text.start(textTool,{"-layout",pdf,"-"});assert(text.waitForFinished(10000)&&text.exitCode()==0);assert(QString::fromUtf8(text.readAllStandardOutput()).contains("9.99999999999999999999999999"));}
+            assert(report.close());
+        }
         assert(query.exec("DELETE FROM _la_table_schema WHERE table_name='native_numeric_intervals'") && query.exec("DROP TABLE native_numeric_intervals"));query.finish();
         // Week grouping has an explicitly documented Sunday-Saturday origin
         // only with US DateGrouping. Locale/unproven and multiweek cases do
@@ -2796,6 +2809,35 @@ End)GROWING";
         for(const auto& expression:{QString("=Count(*)"),QString("=Sum([grp])")}) {auto invalid=footerDefinition;auto groups=invalid["groups"].toArray();auto group=groups[0].toObject();group["footer_expression"]=expression;groups[0]=group;invalid["groups"]=groups;int error=0;try{(void)linaccess::nativeStoredReport("Invalid cumulative footer",invalid,db);}catch(const linaccess::VbaRuntimeError& e){error=e.number;}assert(error==3251);}
         {auto invalid=footerDefinition;auto groups=invalid["groups"].toArray();auto group=groups[0].toObject();group["footer_format"]="[unsupported format]";groups[0]=group;invalid["groups"]=groups;int error=0;try{(void)linaccess::nativeStoredReport("Invalid footer format",invalid,db);}catch(const linaccess::VbaRuntimeError& e){error=e.number;}assert(error!=0);}
         assert(query.exec("DROP TABLE native_footer_money"));query.finish();
+
+        // Direct-field aggregate formats through actual stored report source,
+        // distinct result types, nullable observations and real PDF export.
+        assert(query.exec("CREATE TABLE native_footer_values(id INTEGER,measure DOUBLE,amount CURRENCY_TICKS,stamp DATETIME,title TEXT,flag BOOLEAN)"));
+        assert(query.exec("INSERT INTO native_footer_values VALUES(1,2,12345,'2026-01-02 12:00:00','alpha',-1),(2,4,-67890,'2026-02-03 15:00:00','beta',0),(3,NULL,NULL,NULL,NULL,NULL)"));query.finish();
+        const QString typedSql="SELECT id,measure,amount,stamp,title,flag FROM native_footer_values ORDER BY id";
+        struct FooterCase{QString expression,format,display;};
+        const QVector<FooterCase> cases{{"=Count([title])","0000","0002"},{"=Avg([measure])","0.0000","3.0000"},
+            {"=Var([measure])","0.0000","2.0000"},{"=VarP([measure])","0.0000","1.0000"},
+            {"=StDev([measure])","0.0000","1.4142"},{"=StDevP([measure])","0.0000","1.0000"},
+            {"=Min([amount])","0.000000","-6.789000"},{"=Max([stamp])","yyyy-mm-dd hh:nn","2026-02-03 15:00"},
+            {"=First([title])",">","ALPHA"},{"=First([flag])","Yes/No","Yes"},{"=Last([id])","0000","0003"}};
+        const auto oldLocale=QLocale();QLocale::setDefault(QLocale::c());
+        for(int i=0;i<cases.size();++i) {
+            const auto& item=cases[i];QJsonObject definition{{"sql",typedSql},{"footer_expression",item.expression},{"footer_format",item.format}};
+            const auto packet=linaccess::nativeStoredReport("Formatted aggregate "+QString::number(i),definition,db);
+            const auto layout=linaccess::parseAccessFormLayout(QString::fromUtf8(packet.layout));bool found=false;
+            for(const auto& control:layout.controls)if(control.name=="native_report_summary"){assert(control.controlSource==item.expression&&control.format==item.format);found=true;}assert(found);
+            AccessFormPreview formattedReport(packet.name,packet.layout,packet.code,db,nullptr,false,{}, {},0,-1,packet.recordSource);
+            const auto file=output.filePath("footer-type-"+QString::number(i)+".pdf");assert(formattedReport.hasDataSource()&&formattedReport.exportReportPdf(file));
+            if(!reader.isEmpty()){QProcess text;text.start(reader,{"-layout",file,"-"});assert(text.waitForFinished(10000)&&text.exitCode()==0);assert(QString::fromUtf8(text.readAllStandardOutput()).contains(item.display));}
+            assert(formattedReport.close());
+        }
+        QLocale::setDefault(oldLocale);
+        for(const auto& expression:{QString("=Avg([amount])"),QString("=Min([title])"),QString("=Count([missing])"),QString("=Sum(*)")}){
+            QJsonObject invalid{{"sql",typedSql},{"footer_expression",expression},{"footer_format","0.0000"}};int error=0;
+            try{(void)linaccess::nativeStoredReport("Unsupported aggregate format",invalid,db);}catch(const linaccess::VbaRuntimeError& e){error=e.number;}assert(error==3251);
+        }
+        assert(query.exec("DROP TABLE native_footer_values"));query.finish();
 
         for(const auto& type:{QByteArray("BreakLevel"),QByteArray("breaklevel"),QByteArray("GroupLevel"),QByteArray("BreakHeader"),QByteArray("BreakFooter")}) {
             auto groupedSource=pagedSource;groupedSource.replace("Begin Report\n","Begin Report\nBegin "+type+"\nControlSource =\"id\"\nEnd\n");

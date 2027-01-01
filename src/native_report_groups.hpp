@@ -42,13 +42,33 @@ inline QString nativeReportFooterFormat(const QJsonValue& value,const QString& e
     if(!value.isString())throw VbaRuntimeError(5,"Invalid report footer format");
     const auto mask=value.toString();if(mask.isEmpty())return {};
     if(mask.toUtf8().size()>1024 || !mask.isValidUtf16() || mask.contains(QChar::Null) || mask.contains('\n') || mask.contains('\r'))throw VbaRuntimeError(5,"Invalid report footer format length");
-    const int column=nativeReportFooterSumColumn(expression,columns,types);
-    static const QRegularExpression count(R"(^=\s*Count\s*\(\s*\*\s*\)\s*$)",QRegularExpression::CaseInsensitiveOption);
-    if(column<0 && !count.match(expression.trimmed()).hasMatch())throw VbaRuntimeError(3251,"Footer format requires a proven numeric Sum([field]) or Count(*)");
+    static const QRegularExpression aggregate(R"(^=\s*(Count|Sum|Avg|Min|Max|Var|VarP|StDev|StDevP|First|Last)\s*\(\s*(?:\[([^\[\]]+)\]|(\*))\s*\)\s*$)",QRegularExpression::CaseInsensitiveOption);
+    const auto match=aggregate.match(expression.trimmed());
+    if(!match.hasMatch())throw VbaRuntimeError(3251,"Footer format requires a proven direct-field aggregate");
+    const auto function=match.captured(1).toCaseFolded();int column=-1;
+    if(!match.captured(3).isEmpty()) {
+        if(function!="count")throw VbaRuntimeError(3251,"Only Count accepts all records");
+    } else {
+        for(int i=0;i<columns.size();++i)if(columns[i].compare(match.captured(2),Qt::CaseInsensitive)==0){
+            if(column>=0)throw VbaRuntimeError(3251,"Ambiguous footer aggregate field");column=i;
+        }
+        if(column<0)throw VbaRuntimeError(3251,"Footer aggregate field unavailable");
+    }
     const auto type=types.value(column).trimmed().toUpper();std::vector<VbaValue> samples;
-    if(type=="CURRENCY_TICKS" || type=="CURRENCY_REAL")samples={VbaValue::currency(123456),VbaValue::currency(-123456),VbaValue::currency(0)};
-    else if(type=="DECIMAL_EXACT")samples={decimalLiteral("12.3456"),decimalLiteral("-12.3456"),decimalLiteral("0")};
-    else samples={VbaValue::numeric(12.3456),VbaValue::numeric(-12.3456),VbaValue::numeric(0)};
+    const bool selector=function=="first"||function=="last",extremum=function=="min"||function=="max";
+    static const QSet<QString> numbers{"INTEGER","INT","INTEGER1","INTEGER2","INTEGER4","REAL","DOUBLE","SINGLE_REAL"};
+    const bool typedNumeric=function=="sum"||extremum||selector;
+    if(function=="count")samples={VbaValue::numeric(12),VbaValue::numeric(0)};
+    else if(typedNumeric&&(type=="CURRENCY_TICKS"||type=="CURRENCY_REAL"))samples={VbaValue::currency(123456),VbaValue::currency(-123456),VbaValue::currency(0)};
+    else if(typedNumeric&&type=="DECIMAL_EXACT")samples={decimalLiteral("12.3456"),decimalLiteral("-12.3456"),decimalLiteral("0")};
+    else if(numbers.contains(type))samples={VbaValue::numeric(12.3456),VbaValue::numeric(-12.3456),VbaValue::numeric(0)};
+    else if((extremum||selector)&&type.contains("DATE"))samples={VbaValue::dateSerial(45678.5),VbaValue::dateSerial(-1.25)};
+    else if(selector&&(type=="BOOLEAN"||type=="YESNO"))samples={VbaValue::logical(true),VbaValue::logical(false)};
+    else if(selector&&(type.contains("CHAR")||type.contains("TEXT")||type=="MEMO"||type=="CLOB"))samples={VbaValue::string("Abc"),VbaValue::string("")};
+    else throw VbaRuntimeError(3251,"Footer aggregate result type unsupported");
+    // Validate the actual result type, not the input type of Count or a
+    // guessed numeric conversion for statistics. Runtime scope/coercion is
+    // still enforced by the existing report-expression evaluator.
     for(const auto& sample:samples)(void)formatAccessValue(sample,mask.toUtf8().toStdString(),true);
     return mask;
 }

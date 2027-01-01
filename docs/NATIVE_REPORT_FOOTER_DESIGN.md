@@ -21,3 +21,26 @@ records, opens it through the object explorer, observes native Value=6 and two
 actual preview pages with a break before the footer, exports PDF, then reopens the
 editor and checks that both properties persisted. Previous report SQL/VBA/page
 settings and event-lifetime cases still run. No new CTest target or catalog item.
+
+## Typed aggregate display formats
+
+Owned report and group footer controls can retain an explicit Format for a
+proven, unambiguous direct-field aggregate. Count(*) and Count([field]) produce
+numeric counts; the latter omits Null observations. Sum, Min/Max and First/Last
+retain the existing supported native result types. Avg, Var/VarP and StDev/StDevP
+accept native Number inputs here; Currency and exact Decimal statistics remain
+outside this runtime scope. Date extrema and supported scalar First/Last
+formats use their actual value type. The cumulative group footer remains
+strictly restricted to the existing proven numeric Sum([field]) path. Missing
+or ambiguous output columns and unsupported aggregate/input combinations are
+refused; arbitrary compound expression type inference is not claimed.
+
+This extends the stored form of the existing Access report textbox Format
+property, rather than changing the arithmetic or the source query. See the
+[Access 2003 Format property](https://learn.microsoft.com/en-us/previous-versions/office/developer/office-2003/aa195902(v=office.11)).
+The actual report designer regression authors grouped Currency Max and a report
+Count([note]), saves, reopens and exports their PDF. The report-event suite
+checks nullable real source rows, formatted counts, average, sample/population
+statistics, exact Currency, ordered selectors, dates, text and Boolean output.
+A separate exact Decimal source verifies Min/Last at 26 decimal places. This
+is not an Access 11.0 render or aggregate coercion oracle.

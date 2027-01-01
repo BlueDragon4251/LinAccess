@@ -3562,6 +3562,27 @@ void exerciseAuthoredApplication(MainWindow& window,QSqlDatabase db,const std::f
     open("report","Author cumulative footer");auto cumulative=locate("Author cumulative footer");const auto cumulativePdf=directory.filePath("author-cumulative.pdf");assert(cumulative->hasDataSource() && cumulative->exportReportPdf(cumulativePdf));
     if(!reader.isEmpty()) {QProcess p;p.start(reader,{"-layout",cumulativePdf,"-"});assert(p.waitForFinished(10000) && p.exitCode()==0);const auto text=QString::fromUtf8(p.readAllStandardOutput());assert(text.count("0.600600")==1 && text.count("0.900900")==1 && text.indexOf("0.600600")<text.indexOf("0.900900") && text.contains("0004"));}
     assert(cumulative->close());dispose();assert(window.deleteDatabaseObject(3,"Author cumulative footer").value("error").toInt()==0);
+    // Actual design/record-source/group/PDF route for non-Sum aggregate formats.
+    QTimer::singleShot(0,&window,[&] {
+        auto* dialog=qobject_cast<QDialog*>(QApplication::activeModalWidget());assert(dialog&&dialog->objectName()=="native-report-designer");
+        dialog->findChild<QLineEdit*>("native-report-name")->setText("Author formatted aggregates");
+        dialog->findChild<QPlainTextEdit*>("native-report-sql")->setPlainText("SELECT parent_id,amount,note FROM author_detail ORDER BY id");
+        dialog->findChild<QLineEdit*>("native-report-footer-expression")->setText("=Count([note])");dialog->findChild<QLineEdit*>("native-report-footer-format")->setText("0000");
+        QTimer::singleShot(0,dialog,[&] {
+            auto* groups=qobject_cast<QDialog*>(QApplication::activeModalWidget());assert(groups&&groups->objectName()=="native-report-group-designer");
+            groups->findChild<QPushButton*>("native-report-group-add")->click();auto* grid=groups->findChild<QTableWidget*>("native-report-groups-list");
+            qobject_cast<QComboBox*>(grid->cellWidget(0,0))->setCurrentText("parent_id");qobject_cast<QLineEdit*>(grid->cellWidget(0,3))->setText("=Max([amount])");
+            qobject_cast<QLineEdit*>(grid->cellWidget(0,9))->setText("0.000000");groups->findChild<QDialogButtonBox*>("native-report-group-buttons")->button(QDialogButtonBox::Ok)->click();
+        });dialog->findChild<QPushButton*>("native-report-group-design")->click();dialog->findChild<QPushButton*>("native-report-save")->click();
+    });action(window,"+ Bericht")->trigger();
+    const auto aggregates=QJsonDocument::fromJson(definition("report","Author formatted aggregates")).object();
+    assert(aggregates.value("footer_expression").toString()=="=Count([note])"&&aggregates.value("footer_format").toString()=="0000"&&aggregates.value("groups").toArray()[0].toObject().value("footer_format").toString()=="0.000000");
+    open("report","Author formatted aggregates");auto aggregateReport=locate("Author formatted aggregates");
+    assert(aggregateReport->hasDataSource()&&makePreviewControlsObject(*aggregateReport)->member("Item",{VbaValue::string("native_report_summary")}).object->member("Value",{}).asNumber()==3);
+    const auto aggregatePdf=directory.filePath("author-aggregate-formats.pdf");assert(aggregateReport->exportReportPdf(aggregatePdf));
+    if(!reader.isEmpty()) {QProcess p;p.start(reader,{"-layout",aggregatePdf,"-"});assert(p.waitForFinished(10000)&&p.exitCode()==0);const auto text=QString::fromUtf8(p.readAllStandardOutput());assert(text.count("0.400400")==1&&text.count("0.300300")==1&&text.contains("0003"));}
+    assert(aggregateReport->close());dispose();assert(window.deleteDatabaseObject(3,"Author formatted aggregates").value("error").toInt()==0);
+    phase("authored: formatted aggregate footers checked");
     const auto formDef=definition("form","Author entry"),reportDef=definition("report","Author report"),queryDef=definition("query","Author amounts");assert(!formDef.isEmpty() && !reportDef.isEmpty() && !queryDef.isEmpty());
     auto* copyAction=window.findChild<QAction*>("native-document-copy");
     find("form","Author entry");assert(copyAction && copyAction->isEnabled());
