@@ -10144,7 +10144,7 @@ bool AccessFormPreview::supportsFormDatasheetFilterCommand() const {
     const bool applyProcedure=!binding.isEmpty()&&eventProcedure(binding)&&!vba_.trimmed().isEmpty()&&
         linaccess::validateVbaProcedure(vba_.toUtf8().toStdString(),"Form_ApplyFilter").status!=linaccess::VbaExecutionStatus::ProcedureMissing;
     const bool directEvents=directTable_&&datasheetFilterEventBindings(layout_)&&
-        (binding.isEmpty()||(!orderByOn_&&applyProcedure&&activePreviewDocument()==this));
+        (binding.isEmpty()||(applyProcedure&&activePreviewDocument()==this));
     return canChangeFormDatasheetPresentation()&&layout_.allowFilters&&!linkedSubform_&&
         !layout_.nativeQueryUpdateOnly&&!layout_.dataEntry&&!recordParameters_&&!pendingNamedFilter_&&
         !dataTruncated_&&layout_.timerInterval==0&&!property("la_user_filter_proposal").isValid()&&
@@ -10206,15 +10206,16 @@ QPair<bool,bool> AccessFormPreview::savedFormFilterSortState() const {
     return {!filter_.trimmed().isEmpty(),!orderBy_.trimmed().isEmpty()};
 }
 
-void AccessFormPreview::changeFormDatasheetFilterSort(bool filterEnabled,bool sortEnabled,bool preserveAnchor,QLineEdit* normalEditor) {
+void AccessFormPreview::changeFormDatasheetFilterSort(bool filterEnabled,bool sortEnabled,bool preserveAnchor,QLineEdit* normalEditor,const std::optional<QString>& replacementFilter) {
     using linaccess::VbaRuntimeError;
+    const auto nextFilter=replacementFilter.value_or(filter_);
     if((normalEditor?normalFormFilterColumn(normalEditor)<0:!supportsFormDatasheetFilterCommand())||changingFilter_||changingOrder_||
-       (filterEnabled&&filter_.trimmed().isEmpty())||(sortEnabled&&orderBy_.trimmed().isEmpty()))
+       (filterEnabled&&nextFilter.trimmed().isEmpty())||(sortEnabled&&orderBy_.trimmed().isEmpty()))
         throw VbaRuntimeError(2046,"Filter/sort overlay unavailable");
     if(sortEnabled)(void)linaccess::accessOrderByClause(orderBy_,dataColumns_,directTable_?
         linaccess::accessDirectOrderQualifier(db_,layout_.recordSource.trimmed(),dataColumns_):QString{});
-    const auto previousFilter=filterOn_,previousOrder=orderByOn_;
-    if(previousFilter==filterEnabled&&previousOrder==sortEnabled)return;
+    const auto previousFilter=filterOn_,previousOrder=orderByOn_;const auto previousText=filter_;
+    if(previousFilter==filterEnabled&&previousOrder==sortEnabled&&previousText==nextFilter)return;
     const auto previousIndex=currentRecordIndex_;
     const auto previousId=previousIndex>0&&previousIndex<=rowIds_.size()?rowIds_[previousIndex-1]:QVariant{};
     const auto previousAnchor=directTable_?std::optional<ReadOnlySortAnchor>{}:readOnlyQuerySortAnchor();
@@ -10223,11 +10224,11 @@ void AccessFormPreview::changeFormDatasheetFilterSort(bool filterEnabled,bool so
     if(!saveRecord())throw VbaRuntimeError(2501,"Filter/sort change cancelled");
     // The two user overlays form one read of the same original source.
     // No intermediate query, save or Current event is used to clear one.
-    filterOn_=filterEnabled;orderByOn_=sortEnabled;
+    filter_=nextFilter;filterOn_=filterEnabled;orderByOn_=sortEnabled;
     const bool restored=loadRecords(anchor);
     if(!dataSourceAvailable_||!restored) {
         const auto error=dataSourceErrorNumber_?dataSourceErrorNumber_:!restored?2501:3146;
-        filterOn_=previousFilter;orderByOn_=previousOrder;(void)loadRecords(previousAnchor);
+        filter_=previousText;filterOn_=previousFilter;orderByOn_=previousOrder;(void)loadRecords(previousAnchor);
         if(dataSourceAvailable_&&!previousAnchor) {
             const int index=previousIndex==0?0:!previousId.isNull()?rowIds_.indexOf(previousId)+1:qMin(previousIndex,recordSelector_->count()-1);
             const QSignalBlocker blocked(recordSelector_);recordSelector_->setCurrentIndex(qMax(0,index));currentRecordIndex_=qMax(0,index);loadRecord();
@@ -10310,10 +10311,9 @@ bool AccessFormPreview::canRunFormDatasheetEditCommand(int command) const {
     if(command==208||command==277)return !currentFormDatasheetFilterCriterion(command==277).isEmpty();
     if(command==93||command==144) {
         if(!supportsFormDatasheetFilterCommand())return false;
-        const bool bound=!layout_.events.value("onapplyfilter").trimmed().isEmpty();
-        if(command==144)return bound?filterOn_:(filterOn_||orderByOn_);
+        if(command==144)return filterOn_||orderByOn_;
         const auto [filterEnabled,sortEnabled]=savedFormFilterSortState();
-        return !filterOn_&&!orderByOn_&&(bound?(filterEnabled&&!sortEnabled&&!filter_.trimmed().isEmpty()):(filterEnabled||sortEnabled));
+        return !filterOn_&&!orderByOn_&&((filterEnabled&&!filter_.trimmed().isEmpty())||sortEnabled);
     }
     if(command==30) {
         if(dataTruncated_||(!directTable_&&(!readOnlyFindDatasheet(*this)||dirty_||insertionStarted_)))return false;
@@ -10477,7 +10477,7 @@ int AccessFormPreview::normalFormFilterColumn(QLineEdit* editor) const {
     const bool missingApply=!binding.isEmpty()&&(!eventProcedure(binding)||vba_.trimmed().isEmpty()||
         linaccess::validateVbaProcedure(vba_.toUtf8().toStdString(),"Form_ApplyFilter").status==linaccess::VbaExecutionStatus::ProcedureMissing);
     if(!layout_.allowFilters||dirty_||insertionStarted_||!pendingControls_.isEmpty()||!bufferedTextControls_.isEmpty()||!recordFieldEdits_.isEmpty()||
-       property("la_user_filter_proposal").isValid()||missingApply||(!binding.isEmpty()&&orderByOn_))return -1;
+       property("la_user_filter_proposal").isValid()||missingApply)return -1;
     // Access 2003 Filter is a filter-window event, not the selection
     // command. With no ApplyFilter binding, the existing typed controller
     // already executes the ordinary Current callback after its clean reload.
@@ -10498,11 +10498,10 @@ QString AccessFormPreview::normalFormSelectionFilterCriterion(QLineEdit* editor,
 bool AccessFormPreview::canRunFormTextFilterCommand(int command,QLineEdit* editor) const {
     if(normalFormFilterColumn(editor)<0)return false;
     if(command==208||command==277)return !normalFormSelectionFilterCriterion(editor,command==277).isEmpty();
-    const bool bound=!layout_.events.value("onapplyfilter").trimmed().isEmpty();
-    if(command==144)return bound?filterOn_:(filterOn_||orderByOn_);
+    if(command==144)return filterOn_||orderByOn_;
     if(command==93) {
         const auto [filterEnabled,sortEnabled]=savedFormFilterSortState();
-        return !filterOn_&&!orderByOn_&&(bound?(filterEnabled&&!sortEnabled&&!filter_.trimmed().isEmpty()):(filterEnabled||sortEnabled));
+        return !filterOn_&&!orderByOn_&&((filterEnabled&&!filter_.trimmed().isEmpty())||sortEnabled);
     }
     return false;
 }
@@ -10531,16 +10530,28 @@ QString AccessFormPreview::prepareUserFilterEvent(const QString& proposed,int ap
     return property("la_user_filter_proposal").toString();
 }
 
-void AccessFormPreview::runUserFilterEventCommand(int command,const QString& proposed,const std::function<QVariantMap()>& capture) {
+void AccessFormPreview::runUserFilterEventCommand(int command,const QString& proposed,const std::function<QVariantMap()>& capture,QLineEdit* normalEditor) {
     if(command!=208&&command!=277&&command!=93&&command!=144)throw linaccess::VbaRuntimeError(2046,"Unsupported ApplyFilter command");
-    const bool remove=command==144;
-    if(orderByOn_||(command==93&&(!savedFormFilterSortState().first||savedFormFilterSortState().second))||
-       (remove&&!filterOn_)||(!remove&&proposed.trimmed().isEmpty()))throw linaccess::VbaRuntimeError(2046,"Pure filter command unavailable");
+    const bool remove=command==144,reapply=command==93;
+    const auto saved=savedFormFilterSortState();const bool priorFilter=filterOn_,priorOrder=orderByOn_;
+    if((remove&&!priorFilter&&!priorOrder)||(reapply&&(!saved.first&&!saved.second))||
+       (!remove&&!reapply&&proposed.trimmed().isEmpty()))throw linaccess::VbaRuntimeError(2046,"Filter/sort command unavailable");
     const auto accepted=prepareUserFilterEvent(proposed,remove?0:1,capture);
-    if(!remove&&accepted.trimmed().isEmpty())throw linaccess::VbaRuntimeError(3251,"Empty ApplyFilter proposal is unsupported");
-    setFilterState(accepted,!remove);
-    if(remove&&!accepted.trimmed().isEmpty())setProperty("la_form_removed_filter_sort",QVariantMap{{"filter",accepted},{"order",orderBy_},{"filter_on",true},{"order_on",false}});
-    else setProperty("la_form_removed_filter_sort",QVariant{});
+    if(remove) {
+        changeFormDatasheetFilterSort(false,false,true,normalEditor,accepted);
+        const bool rememberFilter=priorFilter&&!accepted.trimmed().isEmpty();
+        if(rememberFilter||priorOrder)setProperty("la_form_removed_filter_sort",QVariantMap{{"filter",accepted},{"order",orderBy_},{"filter_on",rememberFilter},{"order_on",priorOrder}});
+        else setProperty("la_form_removed_filter_sort",QVariant{});
+    } else if(reapply) {
+        if(saved.first&&accepted.trimmed().isEmpty())throw linaccess::VbaRuntimeError(3251,"Empty ApplyFilter proposal is unsupported");
+        // A sort-only saved selection has no active filter to amend. Do not
+        // guess whether an edited inactive expression should become active.
+        if(!saved.first&&accepted!=proposed)throw linaccess::VbaRuntimeError(3251,"Changing an inactive filter while reapplying sort is unsupported");
+        changeFormDatasheetFilterSort(saved.first,saved.second,!saved.first,normalEditor,accepted);
+    } else {
+        if(accepted.trimmed().isEmpty())throw linaccess::VbaRuntimeError(3251,"Empty ApplyFilter proposal is unsupported");
+        setFilterState(accepted,true);setProperty("la_form_removed_filter_sort",QVariant{});
+    }
 }
 
 void AccessFormPreview::runFormTextFilterCommand(int command,QLineEdit* editor) {
@@ -10550,7 +10561,7 @@ void AccessFormPreview::runFormTextFilterCommand(int command,QLineEdit* editor) 
     if(!layout_.events.value("onapplyfilter").trimmed().isEmpty()) {
         const auto proposed=command==208||command==277?normalFormSelectionFilterCriterion(editor,command==277):filter_;
         const QPointer<QLineEdit> target=editor;
-        runUserFilterEventCommand(command,proposed,[this,target]{return target?normalFormSearchContext(target):QVariantMap{};});
+        runUserFilterEventCommand(command,proposed,[this,target]{return target?normalFormSearchContext(target):QVariantMap{};},editor);
         return;
     }
     if(command==208||command==277) {

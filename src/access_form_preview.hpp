@@ -224,7 +224,7 @@ private:
     QString currentFormDatasheetFilterCriterion(bool exclude=false) const;
     void runFormDatasheetFilterCommand(int command);
     QPair<bool,bool> savedFormFilterSortState() const;
-    void changeFormDatasheetFilterSort(bool filterEnabled,bool sortEnabled,bool preserveAnchor,QLineEdit* normalEditor=nullptr);
+    void changeFormDatasheetFilterSort(bool filterEnabled,bool sortEnabled,bool preserveAnchor,QLineEdit* normalEditor=nullptr,const std::optional<QString>& replacementFilter={});
     int normalFormSearchColumn(QLineEdit* editor) const;
     QVariantMap normalFormSearchContext(QLineEdit* editor) const;
     int normalFormRecordColumn(QLineEdit* editor) const;
@@ -232,7 +232,7 @@ private:
     QString normalFormSelectionFilterCriterion(QLineEdit* editor,bool exclude) const;
     QVariantMap datasheetUserFilterContext(QTableView* grid) const;
     QString prepareUserFilterEvent(const QString& proposed,int applyType,const std::function<QVariantMap()>& capture);
-    void runUserFilterEventCommand(int command,const QString& proposed,const std::function<QVariantMap()>& capture);
+    void runUserFilterEventCommand(int command,const QString& proposed,const std::function<QVariantMap()>& capture,QLineEdit* normalEditor=nullptr);
     void sortCurrentFormDatasheet(bool descending);
     QString findNextRecord(QString text,QString field,int mode,bool caseSensitive,int origin=0,bool requireValidation=false,int direction=2,std::optional<linaccess::VbaValue> value={},bool formatted=false,QString formatControl={},bool wildcards=false,QStringList allowedFields={});
     void repeatFind(bool requireValidation=false);

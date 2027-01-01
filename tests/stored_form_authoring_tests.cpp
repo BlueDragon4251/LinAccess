@@ -1793,6 +1793,17 @@ End Sub
     refreshBound();assert(!apply->isEnabled());
     setCaption("allow");refreshBound();assert(exclude->isEnabled());exclude->trigger();assert(boundCount()==1&&boundRoot->item("ID").asNumber()==2&&tag().startsWith("A1|")&&tag().endsWith("|C"));
     setCaption("allow");commands->member("ShowAllRecords",{});assert(boundCount()==3&&tag()=="C"&&!bound->property("la_user_filter_proposal").isValid());
+    // A user filter can coexist with the actual active sort. The bound
+    // event observes the proposed text; remove/reapply restore both flags.
+    boundRoot->assign("OrderBy",VbaValue::string("[ID] DESC"));boundRoot->assign("OrderByOn",VbaValue::logical(true));commands->member("GoToRecord",{VbaValue::missing(),VbaValue::missing(),VbaValue::integer(2)});assert(boundRoot->item("ID").asNumber()==3);
+    setCaption("deny");refreshBound();assert(select->isEnabled());select->trigger();assert(boundCount()==3&&!boundRoot->member("FilterOn",{}).truthy()&&boundRoot->member("OrderByOn",{}).truthy()&&boundRoot->item("ID").asNumber()==3&&tag().startsWith("A1|"));
+    setCaption("allow");refreshBound();select->trigger();assert(boundCount()==2&&boundRoot->member("FilterOn",{}).truthy()&&boundRoot->member("OrderByOn",{}).truthy()&&boundRoot->item("ID").asNumber()==3);
+    setCaption("deny");refreshBound();remove->trigger();assert(boundCount()==2&&boundRoot->member("FilterOn",{}).truthy()&&boundRoot->member("OrderByOn",{}).truthy()&&tag().startsWith("A0|"));
+    setCaption("allow");refreshBound();remove->trigger();assert(boundCount()==3&&!boundRoot->member("FilterOn",{}).truthy()&&!boundRoot->member("OrderByOn",{}).truthy()&&boundRoot->item("ID").asNumber()==3);
+    setCaption("allow");refreshBound();assert(apply->isEnabled());apply->trigger();assert(boundCount()==2&&boundRoot->member("FilterOn",{}).truthy()&&boundRoot->member("OrderByOn",{}).truthy());
+    setCaption("allow");refreshBound();remove->trigger();assert(boundCount()==3&&!boundRoot->member("FilterOn",{}).truthy()&&!boundRoot->member("OrderByOn",{}).truthy());
+    boundRoot->assign("OrderByOn",VbaValue::logical(true));setCaption("allow");refreshBound();remove->trigger();assert(boundCount()==3&&!boundRoot->member("OrderByOn",{}).truthy());
+    setCaption("allow");refreshBound();assert(apply->isEnabled());apply->trigger();assert(boundCount()==3&&boundRoot->member("OrderByOn",{}).truthy()&&!boundRoot->member("FilterOn",{}).truthy());
     assert(bound->close());disposeStoredFormEvents();assert(q.exec("SELECT ID,Note FROM normal_event_filter_probe ORDER BY ID")&&q.next()&&q.value(0).toInt()==1&&q.value(1).toString()=="same"&&q.next()&&q.value(0).toInt()==2&&q.value(1).toString()=="other"&&q.next()&&q.value(0).toInt()==3&&q.value(1).toString()=="same"&&!q.next());q.finish();assert(q.exec("DROP TABLE normal_event_filter_probe"));q.finish();
 }
 
@@ -2440,7 +2451,13 @@ End Sub
     auto* reapply=records->findChild<QAction*>("native-filter-apply");assert(reapply);refreshSheet();assert(reapply->isEnabled());reapply->trigger();assert(count()==1&&sheetRoot->item("ID").asNumber()==3&&sheetRoot->member("Tag",{}).asText()=="1");
     refreshSheet();remove->trigger();assert(count()==3&&sheetRoot->item("ID").asNumber()==3);
     auto* exclude=records->findChild<QAction*>("native-filter-exclude-selection");assert(exclude);refreshSheet();assert(exclude->isEnabled());exclude->trigger();assert(count()==1&&sheetRoot->item("ID").asNumber()==2);
-    sheetRoot->assign("Tag",VbaValue::string(""));commands->member("ShowAllRecords",{});assert(count()==3&&sheetRoot->member("Tag",{}).asText().empty());assert(sheet->close());disposeStoredFormEvents();
+    sheetRoot->assign("Tag",VbaValue::string(""));commands->member("ShowAllRecords",{});assert(count()==3&&sheetRoot->member("Tag",{}).asText().empty());
+    sheetRoot->assign("OrderBy",VbaValue::string("[ID] DESC"));sheetRoot->assign("OrderByOn",VbaValue::logical(true));commands->member("GoToRecord",{VbaValue::missing(),VbaValue::missing(),VbaValue::integer(2)});assert(sheetRoot->item("ID").asNumber()==3);
+    grid->setCurrentIndex(grid->model()->index(0,noteColumn));sheetRoot->assign("Caption",VbaValue::string("allow"));refreshSheet();assert(select->isEnabled());select->trigger();assert(count()==2&&sheetRoot->member("OrderByOn",{}).truthy()&&sheetRoot->member("FilterOn",{}).truthy()&&sheetRoot->item("ID").asNumber()==3);
+    sheetRoot->assign("Caption",VbaValue::string("deny"));refreshSheet();remove->trigger();assert(count()==2&&sheetRoot->member("OrderByOn",{}).truthy()&&sheetRoot->member("FilterOn",{}).truthy());
+    sheetRoot->assign("Caption",VbaValue::string("allow"));refreshSheet();remove->trigger();assert(count()==3&&!sheetRoot->member("OrderByOn",{}).truthy()&&!sheetRoot->member("FilterOn",{}).truthy()&&sheetRoot->item("ID").asNumber()==3);
+    refreshSheet();assert(reapply->isEnabled());reapply->trigger();assert(count()==2&&sheetRoot->member("OrderByOn",{}).truthy()&&sheetRoot->member("FilterOn",{}).truthy()&&grid->currentIndex().column()==noteColumn);
+    assert(sheet->close());disposeStoredFormEvents();
     // Explicitly suppress the same saved procedure using the real designer.
     auto* explorer=window.findChild<QTreeWidget*>("database-explorer");assert(explorer);QTreeWidgetItem* entry=nullptr;
     for(auto* item:explorer->findItems(name,Qt::MatchExactly|Qt::MatchRecursive,0))if(item->data(0,Qt::UserRole).toString()=="form")entry=item;
