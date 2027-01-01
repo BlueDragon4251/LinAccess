@@ -292,6 +292,38 @@ void testNativeSelectionValueKinds(MainWindow& window,QSqlDatabase db) {
     select(1,5);criteriaView(false,true);commands->member("RunCommand",{VbaValue::integer(207)});assert(displayed()==QSet<int>({2,3}));
     commands->member("RunCommand",{VbaValue::integer(144)});assert(view->model()->rowCount()==3);
     commands->member("ApplyFilter",{VbaValue::missing(),VbaValue::string("[id]=1")});refresh();assert(!byForm->isEnabled());commands->member("RunCommand",{VbaValue::integer(144)});
+    assert(!model->isDirty()&&digest()==before);
+    // Actual Access-style advanced filter design surface: AND within a
+    // criterion row, OR across rows, and sort independent of filtering.
+    auto* advanced=records->findChild<QAction*>("native-filter-advanced");assert(advanced);
+    const auto advancedWindow=[&](bool initial,bool apply){QTimer::singleShot(0,&window,[&,initial,apply]{
+        auto* dialog=qobject_cast<QDialog*>(QApplication::activeModalWidget());assert(dialog&&dialog->objectName()=="access-advanced-filter");
+        auto* grid=dialog->findChild<QTableWidget*>("access-advanced-filter-grid");assert(grid&&grid->rowCount()==10&&grid->columnCount()==8);
+        const auto field=[&](int col){return dialog->findChild<QComboBox*>("advanced-field-"+QString::number(col));};
+        const auto sort=[&](int col){return dialog->findChild<QComboBox*>("advanced-sort-"+QString::number(col));};
+        const auto criterion=[&](int col,int row){return dialog->findChild<QLineEdit*>("advanced-criterion-"+QString::number(col)+"-"+QString::number(row));};
+        auto* submit=dialog->findChild<QPushButton*>("access-advanced-filter-apply");assert(submit);
+        if(initial) {
+            field(0)->setCurrentIndex(field(0)->findData(5));sort(0)->setCurrentIndex(sort(0)->findData(-1));criterion(0,0)->setText(">1.2345");
+            field(1)->setCurrentIndex(field(1)->findData(2));criterion(1,0)->setText("False");
+            field(2)->setCurrentIndex(field(2)->findData(0));sort(2)->setCurrentIndex(sort(2)->findData(int(Qt::DescendingOrder)));criterion(2,1)->setText("1");
+            // Multiple order keys are not silently reduced to one.
+            sort(0)->setCurrentIndex(sort(0)->findData(int(Qt::AscendingOrder)));submit->click();assert(dialog->isVisible());
+            sort(0)->setCurrentIndex(sort(0)->findData(-1));
+        }else {
+            assert(field(0)->currentData().toInt()==5&&criterion(0,0)->text()==">1.2345"&&field(1)->currentData().toInt()==2&&criterion(1,0)->text()=="False");
+            assert(field(2)->currentData().toInt()==0&&sort(2)->currentData().toInt()==int(Qt::DescendingOrder)&&criterion(2,1)->text()=="1");criterion(2,1)->setText("3");
+        }
+        if(apply)submit->click();else dialog->reject();
+    });};
+    select(1,5);refresh();assert(advanced->isEnabled());advancedWindow(true,true);commands->member("RunCommand",{VbaValue::integer(99)});
+    assert(displayed()==QSet<int>({1,2})&&model->record(0).value("id").toInt()==2&&model->nativeSortState()==qMakePair(0,Qt::DescendingOrder)&&digest()==before);
+    select(1,5);refresh();assert(advanced->isEnabled());advancedWindow(false,false);advanced->trigger();assert(displayed()==QSet<int>({1,2}));
+    select(1,5);advancedWindow(false,true);advanced->trigger();assert(displayed()==QSet<int>({2,3})&&model->record(0).value("id").toInt()==3&&digest()==before);
+    commands->member("RunCommand",{VbaValue::integer(144)});assert(displayed()==QSet<int>({1,2,3})&&model->nativeSortState().first==-1);
+    commands->member("RunCommand",{VbaValue::integer(93)});assert(displayed()==QSet<int>({2,3})&&model->record(0).value("id").toInt()==3&&digest()==before);
+    commands->member("RunCommand",{VbaValue::integer(144)});assert(displayed()==QSet<int>({1,2,3}));
+    commands->member("ApplyFilter",{VbaValue::missing(),VbaValue::string("[id]=1")});refresh();assert(!advanced->isEnabled());commands->member("RunCommand",{VbaValue::integer(144)});
     assert(!model->isDirty()&&digest()==before);commands->member("Close",{VbaValue::integer(0),VbaValue::string("typed_selection_values")});
     // Read-only query result transports exact Decimal as canonical text,
     // yet the menu must still form an exact typed predicate.
