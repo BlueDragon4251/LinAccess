@@ -197,10 +197,7 @@ static NativeSheetRectangle nativeSheetRectangle(const QTableView& grid,std::opt
     const auto visible=nativeVisibleSheetColumns(grid);const auto current=grid.currentIndex();const int visual=visible.indexOf(current.column());
     if(!current.isValid()||visual<0||!grid.selectionModel())throw VbaRuntimeError(2105,"Datasheet has no current visible cell");
     NativeSheetRectangle result{current.row()+1,visual+1,0,0};
-    if(formRecordSelection) {
-        if(*formRecordSelection){result.left=1;result.height=1;result.width=visible.size();}
-        return result;
-    }
+    if(formRecordSelection&&!*formRecordSelection)return result;
     // The native table selection can contain hidden cells when a row is
     // selected. Count only the actual visible rectangle, reject gaps.
     QSet<quint64> selected;int minRow=std::numeric_limits<int>::max(),maxRow=-1,minCol=std::numeric_limits<int>::max(),maxCol=-1;
@@ -214,7 +211,7 @@ static NativeSheetRectangle nativeSheetRectangle(const QTableView& grid,std::opt
     }
     // A single focused cell is not an explicit selection rectangle in
     // Access. Qt's ordinary current-cell highlighting is not a range.
-    if(selected.isEmpty()||(selected.size()==1&&minRow==current.row()&&minCol==visual))return result;
+    if(selected.isEmpty()||(!formRecordSelection.value_or(false)&&selected.size()==1&&minRow==current.row()&&minCol==visual))return result;
     if(qint64(maxRow-minRow+1)*(maxCol-minCol+1)!=selected.size())throw VbaRuntimeError(3251,"Nonrectangular datasheet selection unsupported");
     return {minRow+1,minCol+1,maxRow-minRow+1,maxCol-minCol+1};
 }

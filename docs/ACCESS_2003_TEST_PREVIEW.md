@@ -20,7 +20,12 @@ wird nicht bearbeitet.
   Datensätze, ausgewähltes Feld, Textsuche mit einem Treffer nach der
   früheren 10.000-Zeilen-Grenze sowie formatierte Betragssuche wurden
   mit unabhängig geprüfter physischer Datensatz-ID verifiziert. Die
-  Suche schreibt keine Journalzeilen.
+  Suche schreibt keine Journalzeilen. Im schreibgeschützten Datenblatt
+  markieren Umschalt+Leertaste und Umschalt+Pfeiltasten nach oben/unten
+  einen zusammenhängenden Datensatzbereich; Strg+C kopiert die sichtbaren
+  Felder der markierten Zeilen als Text mit Feldnamen. Drei Originalzeilen,
+  Verkleinern der Auswahl, Rand und Abwahl sind geprüft. Mehrfachänderungen
+  und Mehrfachlöschungen sind damit nicht nachgewiesen.
 - Dezimalkomma bei der Preiseingabe: der eingegebene Preis wird korrekt
   als Währungswert berechnet. Das **vollständige Speichern** der Preis-
   oder Mengenänderung ist noch nicht bestätigt.

@@ -63,6 +63,7 @@
 #include <QTimer>
 #include <QTest>
 #include <QApplication>
+#include <QClipboard>
 #include <QMessageBox>
 #include <QPrintDialog>
 #include <QRegularExpression>
@@ -3371,6 +3372,43 @@ End Sub
     displayFormat->setChecked(true);displayMatch->setCurrentIndex(1);displayQuery->setText(wanted);displayNext->click();QApplication::processEvents();
     assert(root->item("ID").asNumber()==wantedId&&root->member("CurrentRecord",{}).asNumber()==wantedRow+1&&grid->currentIndex()==model->index(wantedRow,1)&&!preview.hasUnsavedChanges());
     displayDialog->reject();
+
+    QCoreApplication::sendPostedEvents(nullptr,QEvent::DeferredDelete);
+    QApplication::setActiveWindow(&preview);grid->setFocus();grid->setCurrentIndex(model->index(59957,0));QApplication::processEvents();
+    assert(grid->hasFocus()&&root->member("CurrentRecord",{}).asNumber()==59958);
+    QTest::keyClick(grid,Qt::Key_Space,Qt::ShiftModifier);
+    assert(root->member("SelTop",{}).asNumber()==59958&&root->member("SelHeight",{}).asNumber()==1&&root->member("SelWidth",{}).asNumber()==2);
+    QTest::keyClick(grid,Qt::Key_Down,Qt::ShiftModifier);
+    QTest::keyClick(grid,Qt::Key_Down,Qt::ShiftModifier);
+    assert(root->member("SelTop",{}).asNumber()==59958&&root->member("SelHeight",{}).asNumber()==3&&root->member("SelWidth",{}).asNumber()==2);
+    assert(grid->selectionModel()->selectedIndexes().size()==6);
+    // Copy the actual three rendered records, not the hidden ID or only
+    // the anchor. A multiple-record result must be plain external text.
+    const auto quote=[](QString text) {
+        if(text.contains('\t')||text.contains('\n')||text.contains('\r')||text.contains('"')){text.replace('"',"\"\"");text='"'+text+'"';}
+        return text;
+    };
+    QString expectedCopy="Bezeichnung\tSumme";
+    for(int row=59957;row<=59959;++row)
+        expectedCopy+='\n'+quote(model->data(model->index(row,0),Qt::DisplayRole).toString())+'\t'+quote(model->data(model->index(row,1),Qt::DisplayRole).toString());
+    QApplication::clipboard()->setText("old clipboard");
+    QTest::keyClick(grid,Qt::Key_C,Qt::ControlModifier);
+    assert(QApplication::clipboard()->text()==expectedCopy);
+    assert(root->member("SelHeight",{}).asNumber()==3&&grid->selectionModel()->selectedIndexes().size()==6);
+    QTest::keyClick(grid,Qt::Key_Down,Qt::ShiftModifier);
+    assert(root->member("SelHeight",{}).asNumber()==3);
+    QTest::keyClick(grid,Qt::Key_Up,Qt::ShiftModifier);
+    assert(root->member("SelTop",{}).asNumber()==59958&&root->member("SelHeight",{}).asNumber()==2&&grid->selectionModel()->selectedIndexes().size()==4);
+    QTest::keyClick(grid,Qt::Key_Up,Qt::ShiftModifier);
+    assert(root->member("SelHeight",{}).asNumber()==1);
+    QTest::keyClick(grid,Qt::Key_Up,Qt::ShiftModifier);
+    assert(root->member("SelTop",{}).asNumber()==59957&&root->member("SelHeight",{}).asNumber()==2);
+    QTest::keyClick(grid,Qt::Key_Space,Qt::ShiftModifier);
+    assert(root->member("SelHeight",{}).asNumber()==0&&grid->currentIndex()==model->index(59957,0));
+    QTest::keyClick(grid,Qt::Key_Space,Qt::ShiftModifier);
+    QTest::keyClick(grid,Qt::Key_Up,Qt::ShiftModifier);
+    QTest::keyClick(grid,Qt::Key_Escape);
+    assert(root->member("SelHeight",{}).asNumber()==0&&root->member("SelWidth",{}).asNumber()==0&&!preview.hasUnsavedChanges());
     assert(caller.close()&&preview.close());
     std::cout<<"Original ufrmJournal control focus: 59960 rows, separate VBA caller, exact visible fields and hidden ID refusal verified\n";
 }

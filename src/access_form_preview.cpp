@@ -5080,6 +5080,11 @@ void AccessFormPreview::syncFormDatasheetSelection() {
     const auto index=grid->model()->index(row,column);
     if(recordSelected_&&currentRecordIndex_>0) {
         grid->selectionModel()->setCurrentIndex(index,QItemSelectionModel::ClearAndSelect|QItemSelectionModel::Rows);
+        const auto tail=grid->property("la_form_record_tail");
+        if(tail.isValid()&&!property("la_form_datasheet_editable").toBool()&&tail.toInt()>=0&&tail.toInt()<recordRows_.size()) {
+            const int first=qMin(row,tail.toInt()),last=qMax(row,tail.toInt());
+            grid->selectionModel()->select(QItemSelection(grid->model()->index(first,0),grid->model()->index(last,grid->model()->columnCount()-1)),QItemSelectionModel::ClearAndSelect);
+        }
         grid->viewport()->update();
     } else if(grid->selectionModel()->selectedIndexes().size()>1) {
         grid->selectionModel()->setCurrentIndex(index,QItemSelectionModel::ClearAndSelect);
@@ -5193,6 +5198,7 @@ void AccessFormPreview::refreshFormDatasheet() {
     grid->setEditTriggers(editableTable?QAbstractItemView::DoubleClicked|QAbstractItemView::EditKeyPressed|QAbstractItemView::AnyKeyPressed:QAbstractItemView::NoEditTriggers);
     setProperty("la_form_datasheet_editable",editableTable);
     if(changed) {
+        grid->setProperty("la_form_record_tail",QVariant{});
         cancelRowGesture();
         grid->setProperty("la_form_header_serial",grid->property("la_form_header_serial").toULongLong()+1);
         grid->setProperty("la_form_pending_gesture",QVariant{});grid->horizontalHeader()->viewport()->setProperty("la_form_header_gesture",QVariant{});
@@ -10042,6 +10048,37 @@ bool AccessFormPreview::eventFilter(QObject* watched,QEvent* event) {
             if(watched==grid&&event->type()==QEvent::KeyPress) {
                 auto* key=static_cast<QKeyEvent*>(event);
                 const auto modifiers=key->modifiers()&~Qt::KeypadModifier;
+                // Access 2003: Shift+Space toggles the current record;
+                // Shift+Up/Down extends an existing record selection.
+                if(key->key()==Qt::Key_Space&&modifiers==Qt::ShiftModifier&&!formDatasheetHasTransientEditor(*grid)) {
+                    ++nativeExecutionDepth();const auto executing=qScopeGuard([]{--nativeExecutionDepth();disposeClosedForms();});
+                    try {
+                        if(recordSelected_) {
+                            clearRecordSelection();
+                            for(int visual=0;visual<grid->horizontalHeader()->count();++visual) {
+                                const int column=grid->horizontalHeader()->logicalIndex(visual);
+                                if(!grid->isColumnHidden(column)) {grid->setCurrentIndex(grid->model()->index(currentRecordIndex_-1,column));break;}
+                            }
+                        } else selectCurrentRecordForCommand();
+                    }catch(const linaccess::VbaRuntimeError& error){if(status_)status_->setText(QString("Datensatz nicht markiert (%1).").arg(error.number));}
+                    key->accept();return true;
+                }
+                if(recordSelected_&&modifiers==Qt::ShiftModifier&&(key->key()==Qt::Key_Up||key->key()==Qt::Key_Down)&&
+                    !formDatasheetHasTransientEditor(*grid)&&!property("la_form_datasheet_editable").toBool()&&
+                    (!directTable_||(!layout_.allowEdits&&!layout_.allowAdditions&&!layout_.allowDeletions))&&
+                    !dirty_&&!dataTruncated_&&currentRecordIndex_>0&&currentRecordIndex_<=recordRows_.size()) {
+                    // Anchor the actual current record. The selected endpoint
+                    // is view state, not record navigation or a dirty buffer.
+                    const int anchor=currentRecordIndex_-1;
+                    const auto previous=grid->property("la_form_record_tail");
+                    const int end=qBound(0,(previous.isValid()?previous.toInt():anchor)+(key->key()==Qt::Key_Down?1:-1),int(recordRows_.size())-1);
+                    const int first=qMin(anchor,end),last=qMax(anchor,end);
+                    if(qint64(last-first+1)*grid->model()->columnCount()<=1000000) {
+                        grid->setProperty("la_form_record_tail",end==anchor?QVariant{}:QVariant(end));
+                        syncFormDatasheetSelection();grid->scrollTo(grid->model()->index(end,grid->currentIndex().column()));
+                    }
+                    key->accept();return true;
+                }
                 if(key->key()==Qt::Key_F2&&modifiers==Qt::ShiftModifier) {
                     if(handleDocumentKey(key)){key->accept();return true;}
                 }

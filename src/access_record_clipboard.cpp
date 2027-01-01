@@ -14,6 +14,9 @@
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QLineEdit>
+#include <QTableView>
+#include <QHeaderView>
+#include <QItemSelectionModel>
 #include <QMimeData>
 #include <QScopedValueRollback>
 #include <QScopeGuard>
@@ -42,6 +45,42 @@ void AccessFormPreview::copyCurrentRecord() {
     }
     if (layout_.kind!=linaccess::AccessDocumentKind::Form || !dataSourceAvailable_ || currentRecordIndex_<1 || currentRecordIndex_>recordRows_.size())
         throw VbaRuntimeError(2046,"Record copy unavailable");
+    if(auto* grid=findChild<QTableView*>("access-form-datasheet",Qt::FindDirectChildrenOnly);grid&&grid->property("la_form_record_tail").isValid()) {
+        // The supported multiple-record selection is read-only. Copy the
+        // visible values with their field names, never hidden physical
+        // fields or a misleading single-record typed clipboard block.
+        const int anchor=currentRecordIndex_-1,tail=grid->property("la_form_record_tail").toInt();
+        const int first=qMin(anchor,tail),last=qMax(anchor,tail);
+        auto* model=grid->model();auto* selection=grid->selectionModel();
+        if(!property("la_form_datasheet_active").toBool()||property("la_form_datasheet_editable").toBool()||
+            (directTable_&&(layout_.allowEdits||layout_.allowAdditions||layout_.allowDeletions))||
+            dirty_||!model||!selection||first<0||last>=recordRows_.size()||last>=model->rowCount()||
+            qint64(last-first+1)*model->columnCount()>1000000)
+            throw VbaRuntimeError(3251,"Unproven multiple-record clipboard selection");
+        QVector<int> columns;QStringList labels;
+        for(int visual=0;visual<grid->horizontalHeader()->count();++visual) {
+            const int column=grid->horizontalHeader()->logicalIndex(visual);
+            if(grid->isColumnHidden(column))continue;
+            columns.append(column);labels.append(tabCell(model->headerData(column,Qt::Horizontal,Qt::UserRole).toString()));
+        }
+        if(columns.isEmpty())throw VbaRuntimeError(2046,"No visible fields");
+        QString text=labels.join('\t');
+        for(int row=first;row<=last;++row) {
+            if(grid->isRowHidden(row))throw VbaRuntimeError(3251,"Hidden clipboard record");
+            QStringList values;
+            for(int column:columns) {
+                const auto cell=model->index(row,column);
+                if(!selection->isSelected(cell)||model->data(cell,Qt::CheckStateRole).isValid())
+                    throw VbaRuntimeError(3251,"Unproven plain-text clipboard rectangle");
+                const auto value=model->data(cell,Qt::DisplayRole).toString();
+                if(value.contains(QChar::Null)||!value.isValidUtf16())throw VbaRuntimeError(3251,"Unsupported clipboard text");
+                values.append(tabCell(value));
+            }
+            text+='\n';text+=values.join('\t');
+            if(text.size()>4*1024*1024)throw VbaRuntimeError(3035,"Clipboard text exceeds its native limit");
+        }
+        QApplication::clipboard()->setText(text);return;
+    }
     if (!saveRecord()) throw VbaRuntimeError(2501,"Copy save cancelled");
     const auto& row=recordRows_[currentRecordIndex_-1];
     if (dataColumns_.size()>255 || row.size()!=dataColumns_.size()) throw VbaRuntimeError(3035,"Clipboard column limit exceeded");
