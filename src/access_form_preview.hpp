@@ -178,6 +178,7 @@ private:
     void selectCurrentRecordForCommand();
     void deleteCurrentRecord();
     void copyCurrentRecord();
+    int pasteCurrentFormRectangle();
     void pasteAppendRecord();
     void clearRecordSelection();
     linaccess::VbaExecutionResult runHandler(const QString& handler);

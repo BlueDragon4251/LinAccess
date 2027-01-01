@@ -488,9 +488,17 @@ Currency ticks, a canonical date and Byte 255; incorrect field names
 and Byte overflow are refused without modifying rows. The single-record
 append clipboard MIME remains distinct and is not pasted into this
 rectangle. Existing active editor and single-field navigation paste
-remain distinct. Access 2003's precise partial-error behavior,
+remain distinct. The explicitly selected current-record rectangle
+also supports the Access 2003 built-in VBA command
+`DoCmd.RunCommand acCmdPaste` (191), using the identical checked
+keyboard paste path. Actual VBA procedures verify plain and typed
+clipboard success with ordinary record Save, missing selection
+unavailability and malformed shape refusal. The ordinary active editor
+and other unselected contexts are not routed through this rectangle
+command. Access 2003's precise partial-error behavior,
 multi-record paste, external Windows typed clipboard and eventful native
 grid presentation remain separate. See
+[Access 2003 RunCommand](https://learn.microsoft.com/en-us/previous-versions/office/developer/office-2003/aa221579(v=office.11)) and
 [Access 2003 copy data](https://documentation.help/MS-Office-Access-2003/acdecCopyMoveDataS.htm).
 
 ## Date/Time cells in the same record buffer

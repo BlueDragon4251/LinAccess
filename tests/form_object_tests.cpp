@@ -1921,7 +1921,8 @@ End
     assert(cellNames==names&&cellValues.size()==1&&cellValues[0][0].isNull()&&!cellValues[0][1].isNull()&&cellValues[0][1].toString().isEmpty()&&cellValues[0][2].value<NativeGridCurrency>().units==9007199254740991LL&&cellValues[0][4].toLongLong()==255);
     assert(plain.startsWith("\t\t")&&!plain.contains("Missing"));
     auto destSource=source;destSource.replace("TypedSource","TypedTarget");
-    AccessFormPreview dest("Paste typed rectangle",destSource,{},db);dest.resize(900,600);dest.show();QApplication::setActiveWindow(&dest);QApplication::processEvents();
+    const QByteArray pasteCode="Public Sub PasteTypedRange()\nDoCmd.RunCommand acCmdPaste\nEnd Sub\n";
+    AccessFormPreview dest("Paste typed rectangle",destSource,pasteCode,db);dest.resize(900,600);dest.show();QApplication::setActiveWindow(&dest);QApplication::processEvents();
     auto root=makePreviewFormObject(dest);auto* grid=dest.findChild<QTableView*>("access-form-datasheet");assert(grid&&grid->isVisible());
     const auto select=[&]{
         grid->setFocus();grid->setCurrentIndex(grid->model()->index(0,0));QApplication::processEvents();
@@ -1941,6 +1942,11 @@ End
     auto* restored=new QMimeData;restored->setText(plain);restored->setData(nativeGridMime,payload);QApplication::clipboard()->setMimeData(restored);
     select();QTest::keyClick(grid,Qt::Key_V,Qt::ControlModifier);QApplication::processEvents();
     assert(dest.hasUnsavedChanges()&&root->item("Missing").kind==VbaValue::Kind::Null&&root->item("EmptyText").kind==VbaValue::Kind::Text&&root->item("EmptyText").asText().empty()&&root->item("Amount").currencyUnits==9007199254740991LL&&root->item("Stamp").kind==VbaValue::Kind::Date&&root->item("Octet").asNumber()==255&&physical("TypedTarget")==before);
+    QTest::keyClick(grid,Qt::Key_Escape);QApplication::processEvents();assert(!dest.hasUnsavedChanges()&&physical("TypedTarget")==before);
+    std::vector<VbaValue> args;const auto unavailable=dest.executeProcedure("PasteTypedRange",args);
+    assert(unavailable.errorNumber==2046&&!dest.hasUnsavedChanges()&&physical("TypedTarget")==before);
+    select();const auto viaVba=dest.executeProcedure("PasteTypedRange",args);
+    assert(viaVba.status==VbaExecutionStatus::Completed&&dest.hasUnsavedChanges()&&root->item("Missing").kind==VbaValue::Kind::Null&&root->item("EmptyText").kind==VbaValue::Kind::Text&&root->item("Amount").currencyUnits==9007199254740991LL&&physical("TypedTarget")==before);
     QTest::keyClick(grid,Qt::Key_Return,Qt::ShiftModifier);QApplication::processEvents();
     const auto saved=physical("TypedTarget");
     assert(!dest.hasUnsavedChanges()&&saved==expected&&saved[0].isNull()&&!saved[1].isNull()&&saved[1].toString().isEmpty()&&saved[4].toInt()==255&&physical("TypedSource")==expected);
@@ -1986,7 +1992,8 @@ End
 End
 End
 )FORM";
-    AccessFormPreview preview("Paste current record rectangle",source,{},db);preview.resize(900,600);preview.show();QApplication::setActiveWindow(&preview);QApplication::processEvents();
+    const QByteArray code="Public Sub PasteRange()\nDoCmd.RunCommand acCmdPaste\nEnd Sub\n";
+    AccessFormPreview preview("Paste current record rectangle",source,code,db);preview.resize(900,600);preview.show();QApplication::setActiveWindow(&preview);QApplication::processEvents();
     auto root=makePreviewFormObject(preview);auto* grid=preview.findChild<QTableView*>("access-form-datasheet");assert(grid&&grid->isVisible()&&grid->model()->columnCount()==4);
     const auto physical=[&]{
         QVector<QVariantList> rows;assert(q.exec("SELECT Note,Stamp,Amount,LockedText FROM PasteRows ORDER BY ID"));
@@ -2003,7 +2010,9 @@ End
     select(2);root->assign("SelWidth",VbaValue::integer(1));assert(root->member("SelWidth",{}).asNumber()==1);
     paste("single draft");assert(preview.hasUnsavedChanges()&&root->item("Note").asText()=="single draft"&&physical()==baseline);
     QTest::keyClick(grid,Qt::Key_Escape);QApplication::processEvents();assert(!preview.hasUnsavedChanges()&&physical()==baseline);
-    select(3);paste("new note\t30.12.2026 14:25:36\t7,5");
+    select(3);QApplication::clipboard()->setText("new note\t30.12.2026 14:25:36\t7,5");
+    std::vector<VbaValue> noArgs;const auto pasteResult=preview.executeProcedure("PasteRange",noArgs);
+    assert(pasteResult.status==VbaExecutionStatus::Completed);
     assert(preview.hasUnsavedChanges()&&root->item("Note").asText()=="new note"&&root->item("Stamp").kind==VbaValue::Kind::Date&&root->item("Amount").kind==VbaValue::Kind::Currency&&root->item("Amount").currencyUnits==75000&&physical()==baseline);
     QTest::keyClick(grid,Qt::Key_Return,Qt::ShiftModifier);QApplication::processEvents();
     const auto changed=physical();assert(!preview.hasUnsavedChanges()&&changed.size()==2&&changed[0][0].toString()=="new note"&&changed[0][1].toString()=="2026-12-30 14:25:36"&&changed[0][2].toLongLong()==75000&&changed[0][3]==baseline[0][3]&&changed[1]==baseline[1]);
@@ -2011,7 +2020,9 @@ End
     QTest::keyClick(grid,Qt::Key_Escape);
     select(4);paste("no\t30.12.2026 14:25:36\t8,5\tchange locked");assert(!preview.hasUnsavedChanges()&&physical()==changed);
     QTest::keyClick(grid,Qt::Key_Escape);
-    select(3);paste("too few\t7,5");assert(!preview.hasUnsavedChanges()&&physical()==changed);
+    select(3);QApplication::clipboard()->setText("too few\t7,5");
+    const auto rejected=preview.executeProcedure("PasteRange",noArgs);
+    assert(rejected.status!=VbaExecutionStatus::Completed&&rejected.errorNumber==13&&!preview.hasUnsavedChanges()&&physical()==changed);
     QTest::keyClick(grid,Qt::Key_Escape);
     select(3);paste("must not change\t\t7,5");assert(!preview.hasUnsavedChanges()&&physical()==changed);
     QTest::keyClick(grid,Qt::Key_Escape);
