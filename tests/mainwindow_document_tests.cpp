@@ -6048,6 +6048,33 @@ static void exerciseRegionalExactGridInput() {
         assert(sql.exec("SELECT v FROM regional_decimal")&&sql.next()&&qtFieldValue(sql.value(0),"DECIMAL_EXACT").asText()=="9007199254740993.0002");sql.finish();
         assert(!model.setData(model.index(0,0),QString("9007199254740993,00021"),Qt::EditRole)&&!model.isDirty());
     }
+    assert(sql.exec("CREATE TABLE regional_floats(id INTEGER PRIMARY KEY, s SINGLE_REAL, d DOUBLE, note TEXT)"));
+    assert(sql.exec("INSERT INTO regional_floats VALUES(1,1.25,1.5,'original')"));sql.finish();
+    {
+        AccessTableModel model(nullptr,db);model.setTable("regional_floats");model.setEditStrategy(QSqlTableModel::OnManualSubmit);assert(model.select());
+        AccessTableView view;view.setModel(&model);view.setItemDelegate(new AccessTableDelegate(&view));view.resize(600,150);view.show();QApplication::setActiveWindow(&view);
+        const int small=model.fieldIndex("s"),wide=model.fieldIndex("d"),note=model.fieldIndex("note");
+        const auto select=[&](int column){view.setCurrentIndex(model.index(0,column));view.selectionModel()->select(view.currentIndex(),QItemSelectionModel::ClearAndSelect);view.setFocus();QApplication::processEvents();};
+        select(small);QTest::keyClick(&view,Qt::Key_F2);QApplication::processEvents();auto* editor=qobject_cast<QLineEdit*>(QApplication::focusWidget());assert(editor&&view.isAncestorOf(editor));
+        editor->selectAll();QTest::keyClicks(editor,"1,00000011920928955078125");QTest::keyClick(editor,Qt::Key_Return);QApplication::processEvents();
+        const double single=static_cast<double>(static_cast<float>(1.00000011920928955078125));
+        assert(model.isDirty()&&model.submitTransactionally());
+        assert(sql.exec("SELECT s FROM regional_floats")&&sql.next()&&sql.value(0).toDouble()==single);sql.finish();
+        select(small);assert(view.copySelection());bool ok=false;assert(QApplication::clipboard()->text().toDouble(&ok)==single&&ok);
+        select(wide);QApplication::clipboard()->setText("1234567890,1234567");assert(view.pasteSelection()&&model.undoBlock()&&model.redoBlock()&&model.submitTransactionally());
+        assert(sql.exec("SELECT d FROM regional_floats")&&sql.next()&&sql.value(0).toDouble()==1234567890.1234567);sql.finish();
+        assert(!model.setData(model.index(0,small),QString("3.5e38"),Qt::EditRole)&&!model.isDirty());
+        assert(!model.setData(model.index(0,wide),QString("1e309"),Qt::EditRole)&&!model.isDirty());
+        assert(!model.setData(model.index(0,wide),QString("1.234,56"),Qt::EditRole)&&!model.isDirty());
+        assert(model.setData(model.index(0,note),QString("1,23"),Qt::EditRole)&&model.submitTransactionally());
+        assert(model.setData(model.index(0,wide),QString(),Qt::EditRole)&&model.submitTransactionally());
+        assert(sql.exec("SELECT s,d,note FROM regional_floats")&&sql.next()&&sql.value(0).toDouble()==single&&sql.value(1).isNull()&&sql.value(2).toString()=="1,23");sql.finish();
+        QLocale::setDefault(QLocale(QLocale::English,QLocale::UnitedStates));
+        assert(!model.setData(model.index(0,wide),QString("1,25"),Qt::EditRole)&&!model.isDirty());
+        assert(model.setData(model.index(0,wide),QString("1.25"),Qt::EditRole)&&model.submitTransactionally());
+        assert(sql.exec("SELECT d FROM regional_floats")&&sql.next()&&sql.value(0).toDouble()==1.25);sql.finish();
+        assert(view.close());
+    }
     QApplication::clipboard()->clear();db.close();QLocale::setDefault(previousLocale);
 }
 

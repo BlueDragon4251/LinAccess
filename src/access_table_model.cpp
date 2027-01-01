@@ -34,7 +34,7 @@ bool floatingDisplay(const QString& type) { return type!="CURRENCY_REAL" && (typ
 bool checkedDisplay(const QString& type) { return type=="DECIMAL_EXACT" || type=="CURRENCY_TICKS" || type=="CURRENCY_REAL" || type=="INTEGER1" || type=="INTEGER2" || type=="INTEGER4" || floatingDisplay(type); }
 QVariant checkedInput(const QString& type,const QVariant& input) {
     const bool emptyNumeric=input.metaType().id()==QMetaType::QString && input.toString().isEmpty()
-        && (type=="CURRENCY_REAL" || type=="CURRENCY_TICKS" || type.contains("INT",Qt::CaseInsensitive) || type.contains("REAL",Qt::CaseInsensitive) || type.contains("DATE",Qt::CaseInsensitive));
+        && (type=="CURRENCY_REAL" || type=="CURRENCY_TICKS" || type.contains("INT",Qt::CaseInsensitive) || floatingDisplay(type) || type.contains("DATE",Qt::CaseInsensitive));
     const auto scalar=emptyNumeric ? VbaValue{} : qtFieldValue(input,(type.contains("BOOL",Qt::CaseInsensitive) || type.contains("DATE",Qt::CaseInsensitive))?type:QString{});
     return sqlFieldValue(scalar,type);
 }
@@ -110,9 +110,10 @@ bool AccessTableModel::refreshTypes() {
 QVariant AccessTableModel::checkedColumnInput(int column,const QVariant& rawInput) const {
     const auto type=columnType(column);QVariant input=rawInput;
     // Keep the invariant dot input and typed clipboard transport. A plain
-    // decimal using the active locale is an additional exact input, not a
-    // grouping/currency-symbol guess and never a Double conversion.
-    if((type=="CURRENCY_TICKS"||type=="CURRENCY_REAL"||type=="DECIMAL_EXACT")&&input.metaType().id()==QMetaType::QString)
+    // decimal using the active locale is an additional canonical input,
+    // not a grouping/currency-symbol guess. Exact types stay exact; binary
+    // floating types use their existing checked native conversion.
+    if((type=="CURRENCY_TICKS"||type=="CURRENCY_REAL"||type=="DECIMAL_EXACT"||floatingDisplay(type))&&input.metaType().id()==QMetaType::QString)
         if(const auto canonical=accessLocalizedExplicitNumber(input.toString().toUtf8().toStdString()))input=QString::fromStdString(*canonical);
     if(type=="CURRENCY_TICKS") {
         if(input.metaType()==QMetaType::fromType<NativeGridCurrency>()) return sqlFieldValue(VbaValue::currency(input.value<NativeGridCurrency>().units),type);
