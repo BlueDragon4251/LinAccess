@@ -205,6 +205,15 @@ public:
         return !column.checkbox&&!column.lookup&&column.format.isEmpty()&&
             (type=="TEXT"||type.startsWith("VARCHAR")||type.startsWith("CHAR")||type=="CLOB");
     }
+    bool navigationPasteColumn(const QModelIndex& index) const {
+        if(plainTextColumn(index))return true;
+        if(!index.isValid()||index.model()!=this||index.column()<0||index.column()>=columns_.size())return false;
+        const auto& column=columns_[index.column()];
+        // The existing grid projection already proves these typed
+        // TextBox editors and their supported formats; preserve the
+        // same raw date/number input and validation path as F2.
+        return !column.checkbox&&!column.lookup&&(datasheetTypedNumeric(column.type)||column.type=="DATE"||column.type=="DATETIME");
+    }
     bool lookupColumn(const QModelIndex& index) const {
         return index.isValid()&&index.model()==this&&index.row()>=0&&index.row()<rowCount()&&index.column()>=0&&index.column()<columns_.size()&&columns_[index.column()].lookup;
     }
@@ -1554,7 +1563,8 @@ std::optional<linaccess::VbaValue> manualDateDraft(QWidget* widget,const QString
     if(!type.contains("DATE",Qt::CaseInsensitive))return {};
     const auto text=line->text();
     if(text.isEmpty())return linaccess::VbaValue{};
-    const auto canonical=linaccess::numericShortDateEntry(text,QLocale(),dateMask);
+    auto canonical=linaccess::numericShortDateEntry(text,QLocale(),dateMask);
+    if(!dateMask&&!canonical)canonical=linaccess::numericRegionalDateTimeEntry(text,QLocale());
     if(dateMask&&!canonical)throw linaccess::VbaRuntimeError(13,"Eingabemaske: gültiges Datum mit zweistelligem Jahr erforderlich.");
     return linaccess::qtFieldValue(canonical.value_or(text),type);
 }
@@ -10188,7 +10198,7 @@ bool AccessFormPreview::eventFilter(QObject* watched,QEvent* event) {
                     auto* model=dynamic_cast<FormDatasheetModel*>(grid->model());const auto cell=grid->currentIndex();
                     if(mime&&mime->hasText()&&!mime->hasFormat(linaccess::nativeGridMime)&&!mime->hasFormat(linaccess::nativeRecordMime)&&
                         model&&cell.isValid()&&currentRecordIndex_>0&&cell.row()+1==currentRecordIndex_&&
-                        (model->flags(cell)&Qt::ItemIsEditable)&&model->plainTextColumn(cell)) {
+                        (model->flags(cell)&Qt::ItemIsEditable)&&model->navigationPasteColumn(cell)) {
                         const auto text=mime->text();
                         if(text.isValidUtf16()&&!text.contains(QChar::Null)&&!text.contains('\t')&&!text.contains('\r')&&!text.contains('\n')) {
                             ++nativeExecutionDepth();const auto executing=qScopeGuard([]{--nativeExecutionDepth();disposeClosedForms();});

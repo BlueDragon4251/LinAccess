@@ -1,5 +1,6 @@
 #pragma once
 #include <QDate>
+#include <QTime>
 #include <QLocale>
 #include <QRegularExpression>
 #include <QSet>
@@ -57,5 +58,17 @@ inline std::optional<QString> numericShortDateEntry(const QString& input,const Q
     const QDate date(year,month,day);
     if(year<100||!date.isValid())return {};
     return date.toString(Qt::ISODate);
+}
+// A numeric regional date followed by a 24-hour time remains a user
+// entry conversion. Keep the date-order/pivot proof from Short Date
+// and validate the time independently before emitting canonical text.
+inline std::optional<QString> numericRegionalDateTimeEntry(const QString& input,const QLocale& locale) {
+    static const QRegularExpression pattern(R"(^(.+?)\s+([0-9]{1,2}):([0-9]{2})(?::([0-9]{2}))?$)");
+    const auto match=pattern.match(input.trimmed());
+    if(!match.hasMatch())return {};
+    const auto date=numericShortDateEntry(match.captured(1),locale);
+    const QTime time(match.captured(2).toInt(),match.captured(3).toInt(),match.captured(4).isEmpty()?0:match.captured(4).toInt());
+    if(!date||!time.isValid())return {};
+    return *date+' '+time.toString("HH:mm:ss");
 }
 }

@@ -1975,6 +1975,26 @@ End
     const QString first="2026-12-31 13:15:00",second="2027-01-02 07:30:05",changed="2026-12-30 14:25:36",invalid="2026-02-31 13:01:00";
     assert(model->data(model->index(0,1)).toString()==display(first));
     auto* editor=begin(0);assert(editor->text()==first);QTest::keyClick(editor,Qt::Key_Return);QApplication::processEvents();assert(!preview.hasUnsavedChanges()&&physical(1).toString()==first);
+
+    grid->setCurrentIndex(model->index(0,1));grid->setFocus();QApplication::processEvents();
+    QApplication::clipboard()->setText("30.12.2026 14:25:36");QTest::keyClick(grid,Qt::Key_V,Qt::ControlModifier);QApplication::processEvents();
+    assert(preview.hasUnsavedChanges()&&root->item("Stamp").kind==VbaValue::Kind::Date&&root->item("Stamp").number==value(changed).number&&physical(1).toString()==first);
+    QTest::keyClick(grid,Qt::Key_Return,Qt::ShiftModifier);QApplication::processEvents();
+    assert(!preview.hasUnsavedChanges()&&physical(1).toString()==changed);
+    edit(0,first);QTest::keyClick(grid,Qt::Key_Return,Qt::ShiftModifier);QApplication::processEvents();
+    assert(!preview.hasUnsavedChanges()&&physical(1).toString()==first);
+    QApplication::clipboard()->setText("31.02.2026");QTest::keyClick(grid,Qt::Key_V,Qt::ControlModifier);QApplication::processEvents();
+    assert(preview.hasUnsavedChanges()&&physical(1).toString()==first&&model->data(model->index(0,1),Qt::EditRole).toString()=="31.02.2026");
+    QTest::keyClick(grid,Qt::Key_Escape);QApplication::processEvents();assert(!preview.hasUnsavedChanges()&&physical(1).toString()==first);
+
+    QApplication::clipboard()->setText("30.12.2026 24:10:00");QTest::keyClick(grid,Qt::Key_V,Qt::ControlModifier);QApplication::processEvents();
+    assert(preview.hasUnsavedChanges()&&physical(1).toString()==first&&model->data(model->index(0,1),Qt::EditRole).toString()=="30.12.2026 24:10:00");
+    QTest::keyClick(grid,Qt::Key_Escape);QApplication::processEvents();assert(!preview.hasUnsavedChanges()&&physical(1).toString()==first);
+    QLocale::setDefault(QLocale(QLocale::English,QLocale::UnitedStates));
+    QApplication::clipboard()->setText("12/30/2026 14:25");QTest::keyClick(grid,Qt::Key_V,Qt::ControlModifier);QApplication::processEvents();
+    assert(preview.hasUnsavedChanges()&&root->item("Stamp").kind==VbaValue::Kind::Date&&root->item("Stamp").number==value("2026-12-30 14:25:00").number&&physical(1).toString()==first);
+    QTest::keyClick(grid,Qt::Key_Escape);QApplication::processEvents();assert(!preview.hasUnsavedChanges()&&physical(1).toString()==first);
+    QLocale::setDefault(QLocale(QLocale::German,QLocale::Austria));
     edit(0,changed);assert(preview.hasUnsavedChanges()&&grid->isVisible()&&root->item("Stamp").kind==VbaValue::Kind::Date&&root->item("Stamp").number==value(changed).number);
     assert(model->data(model->index(0,1)).toString()==display(changed)&&model->data(model->index(0,1),Qt::EditRole).toString()==changed&&physical(1).toString()==first);
     grid->setCurrentIndex(model->index(1,1));QApplication::processEvents();assert(!preview.hasUnsavedChanges()&&physical(1).toString()==changed);
@@ -2109,6 +2129,24 @@ End
         assert(!(model->flags(model->index(0,0))&Qt::ItemIsEditable));for(int c=1;c<5;++c)assert(model->flags(model->index(0,c))&Qt::ItemIsEditable);
         const auto original=row(1);
         assert(model->data(model->index(0,4),Qt::EditRole).toString()==amountText(123456)&&model->data(model->index(0,4)).toString()==amountDisplay(123456));
+
+        grid->setCurrentIndex(model->index(0,4));grid->setFocus();QApplication::processEvents();
+        QApplication::clipboard()->setText("7,5000");QTest::keyClick(grid,Qt::Key_V,Qt::ControlModifier);QApplication::processEvents();
+        assert(preview.hasUnsavedChanges()&&root->item("Price").currencyUnits==75000&&row(1)==original);
+        QTest::keyClick(grid,Qt::Key_Return,Qt::ShiftModifier);QApplication::processEvents();
+        assert(!preview.hasUnsavedChanges()&&row(1)[3].toLongLong()==75000);
+        QApplication::clipboard()->setText("12,3456");QTest::keyClick(grid,Qt::Key_V,Qt::ControlModifier);
+        QTest::keyClick(grid,Qt::Key_Return,Qt::ShiftModifier);QApplication::processEvents();
+        assert(!preview.hasUnsavedChanges()&&row(1)==original);
+        QApplication::clipboard()->setText("not-a-price");QTest::keyClick(grid,Qt::Key_V,Qt::ControlModifier);QApplication::processEvents();
+        assert(preview.hasUnsavedChanges()&&row(1)==original&&model->data(model->index(0,4),Qt::EditRole).toString()=="not-a-price");
+        QApplication::clipboard()->setText("9,2500");QTest::keyClick(grid,Qt::Key_V,Qt::ControlModifier);QApplication::processEvents();
+        assert(preview.hasUnsavedChanges()&&root->item("Price").currencyUnits==92500&&row(1)==original);
+        QTest::keyClick(grid,Qt::Key_Escape);QApplication::processEvents();assert(!preview.hasUnsavedChanges()&&row(1)==original);
+        grid->setCurrentIndex(model->index(0,1));grid->setFocus();QApplication::processEvents();
+        QApplication::clipboard()->setText("256");QTest::keyClick(grid,Qt::Key_V,Qt::ControlModifier);QApplication::processEvents();
+        assert(preview.hasUnsavedChanges()&&row(1)==original&&model->data(model->index(0,1),Qt::EditRole).toString()=="256");
+        QTest::keyClick(grid,Qt::Key_Escape);QApplication::processEvents();assert(!preview.hasUnsavedChanges()&&row(1)==original);
         const auto begin=[&](int r,int c){grid->setCurrentIndex(model->index(r,c));grid->setFocus();QApplication::processEvents();QTest::keyClick(grid,Qt::Key_F2);QApplication::processEvents();auto* editor=qobject_cast<QLineEdit*>(QApplication::focusWidget());assert(editor&&grid->isAncestorOf(editor));return editor;};
         auto* editor=begin(0,4);assert(editor->text()==amountText(123456));QTest::keyClick(editor,Qt::Key_Return);QApplication::processEvents();assert(!preview.hasUnsavedChanges()&&row(1)==original);
         editor=begin(0,4);editor->selectAll();QTest::keyClicks(editor,"-12,34565");QTest::keyClick(editor,Qt::Key_Return);QApplication::processEvents();
