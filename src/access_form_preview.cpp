@@ -8612,6 +8612,30 @@ void AccessFormPreview::openFindDialog() {
     });
     dialog->show(); dialog->activateWindow(); query->setFocus(); query->selectAll();
 }
+namespace {
+struct FormBulkTextEdit {QVariant id;QString original,replaced;};
+QVector<FormBulkTextEdit> checkedFormBulkPlan(const QVector<QVariantList>& rows,const QVector<QVariant>& identities,
+    int sourceColumn,const linaccess::NativeTableFindArguments& arguments,const QString& replacement) {
+    using linaccess::VbaRuntimeError;
+    if(sourceColumn<0||identities.size()!=rows.size()||rows.size()>10000)
+        throw VbaRuntimeError(3251,"Alle ersetzen überschreitet die native Datensatzgrenze.");
+    QVector<FormBulkTextEdit> edits;qsizetype units=0;
+    const auto sensitivity=arguments.sensitive?Qt::CaseSensitive:Qt::CaseInsensitive;
+    (void)linaccess::replaceNativeText({},arguments.text,replacement,arguments.mode,sensitivity,true);
+    for(int row=0;row<rows.size();++row) {
+        const auto raw=rows[row].value(sourceColumn);
+        if(raw.isNull())continue;
+        const auto text=raw.toString();
+        const auto output=linaccess::replaceNativeText(text,arguments.text,replacement,arguments.mode,sensitivity,true);
+        if(!output.matched)continue;
+        units+=text.size()+output.value.size();
+        if(edits.size()>=1000||units>32*1024*1024||identities[row].isNull())
+            throw VbaRuntimeError(3251,"Alle ersetzen überschreitet die native Änderungsgrenze.");
+        edits.append({identities[row],text,output.value});
+    }
+    return edits;
+}
+}
 void AccessFormPreview::openReplaceDialog() {
     using linaccess::VbaRuntimeError;
     ++nativeExecutionDepth();const auto execution=qScopeGuard([]{--nativeExecutionDepth();disposeClosedForms();});
@@ -8664,15 +8688,10 @@ void AccessFormPreview::openReplaceDialog() {
         };
         linaccess::NativeTableFindArguments initial;initial.column=selected>=0?selected:fields.front().second;
         if(selected>=0)initial.text=initialText;initial.mode=1;initial.direction=2;
-        auto* dialog=linaccess::nativeTableFindDialog(this,fields,{},initial,
-            [self,fieldName](linaccess::NativeTableFindArguments args)->QString {
-                if(!self)return {};
-                return self->findNextRecord(args.text,fieldName(args.column),args.mode,args.sensitive,0,false,args.direction);
-            },
-            [self,resolve,fieldName,names](linaccess::NativeTableFindArguments args,QString replacement)->QString {
+        auto replaceOne=[self,resolve,fieldName,names](linaccess::NativeTableFindArguments args,QString replacement,bool bulk)->QString {
                 if(!self)return {};
                 ++nativeExecutionDepth();const auto executing=qScopeGuard([]{--nativeExecutionDepth();disposeClosedForms();});
-                if(self->findingRecord_||self->recordCommandRunning_||!self->commitControls())return "Ersetzen abgebrochen.";
+                if((self->findingRecord_&&!bulk)||self->recordCommandRunning_||!self->commitControls())return "Ersetzen abgebrochen.";
                 auto line=resolve(args.column);
                 const auto field=fieldName(args.column),name=names.value(args.column);
                 const auto identity=self->rowIds_.value(self->currentRecordIndex_-1);
@@ -8680,7 +8699,7 @@ void AccessFormPreview::openReplaceDialog() {
                 const auto value=self->getFieldValue(name.toStdString());
                 if(value.kind==linaccess::VbaValue::Kind::Null)return "Der aktuelle Feldwert stimmt nicht mit dem Suchwert überein.";
                 const auto output=linaccess::replaceNativeText(QString::fromStdString(value.asText()),args.text,replacement,args.mode,
-                    args.sensitive?Qt::CaseSensitive:Qt::CaseInsensitive,false);
+                    args.sensitive?Qt::CaseSensitive:Qt::CaseInsensitive,bulk);
                 if(!output.matched)return "Der aktuelle Feldwert stimmt nicht mit dem Suchwert überein.";
                 self->ensureWritableControl(name.toStdString());
                 if(output.value.size()>line->maxLength())throw VbaRuntimeError(3251,"Ersatztext überschreitet Feldkapazität.");
@@ -8720,7 +8739,75 @@ void AccessFormPreview::openReplaceDialog() {
                 self->findState_.formatted=false;self->findState_.wildcards=false;self->findState_.value.reset();
                 self->findState_.formatControl.clear();self->findState_.advance=true;
                 return "Feldwert ersetzt.";
-            },{},false);
+        };
+        auto eligibleBulk=[self] {
+            if(!self||!self->directTable_||self->layout_.nativeQueryUpdateOnly||self->linkedSubform_||
+               !self->subforms_.isEmpty()||!self->layout_.events.isEmpty()||self->layout_.timerInterval>0||
+               self->filterOn_||self->physicalFormTable_.isEmpty()||
+               self->layout_.recordSource.trimmed().compare(self->physicalFormTable_,Qt::CaseInsensitive)!=0)return false;
+            for(const auto& c:self->layout_.controls)
+                if(!c.onClick.isEmpty()||!c.onChange.isEmpty()||!c.onUndo.isEmpty()||!c.onDirty.isEmpty()||
+                   !c.onGotFocus.isEmpty()||!c.onLostFocus.isEmpty()||!c.onExit.isEmpty()||!c.onEnter.isEmpty()||
+                   !c.onNotInList.isEmpty()||!c.afterUpdate.isEmpty()||!c.beforeUpdate.isEmpty()||!c.onDblClick.isEmpty()||
+                   !c.onKeyDown.isEmpty()||!c.onKeyPress.isEmpty()||!c.onKeyUp.isEmpty()||
+                   !c.onMouseDown.isEmpty()||!c.onMouseUp.isEmpty()||!c.onMouseMove.isEmpty())return false;
+            return true;
+        };
+        std::function<QString(linaccess::NativeTableFindArguments,QString)> replaceAll;
+        if(eligibleBulk())replaceAll=[self,resolve,fieldName,names,replaceOne,eligibleBulk](linaccess::NativeTableFindArguments args,QString replacement)->QString {
+            if(!self)return {};
+            ++nativeExecutionDepth();const auto executing=qScopeGuard([]{--nativeExecutionDepth();disposeClosedForms();});
+            if(self->findingRecord_||self->recordCommandRunning_||args.direction!=2||!eligibleBulk())
+                throw VbaRuntimeError(3251,"Alle ersetzen erfordert ein direktes Formular ohne Ereignisbindungen oder Filter.");
+            QScopedValueRollback<bool> replacing(self->findingRecord_,true);
+            if(!self->commitControls()||!self->saveRecord()||!self||self->closed_||self->openCancelled_)
+                return "Ersetzen abgebrochen.";
+            (void)resolve(args.column);
+            const auto field=fieldName(args.column),name=names.value(args.column);
+            const int sourceColumn=columnIndex(field,self->dataColumns_);
+            self->checkPhysicalRecordSource();
+            const auto primary=self->db_.primaryIndex(self->physicalFormTable_);
+            bool key=false;for(int i=0;i<primary.count();++i)key|=primary.fieldName(i).compare(field,Qt::CaseInsensitive)==0;
+            if(sourceColumn<0||key)throw VbaRuntimeError(3251,"Alle ersetzen ist für Schlüsselfelder nicht verfügbar.");
+            const auto edits=checkedFormBulkPlan(self->recordRows_,self->rowIds_,sourceColumn,args,replacement);
+            if(edits.isEmpty())return "Keine passenden Feldwerte gefunden.";
+            const auto initialIdentity=self->rowIds_.value(self->currentRecordIndex_-1);
+            int saved=0;
+            const auto partial=[&saved]{return QString("%1 Feldwerte ersetzt; Ersetzen abgebrochen.").arg(saved);};
+            for(const auto& edit:edits) {
+                if(!self||!eligibleBulk()||self->closed_||self->openCancelled_)return partial();
+                const auto position=self->rowIds_.indexOf(edit.id);
+                if(position<0)return partial();
+                self->selectRecord(static_cast<int>(position+1));
+                if(!self||self->closed_||self->openCancelled_||self->currentRecordIndex_<1||
+                   self->rowIds_.value(self->currentRecordIndex_-1)!=edit.id)return partial();
+                try {
+                    (void)resolve(args.column);
+                    const auto value=self->getFieldValue(name.toStdString());
+                    if(value.kind==linaccess::VbaValue::Kind::Null||QString::fromStdString(value.asText())!=edit.original)
+                        return partial();
+                    if(replaceOne(args,replacement,true)!=QStringLiteral("Feldwert ersetzt."))return partial();
+                } catch(const VbaRuntimeError&) {return partial();}
+                ++saved;
+            }
+            if(self) {
+                const auto position=self->rowIds_.indexOf(initialIdentity);
+                if(position>=0)self->selectRecord(static_cast<int>(position+1));
+                self->findState_.text=args.text;self->findState_.field=field;self->findState_.mode=args.mode;
+                self->findState_.sensitive=args.sensitive;self->findState_.direction=args.direction;
+                self->findState_.formatted=false;self->findState_.wildcards=false;self->findState_.value.reset();
+                self->findState_.formatControl.clear();self->findState_.advance=false;
+            }
+            return QString("%1 Feldwerte ersetzt und gespeichert.").arg(saved);
+        };
+        auto* dialog=linaccess::nativeTableFindDialog(this,fields,{},initial,
+            [self,fieldName](linaccess::NativeTableFindArguments args)->QString {
+                if(!self)return {};
+                return self->findNextRecord(args.text,fieldName(args.column),args.mode,args.sensitive,0,false,args.direction);
+            },
+            [replaceOne](linaccess::NativeTableFindArguments args,QString replacement) {
+                return replaceOne(std::move(args),std::move(replacement),false);
+            },std::move(replaceAll),false);
         if(dialog){dialog->setObjectName("access-form-replace-dialog");dialog->setProperty("la_replace_view","form");connect(this,&QDialog::finished,dialog,&QDialog::reject);}
         return;
     }
@@ -8837,23 +8924,7 @@ void AccessFormPreview::openReplaceDialog() {
             bool key=false;for(int i=0;i<primary.count();++i)key|=primary.fieldName(i).compare(field,Qt::CaseInsensitive)==0;
             if(sourceColumn<0||key)
                 throw VbaRuntimeError(3251,"Alle ersetzen ist für Schlüsselfelder nicht verfügbar.");
-            if(self->rowIds_.size()!=self->recordRows_.size()||self->recordRows_.size()>10000)
-                throw VbaRuntimeError(3251,"Alle ersetzen überschreitet die native Datensatzgrenze.");
-            struct Edit {QVariant id;QString original,replaced;};
-            QVector<Edit> edits;qsizetype units=0;
-            const auto sensitivity=arguments.sensitive?Qt::CaseSensitive:Qt::CaseInsensitive;
-            (void)linaccess::replaceNativeText({},arguments.text,replacement,arguments.mode,sensitivity,true);
-            for(int row=0;row<self->recordRows_.size();++row) {
-                const auto raw=self->recordRows_[row].value(sourceColumn);
-                if(raw.isNull())continue;
-                const auto text=raw.toString();
-                const auto output=linaccess::replaceNativeText(text,arguments.text,replacement,arguments.mode,sensitivity,true);
-                if(!output.matched)continue;
-                units+=text.size()+output.value.size();
-                if(edits.size()>=1000||units>32*1024*1024||self->rowIds_[row].isNull())
-                    throw VbaRuntimeError(3251,"Alle ersetzen überschreitet die native Änderungsgrenze.");
-                edits.append({self->rowIds_[row],text,output.value});
-            }
+            const auto edits=checkedFormBulkPlan(self->recordRows_,self->rowIds_,sourceColumn,arguments,replacement);
             if(edits.isEmpty())return "Keine passenden Feldwerte gefunden.";
             const auto initialIdentity=self->rowIds_.value(self->currentRecordIndex_-1);
             int saved=0;

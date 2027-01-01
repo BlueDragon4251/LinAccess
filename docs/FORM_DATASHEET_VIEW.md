@@ -1504,6 +1504,15 @@ it does not replay or silently roll back earlier saved records.
 Successful completion restores the previously selected physical record.
 Tests verify multi-occurrence replacement, unchanged other fields, no
 match, and a later physical CHECK failure with prior saved effects and
-ordinary Escape correction. Bulk replacement in normal Form View,
-whole-form scope, projected query forms, and exact Access 11 failure
+ordinary Escape correction. Whole-form scope, projected query forms, and exact Access 11 failure
 sequencing remain separate work.
+
+
+The same bounded Replace All plan is available in direct, unfiltered,
+event-free flat Form View. Each exact matching bound field uses the
+existing native single-field replacement edit/save pipeline, with all
+literal occurrences substituted. The separate native tests check full
+success, the original selected record, other fields, no-match, and a
+later CHECK refusal with previously saved effects and ordinary Escape
+correction. Forms with event bindings retain the single replacement
+command; bulk event sequencing is not inferred.
