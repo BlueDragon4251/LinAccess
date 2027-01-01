@@ -3486,6 +3486,26 @@ End Sub
     grid->setCurrentIndex(model->index(29998,1));QApplication::processEvents();
     assert(root->member("CurrentRecord",{}).asNumber()==29999&&root->member("SelHeight",{}).asNumber()==0);
 
+    // Actual original journal: mouse field-edge selection creates a
+    // stored-cell rectangle, without selecting records or entering EXT.
+    grid->scrollTo(model->index(29999,0),QAbstractItemView::PositionAtTop);QApplication::processEvents();
+    auto* dataViewport=grid->viewport();
+    const auto mouseCell=[&](int row,int column,bool edge){const auto rect=grid->visualRect(model->index(row,column));return QPoint(edge?rect.left()+2:rect.center().x(),rect.center().y());};
+    const auto firstMouse=mouseCell(29999,0,true),lastMouse=mouseCell(30000,1,false);
+    assert(dataViewport->rect().contains(firstMouse)&&dataViewport->rect().contains(lastMouse));
+    QTest::mousePress(dataViewport,Qt::LeftButton,Qt::NoModifier,firstMouse);
+    QMouseEvent cellMotion(QEvent::MouseMove,QPointF(lastMouse),QPointF(dataViewport->mapToGlobal(lastMouse)),Qt::NoButton,Qt::LeftButton,Qt::NoModifier);
+    QApplication::sendEvent(dataViewport,&cellMotion);
+    assert(root->member("SelTop",{}).asNumber()==30000&&root->member("SelHeight",{}).asNumber()==2&&root->member("SelLeft",{}).asNumber()==1&&root->member("SelWidth",{}).asNumber()==2);
+    QTest::mouseRelease(dataViewport,Qt::LeftButton,Qt::NoModifier,lastMouse);QApplication::processEvents();
+    QString mouseCells;
+    for(int row=29999;row<=30000;++row) {
+        if(row>29999)mouseCells+="\r\n";
+        mouseCells+=quote(model->data(model->index(row,0),Qt::DisplayRole).toString())+'\t'+quote(model->data(model->index(row,1),Qt::DisplayRole).toString());
+    }
+    grid->setFocus();QTest::keyClick(grid,Qt::Key_C,Qt::ControlModifier);
+    assert(QApplication::clipboard()->text()==mouseCells&&root->member("CurrentRecord",{}).asNumber()==30000&&!preview.hasUnsavedChanges());
+    QTest::keyClick(grid,Qt::Key_Escape);assert(root->member("SelHeight",{}).asNumber()==0);
     grid->setCurrentIndex(model->index(29999,0));QApplication::processEvents();grid->setFocus();
     auto* extendStatus=preview.findChild<QLabel*>("access-record-status");assert(extendStatus);
     const auto previousStatus=extendStatus->text();

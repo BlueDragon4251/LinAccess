@@ -102,6 +102,7 @@ void AccessFormPreview::clearRecordSelection() {
         grid->setProperty("la_form_record_tail",QVariant{});
         grid->setProperty("la_form_record_all",QVariant{});
         grid->verticalHeader()->viewport()->setProperty("la_form_record_drag",QVariant{});
+        grid->viewport()->setProperty("la_form_cell_selection_drag",QVariant{});
     }
     if (!recordSelected_) {if(columnSelected||extendActive)syncFormDatasheetSelection();return;}
     recordSelected_=false; recordSelector_->setStyleSheet({});updateRecordMarker();syncFormDatasheetSelection();

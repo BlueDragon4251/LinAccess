@@ -381,6 +381,14 @@ direct-table test, the 2×2 rectangle excludes the new-record slot, copies
 displayed values without headings or typed record MIME, and supports a
 moved 1×1 rectangle, invalid dimension refusal and reset. Losing the
 proved range context clears the selection without editing rows.
+Dragging from the left edge of an ordinary visible field now creates a
+stored-cell rectangle in the two proved lanes, distinct from a normal
+editor click, checkbox or lookup interaction. The active record follows
+the starting field, not the dragged endpoint; the rectangle shrinks or
+extends within visible stored rows and never includes the virtual new
+record. Release preserves the selection for plain-text copy without
+headings, and Escape clears it. The native four-field test and the exact
+original journal regression exercise these actual mouse paths.
 Unselected rectangle initialization, repeated F8 word/field/record/all
 escalation and writing to cell ranges remain separate. References:
 [Access 2003 keyboard help](https://documentation.help/MS-Office-Access-2003/AccessKeyboardShortcuts.htm),

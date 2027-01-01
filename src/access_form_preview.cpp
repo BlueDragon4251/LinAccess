@@ -10156,6 +10156,85 @@ bool AccessFormPreview::eventFilter(QObject* watched,QEvent* event) {
         if(!grid||(watched!=grid&&watched!=grid->viewport()&&watched!=grid->verticalHeader()->viewport()))return QDialog::eventFilter(watched,event);
         if(watched==grid->viewport()) {
             auto* viewport=grid->viewport();
+            auto* sheetModel=dynamic_cast<FormDatasheetModel*>(grid->model());
+            const auto rankOf=[&](int logical) {
+                int rank=0;for(int visual=0;visual<grid->horizontalHeader()->count();++visual) {
+                    const int col=grid->horizontalHeader()->logicalIndex(visual);if(grid->isColumnHidden(col))continue;
+                    if(col==logical)return rank;
+                    ++rank;
+                }
+                return -1;
+            };
+            const auto canSelectCells=[&] {
+                return sheetModel&&canChangeFormDatasheetPresentation()&&!dataTruncated_&&!recordRows_.isEmpty()&&
+                    ((!property("la_form_datasheet_editable").toBool()&&
+                      (!directTable_||(!layout_.allowEdits&&!layout_.allowAdditions&&!layout_.allowDeletions)))||
+                     (property("la_form_column_range_capable").toBool()&&linaccess::nativeFormColumnRangeEventFree(layout_)));
+            };
+            const auto cellDrag=viewport->property("la_form_cell_selection_drag").toMap();
+            if(!cellDrag.isEmpty()) {
+                const auto stop=[&]{viewport->setProperty("la_form_cell_selection_drag",QVariant{});};
+                if(event->type()==QEvent::Hide||event->type()==QEvent::UngrabMouse||event->type()==QEvent::Leave||
+                    event->type()==QEvent::MouseButtonPress||event->type()==QEvent::MouseButtonDblClick)stop();
+                else if(event->type()==QEvent::MouseButtonRelease) {
+                    const auto* mouse=static_cast<QMouseEvent*>(event);
+                    if(mouse->button()==Qt::LeftButton){stop();event->accept();return true;}
+                } else if(event->type()==QEvent::MouseMove) {
+                    const auto* mouse=static_cast<QMouseEvent*>(event);
+                    auto rectangle=grid->property("la_form_extend_selection").toMap();
+                    const int row=cellDrag.value("row").toInt(),column=cellDrag.value("column").toInt();
+                    if(!canSelectCells()||!mouse->buttons().testFlag(Qt::LeftButton)||recordSelected_||
+                       currentRecordIndex_!=row+1||!rectangle.value("programmatic").toBool()||!rectangle.value("selected").toBool()||
+                       rectangle.value("row").toInt()!=row||rectangle.value("column").toInt()!=column||
+                       grid->property("la_form_header_serial").toULongLong()!=cellDrag.value("serial").toULongLong())stop();
+                    else {
+                        const auto end=grid->indexAt(mouse->position().toPoint());const int endColumn=rankOf(end.column());
+                        if(end.isValid()&&end.row()<recordRows_.size()&&endColumn>=0&&
+                            qint64(qAbs(end.row()-row)+1)*(qAbs(endColumn-column)+1)<=1000000) {
+                            rectangle.insert("rectTop",qMin(row,end.row()));rectangle.insert("rectLeft",qMin(column,endColumn));
+                            rectangle.insert("rectHeight",qAbs(end.row()-row)+1);rectangle.insert("rectWidth",qAbs(endColumn-column)+1);
+                            grid->setProperty("la_form_extend_selection",rectangle);syncFormDatasheetSelection();
+                        }
+                    }
+                    event->accept();return true;
+                }
+            }
+            if(event->type()==QEvent::MouseButtonPress) {
+                const auto* mouse=static_cast<QMouseEvent*>(event);const auto point=mouse->position().toPoint();
+                const auto cell=grid->indexAt(point);const auto bounds=grid->visualRect(cell);
+                // Access uses the left field edge for selection, distinct
+                // from an ordinary click in the editor or lookup/checkbox.
+                if(mouse->button()==Qt::LeftButton&&mouse->modifiers()==Qt::NoModifier&&canSelectCells()&&
+                   cell.isValid()&&cell.row()<recordRows_.size()&&rankOf(cell.column())>=0&&bounds.contains(point)&&
+                   point.x()-bounds.left()<=3&&!sheetModel->lookupColumn(cell)&&!cell.data(Qt::CheckStateRole).isValid()) {
+                    const int target=cell.row()+1;const auto sourceRow=recordRows_.value(target-1);
+                    const auto identity=directTable_?rowIds_.value(target-1):QVariant{};
+                    const auto field=sheetModel->columnNames().value(cell.column());
+                    ++nativeExecutionDepth();const auto executing=qScopeGuard([]{--nativeExecutionDepth();disposeClosedForms();});
+                    const QPointer<AccessFormPreview> guarded=this;const QPointer<QTableView> sheet=grid;const QPointer<FormDatasheetModel> guardedModel=sheetModel;
+                    clearRecordSelection();
+                    if(target!=currentRecordIndex_)selectRecord(target);
+                    if(guarded&&sheet&&guardedModel&&sheet->model()==guardedModel&&canSelectCells()&&
+                       currentRecordIndex_==target&&recordRows_.value(target-1)==sourceRow&&
+                       (identity.isNull()||rowIds_.value(target-1)==identity)) {
+                        const int logical=guardedModel->columnNames().indexOf(field);const int rank=rankOf(logical);
+                        if(rank>=0) {
+                            sheet->setFocus(Qt::MouseFocusReason);
+                            if(guarded&&sheet&&guardedModel&&sheet->model()==guardedModel&&canSelectCells()&&currentRecordIndex_==target&&
+                               guardedModel->columnNames().value(logical)==field&&rankOf(logical)==rank&&recordRows_.value(target-1)==sourceRow) {
+                                {const QSignalBlocker blocked(sheet->selectionModel());sheet->selectionModel()->setCurrentIndex(
+                                    guardedModel->index(target-1,logical),QItemSelectionModel::ClearAndSelect);}
+                                sheet->setProperty("la_form_extend_selection",QVariantMap{{"row",target-1},{"column",rank},{"selected",true},
+                                    {"programmatic",true},{"rectTop",target-1},{"rectLeft",rank},{"rectHeight",1},{"rectWidth",1}});
+                                sheet->viewport()->setProperty("la_form_cell_selection_drag",QVariantMap{{"row",target-1},{"column",rank},
+                                    {"serial",sheet->property("la_form_header_serial")}});
+                                syncFormDatasheetSelection();
+                            }
+                        }
+                    }
+                    event->accept();return true;
+                }
+            }
             const auto handled=viewport->property("la_checkbox_press_handled").toBool();
             const auto gesture=viewport->property("la_checkbox_gesture").toMap();
             const auto clear=[&] {

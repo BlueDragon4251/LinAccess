@@ -1917,6 +1917,23 @@ End
     press(2);move(point(3,2));release(point(3,2));assert(root->member("SelWidth",{}).asNumber()==2);
     press(2);move(point(1,1));release(point(1,1));
     assert(names()==initial&&root->member("CurrentRecord",{}).asNumber()==2&&!preview.hasUnsavedChanges());
+    // First press in the field-selection edge, then drag across
+    // adjacent stored cells (not through the row/column selectors).
+    QTest::keyClick(grid,Qt::Key_Escape);
+    auto* cells=grid->viewport();
+    const auto cellPoint=[&](int row,int column,bool edge){const auto rect=grid->visualRect(grid->model()->index(row,column));return QPoint(edge?rect.left()+2:rect.center().x(),rect.center().y());};
+    QTest::mousePress(cells,Qt::LeftButton,Qt::NoModifier,cellPoint(0,1,true));
+    const auto dragCell=[&](int row,int column){const auto where=cellPoint(row,column,false);QMouseEvent e(QEvent::MouseMove,QPointF(where),QPointF(cells->mapToGlobal(where)),Qt::NoButton,Qt::LeftButton,Qt::NoModifier);QApplication::sendEvent(cells,&e);};
+    dragCell(1,2);
+    assert(root->member("SelTop",{}).asNumber()==1&&root->member("SelLeft",{}).asNumber()==2&&root->member("SelHeight",{}).asNumber()==2&&root->member("SelWidth",{}).asNumber()==2);
+    assert(root->member("CurrentRecord",{}).asNumber()==1&&grid->selectionModel()->selectedIndexes().size()==4);
+    dragCell(2,2);assert(root->member("SelHeight",{}).asNumber()==2&&!grid->selectionModel()->isSelected(grid->model()->index(2,2)));
+    dragCell(0,1);assert(root->member("SelHeight",{}).asNumber()==1&&root->member("SelWidth",{}).asNumber()==1);
+    dragCell(1,2);QTest::mouseRelease(cells,Qt::LeftButton,Qt::NoModifier,cellPoint(1,2,false));QApplication::processEvents();
+    QTest::keyClick(grid,Qt::Key_C,Qt::ControlModifier);assert(QApplication::clipboard()->text()=="b1\tc1\r\nb2\tc2");
+    assert(!QApplication::clipboard()->mimeData()->hasFormat(nativeRecordMime)&&!preview.hasUnsavedChanges());
+    QTest::keyClick(grid,Qt::Key_Escape);assert(root->member("SelHeight",{}).asNumber()==0);
+    grid->setCurrentIndex(grid->model()->index(1,0));QApplication::processEvents();
     const auto d=root->objectMember("D",{}).object;d->assign("ColumnHidden",VbaValue::logical(true));QApplication::processEvents();
     assert((names()==QStringList{"A","B","C"})&&!header->sectionsMovable());
     press(1);move(point(2,2));release(point(2,2));assert(root->member("SelWidth",{}).asNumber()==2);
