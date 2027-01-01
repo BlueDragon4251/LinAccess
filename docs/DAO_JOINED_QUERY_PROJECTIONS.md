@@ -7,9 +7,9 @@ qualified equality to the target's matching native integer field. The initial
 scope permits qualified target `*` or an explicit qualified target-field list,
 including aliases, and physical target ordering. It refuses projection of the
 lookup table, self joins, ambiguous or nonunique join keys, computed projection,
-multiple/outer joins and unproven source identities. The same proof is reused by explicit existing-row native normal forms
-(see [native query form design](NATIVE_QUERY_FORM_DESIGN.md)); query-result
-grid updateability remains unchanged.
+multiple/outer joins and unproven source identities. The same proof is reused by explicit existing-row native forms
+(see [native query form design](NATIVE_QUERY_FORM_DESIGN.md)) and by the
+bounded owned query-result datasheet adapter described below.
 
 The original selection is independently prepared to prove the exact ordered
 output names, declarations and physical origins. The writable cursor uses the
@@ -65,3 +65,25 @@ References: [DAO Recordset.Updatable](https://learn.microsoft.com/en-us/office/c
 and [Microsoft Access query editing](https://support.microsoft.com/en-us/access/edit-data-in-a-query).
 This is a scoped native implementation, not a Windows Access 11.0 join,
 collation, deletion or multi-table updateability oracle.
+
+## Existing-row owned query-result datasheets
+
+The native editable query document can open an owned, unparameterized,
+checked single-target INNER JOIN as an actual target-backed grid. Its
+visible fields and aliases are exactly the proved projection; unprojected
+fields and the stable primary key are not writable. The source lookup
+membership is retained in the data model's base filter, included in the
+optimistic target UPDATE and reconfirmed within the same transaction
+before retiring the edit. A changed lookup match, target observation,
+source definition or schema prevents a stale write. A target edit that
+would leave the checked membership is rolled back in this bounded grid
+lane; no Access 11.0 behavior for that transition is inferred.
+Insertion/deletion and additional query-grid filter overlays are not
+enabled in this scope. The previous mixed projection, imported named
+query and parameterized query-result read-only paths are unchanged.
+
+Actual native GUI and model tests exercise a saved owned query, the visible
+projection and case-preserved aliases, a keyboard edit and genuine Save,
+exact Currency, stale lookup and changed saved definition rejection,
+membership rollback, schema invalidation and an unchanged read-only
+mixed-source result. All physical rows are synthetic test data.

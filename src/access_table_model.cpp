@@ -6,6 +6,8 @@
 #include "dao_database.hpp"
 #include "native_observed_record.hpp"
 #include "access_table_model.hpp"
+#include "native_joined_query.hpp"
+#include <sqlite3.h>
 #include "access_table_import.hpp"
 #include "access_autonumber.hpp"
 #include "vba_qt_value.hpp"
@@ -127,19 +129,59 @@ QVariant AccessTableModel::checkedColumnInput(int column,const QVariant& input) 
     else throw VbaRuntimeError(13,"Decimal input requires a supported numeric/text value");
     return sqlDecimalFieldValue(value,shape->first,shape->second);
 }
+void AccessTableModel::clearJoinedWriteSource() {
+    joinedSource_.clear();joinedPredicate_.clear();joinedProjection_.clear();joinedOrdering_.clear();joinedColumns_.clear();joinedSchemaVersion_=0;
+}
+bool AccessTableModel::setJoinedWriteSource(const QString& source) {
+    if(saving_||changing_||isDirty()||hasJoinedWriteSource()||source.isEmpty())return reject(3251);
+    try {
+        QString predicate;QVector<QPair<int,Qt::SortOrder>> order;QVector<AccessQueryColumn> projection;
+        const auto target=editableAccessJoinedQueryTable(database(),source,&predicate,&order,&projection);
+        if(target!=tableName()||predicate.isEmpty()||projection.isEmpty())return reject(3251);
+        QSqlQuery version(database());if(!version.exec("PRAGMA main.schema_version")||!version.next())return reject(3420);
+        const auto revision=version.value(0).toLongLong();version.finish();QSet<int> columns;QVector<QPair<int,QString>> fields;
+        for(const auto& item:projection){if(item.column<0||item.column>=record().count()||columns.contains(item.column))return reject(3251);columns.insert(item.column);fields.append({item.column,item.alias});}
+        joinedSource_=source;joinedPredicate_=predicate;joinedProjection_=fields;joinedOrdering_=order;joinedColumns_=columns;joinedSchemaVersion_=revision;
+        if(!joinedWriteSourceValid()){clearJoinedWriteSource();return reject(3420);}
+        QSqlTableModel::setFilter(joinedPredicate_);return true;
+    } catch(const VbaRuntimeError& error){clearJoinedWriteSource();return reject(error.number);}
+    catch(const std::exception&){clearJoinedWriteSource();return reject(3251);}
+}
+bool AccessTableModel::joinedWriteSourceValid() const {
+    if(!hasJoinedWriteSource())return false;
+    try {
+        QSqlQuery version(database());if(!version.exec("PRAGMA main.schema_version")||!version.next()||version.value(0).toLongLong()!=joinedSchemaVersion_)return false;version.finish();
+        QString predicate;QVector<QPair<int,Qt::SortOrder>> order;QVector<AccessQueryColumn> projection;
+        if(editableAccessJoinedQueryTable(database(),joinedSource_,&predicate,&order,&projection)!=tableName()||predicate!=joinedPredicate_||order!=joinedOrdering_)return false;
+        QVector<QPair<int,QString>> fields;for(const auto& item:projection)fields.append({item.column,item.alias});
+        return fields==joinedProjection_;
+    }catch(const std::exception&){return false;}
+}
+bool AccessTableModel::joinedFieldWritable(int column) const {
+    if(!hasJoinedWriteSource())return true;
+    if(!joinedColumns_.contains(column))return false;
+    const auto name=record().fieldName(column);const auto key=primaryKey();
+    for(int i=0;i<key.count();++i)if(key.fieldName(i).compare(name,Qt::CaseInsensitive)==0)return false;
+    return !name.isEmpty();
+}
+void AccessTableModel::setFilter(const QString& filter) {
+    if(hasJoinedWriteSource()&&filter!=joinedPredicate_){(void)rejectEdit(3251,"Filter für dieses verknüpfte Datenblatt noch nicht unterstützt.");return;}
+    QSqlTableModel::setFilter(filter);
+}
 void AccessTableModel::setTable(const QString& table) {
     if(saving_ || changing_) { (void)reject(2501); return; }
-    queryAliases_.clear();sourceSort_.clear();advancedSort_.clear();clearBlockHistory();dirtyRows_.clear(); deletedRows_.clear(); submittedKeys_.clear(); insertedKey_.clear(); refreshedObservations_.clear(); QSqlTableModel::setTable(table); (void)refreshTypes();
+    clearJoinedWriteSource();queryAliases_.clear();sourceSort_.clear();advancedSort_.clear();clearBlockHistory();dirtyRows_.clear(); deletedRows_.clear(); submittedKeys_.clear(); insertedKey_.clear(); refreshedObservations_.clear(); QSqlTableModel::setTable(table); (void)refreshTypes();
 }
 bool AccessTableModel::select() {
     if(saving_ || changing_) return reject(2501);
+    if(hasJoinedWriteSource()&&(!joinedWriteSourceValid()||filter()!=joinedPredicate_))return reject(3420);
     clearBlockHistory();const bool result=refreshTypes() && QSqlTableModel::select();
     if(result) { dirtyRows_.clear(); deletedRows_.clear(); refreshedObservations_.clear(); }
     return result;
 }
 void AccessTableModel::clear() {
     if(saving_ || changing_) { (void)reject(2501); return; }
-    queryAliases_.clear();sourceSort_.clear();advancedSort_.clear();clearBlockHistory();refreshedObservations_.clear();QSqlTableModel::clear();decimalTypes_.clear();captions_.clear();descriptions_.clear();lookupDefinitions_.clear();lookups_.clear();unavailableLookups_.clear(); dirtyRows_.clear(); deletedRows_.clear(); submittedKeys_.clear(); insertedKey_.clear();
+    clearJoinedWriteSource();queryAliases_.clear();sourceSort_.clear();advancedSort_.clear();clearBlockHistory();refreshedObservations_.clear();QSqlTableModel::clear();decimalTypes_.clear();captions_.clear();descriptions_.clear();lookupDefinitions_.clear();lookups_.clear();unavailableLookups_.clear(); dirtyRows_.clear(); deletedRows_.clear(); submittedKeys_.clear(); insertedKey_.clear();
 }
 QVector<QPersistentModelIndex> AccessTableModel::rowAnchors(const QSet<int>& rows) const {
     QVector<QPersistentModelIndex> result; result.reserve(rows.size());
@@ -174,6 +216,7 @@ bool AccessTableModel::undoPendingRecord(int row) {
 bool AccessTableModel::insertRows(int row,int count,const QModelIndex& parent) {
     if(saving_ || changing_) return reject(2501);
     if(isReadOnly()) return reject(2448);
+    if(hasJoinedWriteSource())return reject(3251);
     const QScopedValueRollback<bool> changing(changing_,true);
     QMap<QString,QVariant> dateDefaults;if(count>0 && editStrategy()==OnManualSubmit) {try {dateDefaults=pendingScalarDefaults(database(),tableName(),types_);}catch(const VbaRuntimeError& error) {return reject(error.number);}}
     const auto dirtyAnchors=rowAnchors(dirtyRows_),deleteAnchors=rowAnchors(deletedRows_);
@@ -186,6 +229,7 @@ bool AccessTableModel::insertRows(int row,int count,const QModelIndex& parent) {
 bool AccessTableModel::removeRows(int row,int count,const QModelIndex& parent) {
     if(saving_ || changing_) return reject(2501);
     if(isReadOnly()) return reject(2448);
+    if(hasJoinedWriteSource())return reject(3251);
     const QScopedValueRollback<bool> changing(changing_,true);
     const auto dirtyAnchors=rowAnchors(dirtyRows_),deleteAnchors=rowAnchors(deletedRows_);
     QVector<QPersistentModelIndex> removed;
@@ -201,6 +245,7 @@ bool AccessTableModel::removeRows(int row,int count,const QModelIndex& parent) {
 bool AccessTableModel::stageRecordDeletions(const QVector<int>& rows) {
     if(saving_ || changing_) return reject(2501);
     if(isReadOnly()) return reject(2448);
+    if(hasJoinedWriteSource())return reject(3251);
     if(editStrategy()!=OnManualSubmit || primaryKey().isEmpty() || rows.isEmpty() || rows.size()>1000000) return reject(3251);
     if(!canPasteOverUpdates()) return reject(3251);
     auto ordered=rows;std::sort(ordered.begin(),ordered.end(),std::greater<int>());
@@ -647,7 +692,7 @@ QString AccessTableModel::clipboardText(const QModelIndex& index) const {
 }
 Qt::ItemFlags AccessTableModel::flags(const QModelIndex& index) const {
     auto result=QSqlTableModel::flags(index); if(!index.isValid()) return result;
-    if(isReadOnly()) return result & ~(Qt::ItemIsEditable|Qt::ItemIsUserCheckable);
+    if(isReadOnly()||!joinedFieldWritable(index.column())) return result & ~(Qt::ItemIsEditable|Qt::ItemIsUserCheckable);
     const auto type=columnType(index.column());
     if((type=="DECIMAL_EXACT" && !decimalTypes_.contains(record().fieldName(index.column()).toCaseFolded())) || metadataError_ || generated_.contains(record().fieldName(index.column()).toCaseFolded()) || (type.contains("BLOB",Qt::CaseInsensitive) && !binaryWriting_)) return result & ~Qt::ItemIsEditable;
     if(type.contains("BOOL",Qt::CaseInsensitive)) result |= Qt::ItemIsUserCheckable;
@@ -720,6 +765,7 @@ bool AccessTableModel::commitLookupText(const QModelIndex& index,const QString& 
     catch(const std::exception&){return reject(3251);}
 }
 bool AccessTableModel::setRawModelData(const QModelIndex& index,const QVariant& value,int role) {
+    if(index.isValid()&&!joinedFieldWritable(index.column()))return reject(3164);
     // Qt captures primaryValues on the first edit. Its internal record must
     // retain physical Currency/Decimal values, not the editor's text.
     const QScopedValueRollback<bool> rawKeys(rawIdentityLookup_,true);
@@ -785,7 +831,7 @@ bool AccessTableModel::isGeneratedColumn(int column) const {
     return !metadataError_ && column>=0 && column<columnCount() && generated_.contains(record().fieldName(column).toCaseFolded());
 }
 bool AccessTableModel::isPasteColumn(int column,bool binary) const {
-    return !isReadOnly() && !metadataError_ && column>=0 && column<columnCount()
+    return !isReadOnly() && !metadataError_ && column>=0 && column<columnCount() && joinedFieldWritable(column)
         && !generated_.contains(record().fieldName(column).toCaseFolded())
         && (columnType(column)!="DECIMAL_EXACT" || decimalTypes_.contains(record().fieldName(column).toCaseFolded()))
         && (binary || !columnType(column).contains("BLOB",Qt::CaseInsensitive));
@@ -933,6 +979,7 @@ bool AccessTableModel::applyDataBlock(int firstRow,int firstColumn,const QVector
     }
     int originalRows=rowCount();
     const int appended=std::max(0,static_cast<int>(endRow)-originalRows);
+    if(hasJoinedWriteSource()&&appended>0)return reject(3251);
     struct Cell { int offset,column; QVariant value; };
     QVector<Cell> checked;QMap<QString,QVariant> dateDefaults;BlockHistory history;
     history.firstColumn=firstColumn;history.applied=true;history.skipGenerated=skipGenerated;if(mappedColumns) history.columns=*mappedColumns;if(suppliedColumns) history.suppliedColumns=*suppliedColumns;
@@ -1057,6 +1104,7 @@ QVector<AccessTableModel::CachedUpdate> AccessTableModel::captureUpdates() const
     return updates;
 }
 bool AccessTableModel::restoreUpdates(const QVector<CachedUpdate>& updates,int originalRows) {
+    if(hasJoinedWriteSource()&&std::any_of(updates.cbegin(),updates.cend(),[](const auto& item){return item.kind!=CachedUpdate::Update;}))return false;
     const auto inserted=std::count_if(updates.cbegin(),updates.cend(),[](const auto& update) {return update.kind==CachedUpdate::Insert;});
     if(inserted>originalRows) return false;const int physicalRows=originalRows-inserted;
     QSqlTableModel::revertAll();dirtyRows_.clear();deletedRows_.clear();
@@ -1174,6 +1222,14 @@ bool AccessTableModel::changeObservedRow(int row,const QSqlRecord* values) {
     // or the pending Qt cache. The complete observed tuple also provides a
     // safe single-row proof for native tables without a primary key.
     if(isReadOnly()) return reject(2448);if(metadataError_) return reject(metadataError_);
+    if(hasJoinedWriteSource()) {
+        if(!values)return reject(3251);
+        if(!joinedWriteSourceValid()||filter()!=joinedPredicate_)return reject(3420);
+        const auto handle=database().driver()->handle();
+        if(editStrategy()!=OnManualSubmit||!handle.isValid()||QByteArray(handle.typeName())!="sqlite3*")return reject(3251);
+        auto* connection=*static_cast<sqlite3* const*>(handle.constData());
+        if(!connection||sqlite3_get_autocommit(connection))return reject(3251);
+    }
     if(database().driverName()!=QStringLiteral("QSQLITE") || row<0 || row>=rowCount())return reject(3251);
     const auto quote=[](QString name){return '"'+name.replace('"',"\"\"")+'"';};
     QSqlQuery scope(database());
@@ -1189,18 +1245,36 @@ bool AccessTableModel::changeObservedRow(int row,const QSqlRecord* values) {
     try{observed=observedRowValues(row);}catch(const VbaRuntimeError& error){return reject(error.number);}
     for(int field=0;field<original.count();++field)fields.append(quote(original.fieldName(field)));
     if(values) for(int field=0;field<values->count();++field) if(values->isGenerated(field) && !generated_.contains(values->fieldName(field).toCaseFolded())) {
+        if(!joinedFieldWritable(field)) {
+            const auto prior=observed.value(field),proposed=values->value(field);
+            if(prior.isNull()!=proposed.isNull()||(!prior.isNull()&&(prior.metaType()!=proposed.metaType()||prior!=proposed)))return reject(3164);
+            continue;
+        }
         if(columnType(field)=="DECIMAL_EXACT" && !decimalTypes_.contains(values->fieldName(field).toCaseFolded()))return reject(3251);
         assignments.append(quote(values->fieldName(field))+"=?");changed.append(values->value(field));
     }
     if(values && assignments.isEmpty())return reject(3251);
     QString where;
     try{where="1"+observedRecordPredicate(fields,observed,originalValues);}catch(const VbaRuntimeError& error){return reject(error.number);}
+    if(hasJoinedWriteSource())where+=" AND ("+joinedPredicate_+")";
     const auto statement=(values ? "UPDATE "+table+" SET "+assignments.join(',') : "DELETE FROM "+table)+" WHERE "+where+" AND (SELECT COUNT(*) FROM "+table+" WHERE "+where+")=1";
     SqliteExecutionBudget budget(database());QSqlQuery query(database());if(!query.prepare(statement)){setLastError(query.lastError());return false;}
     for(const auto& value:changed)query.addBindValue(value);
     for(int pass=0;pass<2;++pass)for(const auto& value:originalValues)query.addBindValue(value);
     if(!query.exec()){setLastError(query.lastError());return false;}
     if(query.numRowsAffected()!=1)return reject(3197);
+    query.finish();
+    if(hasJoinedWriteSource()) {
+        QStringList keyFields;QVariantList keyValues,keyBindings;const auto key=primaryKey();
+        for(int i=0;i<key.count();++i){const int col=fieldIndex(key.fieldName(i));if(col<0||col>=observed.size()||observed[col].isNull())return reject(3251);keyFields.append(quote(key.fieldName(i)));keyValues.append(observed[col]);}
+        if(keyFields.isEmpty())return reject(3251);QString keyWhere;
+        try{keyWhere="1"+observedRecordPredicate(keyFields,keyValues,keyBindings);}catch(const VbaRuntimeError& error){return reject(error.number);}
+        if(!query.prepare("SELECT 1 FROM "+table+" WHERE "+keyWhere+" AND ("+joinedPredicate_+")")){setLastError(query.lastError());return false;}
+        for(const auto& item:keyBindings)query.addBindValue(item);
+        if(!query.exec()){setLastError(query.lastError());return false;}
+        if(!query.next())return rejectEdit(3251,"Datensatz muss in der verknüpften Abfrage verbleiben; Änderung zurückgesetzt.");
+        query.finish();
+    }
     return true;
 }
 bool AccessTableModel::updateRowInTable(int row,const QSqlRecord& values) {
@@ -1210,6 +1284,7 @@ bool AccessTableModel::deleteRowFromTable(int row) {
     emit beforeDelete(row);return changeObservedRow(row,nullptr);
 }
 bool AccessTableModel::insertRowIntoTable(const QSqlRecord& row) {
+    if(hasJoinedWriteSource())return reject(3251);
     insertedKey_.clear();
     auto values=row;
     bool hasValues=false;

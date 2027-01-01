@@ -36,11 +36,13 @@
 #include <QPrintPreviewWidget>
 #include <QPushButton>
 #include <QSqlQuery>
+#include <QSqlError>
 #include <QSqlRecord>
 #include <QTabWidget>
 #include <QTableWidget>
 #include <QTreeView>
 #include <QTreeWidget>
+#include <QTreeWidgetItemIterator>
 #include <QTextBlock>
 #include <QTextBrowser>
 #include <QLabel>
@@ -1557,6 +1559,65 @@ void testNativeRegionalDateTimePaste(MainWindow& window,QSqlDatabase db) {
     assert(q.exec("DROP TABLE regional_datetime_ui"));q.finish();
 }
 
+
+void testNativeJoinedQueryDatasheet(MainWindow& window,QSqlDatabase db) {
+    using namespace linaccess;
+    QSqlQuery sql(db);
+    assert(sql.exec("CREATE TABLE joined_grid_target(id INTEGER PRIMARY KEY,lookup_id INTEGER,label TEXT,amount CURRENCY_TICKS,secret TEXT)"));
+    assert(sql.exec("CREATE TABLE joined_grid_lookup(id INTEGER PRIMARY KEY,active INTEGER)"));
+    assert(sql.exec("INSERT INTO joined_grid_target VALUES(1,7,'one',9007199254740993,'keep1'),(2,8,'two',10000,'keep2'),(3,9,'outside',30000,'keep3')"));
+    assert(sql.exec("INSERT INTO joined_grid_lookup VALUES(7,1),(8,1),(9,0)"));sql.finish();
+    const QString name="Native joined editable grid",mixedName="Native mixed joined grid";
+    const QString source="SELECT t.label AS [Label],t.id AS [Key],t.lookup_id AS [LookupKey],t.amount AS [Cost] FROM joined_grid_target AS t INNER JOIN joined_grid_lookup AS u ON t.lookup_id=u.id WHERE u.active=1 ORDER BY t.id";
+    const QString mixed="SELECT t.id,u.active FROM joined_grid_target AS t INNER JOIN joined_grid_lookup AS u ON t.lookup_id=u.id";
+    const auto json=[](const QString& text){return QString::fromUtf8(QJsonDocument(QJsonObject{{"sql",text}}).toJson(QJsonDocument::Compact));};
+    for(const auto& item:{qMakePair(name,source),qMakePair(mixedName,mixed)}) {
+        assert(sql.prepare("INSERT INTO _la_objects(kind,name,definition) VALUES('query',?,?)"));sql.addBindValue(item.first);sql.addBindValue(json(item.second));assert(sql.exec());sql.finish();
+    }
+    const auto verify=[&](int row,int lookup,const QString& label,qint64 amount,const QString& secret){
+        assert(sql.prepare("SELECT lookup_id,label,amount,secret FROM joined_grid_target WHERE id=?"));sql.addBindValue(row);assert(sql.exec()&&sql.next()&&sql.value(0).toInt()==lookup&&sql.value(1).toString()==label&&sql.value(2).toLongLong()==amount&&sql.value(3).toString()==secret);sql.finish();
+    };
+    NativeStandardModuleHost host(&window,db,[] {});auto commands=host.applicationObject()->member("DoCmd",{}).object;
+    QAction* refresh=nullptr;for(auto* candidate:window.findChildren<QAction*>())if(candidate->text()=="Aktualisieren"){refresh=candidate;break;}assert(refresh);refresh->trigger();
+    const auto navigatorOpen=[&](const QString& wanted){
+        auto* explorer=window.findChild<QTreeWidget*>("database-explorer");assert(explorer);QTreeWidgetItem* found=nullptr;
+        for(QTreeWidgetItemIterator it(explorer);*it;++it)if((*it)->data(0,Qt::UserRole).toString()=="query"&&(*it)->text(0)==wanted){assert(!found);found=*it;}
+        assert(found);explorer->setCurrentItem(found);assert(QMetaObject::invokeMethod(explorer,"itemDoubleClicked",Qt::DirectConnection,Q_ARG(QTreeWidgetItem*,found),Q_ARG(int,0)));QApplication::processEvents();
+    };
+    navigatorOpen(name);
+    auto* tabs=window.findChild<QTabWidget*>();assert(tabs);auto* page=tabs->currentWidget();auto* table=dynamic_cast<AccessTableView*>(page->findChild<QTableView*>("native-editable-query-view"));auto* model=table?qobject_cast<AccessTableModel*>(table->model()):nullptr;
+    assert(model&&model->hasJoinedWriteSource()&&model->joinedWriteSourceValid()&&model->rowCount()==2&&page->property("la_joined_editable_query").toBool());
+    const int id=model->fieldIndex("id"),lookup=model->fieldIndex("lookup_id"),label=model->fieldIndex("label"),cost=model->fieldIndex("amount"),secret=model->fieldIndex("secret");
+    assert(table->isColumnHidden(secret)&&table->horizontalHeader()->logicalIndex(0)==label&&model->headerData(label,Qt::Horizontal).toString()=="Label"&&model->headerData(id,Qt::Horizontal).toString()=="Key");
+    assert(!(model->flags(model->index(0,id))&Qt::ItemIsEditable)&&!(model->flags(model->index(0,secret))&Qt::ItemIsEditable)&&(model->flags(model->index(0,label))&Qt::ItemIsEditable)&&(model->flags(model->index(0,cost))&Qt::ItemIsEditable));
+    for(auto* button:page->findChildren<QPushButton*>())if(button->text()=="+ Datensatz"||button->text()=="Datensatz löschen"||button->objectName()=="native-datasheet-filter-open")assert(!button->isEnabled());
+    assert(!model->insertRows(model->rowCount(),1)&&!model->removeRows(0,1)&&!model->stageRecordDeletions({0})&&!model->setData(model->index(0,secret),QString("bad hidden"),Qt::EditRole));
+    table->setCurrentIndex(model->index(0,label));table->setFocus();QApplication::setActiveWindow(&window);QApplication::processEvents();table->edit(table->currentIndex());QApplication::processEvents();
+    auto* editor=table->findChild<QLineEdit*>();assert(editor&&editor->isVisible());editor->selectAll();QTest::keyClicks(editor,"joined keyboard");
+    commands->member("RunCommand",{VbaValue::integer(97)});verify(1,7,"joined keyboard",9007199254740993LL,"keep1");
+    assert(!model->isDirty());QApplication::processEvents();table->setCurrentIndex(model->index(0,cost));table->setFocus();QApplication::processEvents();
+    QTest::keyClick(table,Qt::Key_F2);QApplication::processEvents();auto* moneyEditor=qobject_cast<QLineEdit*>(QApplication::focusWidget());assert(moneyEditor&&moneyEditor->isVisible()&&table->isAncestorOf(moneyEditor));
+    moneyEditor->selectAll();QTest::keyClicks(moneyEditor,"900719925474.0995");commands->member("RunCommand",{VbaValue::integer(97)});
+    verify(1,7,"joined keyboard",9007199254740995LL,"keep1");
+    assert(model->setData(model->index(0,label),QString("stale lookup"),Qt::EditRole));assert(sql.exec("UPDATE joined_grid_lookup SET active=0 WHERE id=7"));sql.finish();
+    assert(!model->submitTransactionally());assert(model->lastError().nativeErrorCode()=="3197"&&model->isDirty());verify(1,7,"joined keyboard",9007199254740995LL,"keep1");
+    model->revertAll();assert(model->select()&&model->rowCount()==1&&model->record(0).value("id").toInt()==2);
+    assert(model->setData(model->index(0,lookup),9,Qt::EditRole));assert(!model->submitTransactionally());assert(model->isDirty());verify(2,8,"two",10000,"keep2");model->revertAll();assert(model->select());
+    assert(model->setData(model->index(0,label),QString("stale definition"),Qt::EditRole));
+    auto changed=source;changed.replace("u.active=1","u.active=0");
+    assert(sql.prepare("UPDATE _la_objects SET definition=? WHERE kind='query' AND name=?"));sql.addBindValue(json(changed));sql.addBindValue(name);assert(sql.exec());sql.finish();
+    int rejected=0;try{commands->member("RunCommand",{VbaValue::integer(97)});}catch(const VbaRuntimeError& error){rejected=error.number;}assert(rejected==3420);verify(2,8,"two",10000,"keep2");
+    assert(sql.prepare("UPDATE _la_objects SET definition=? WHERE kind='query' AND name=?"));sql.addBindValue(json(source));sql.addBindValue(name);assert(sql.exec());sql.finish();model->revertAll();assert(model->select());
+    assert(sql.exec("ALTER TABLE joined_grid_lookup ADD COLUMN hint TEXT"));sql.finish();assert(!model->joinedWriteSourceValid()&&!model->select());
+    commands->member("Close",{VbaValue::integer(1),VbaValue::string(name.toStdString()),VbaValue::integer(2)});
+    assert(window.openQueryDocument(mixedName,0,1).value("error").toInt()==3251);
+    navigatorOpen(mixedName);auto* read=tabs->currentWidget()->findChild<QTableView*>("native-query-view");
+    assert(read&&read->model()->rowCount()==3&&!read->model()->flags(read->model()->index(0,0)).testFlag(Qt::ItemIsEditable));
+    commands->member("Close",{VbaValue::integer(1),VbaValue::string(mixedName.toStdString()),VbaValue::integer(2)});
+    verify(1,7,"joined keyboard",9007199254740995LL,"keep1");verify(2,8,"two",10000,"keep2");verify(3,9,"outside",30000,"keep3");
+    assert(sql.exec("DELETE FROM _la_objects WHERE kind='query' AND name IN ('Native joined editable grid','Native mixed joined grid')"));sql.finish();
+    assert(sql.exec("DROP TABLE joined_grid_target"));sql.finish();assert(sql.exec("DROP TABLE joined_grid_lookup"));sql.finish();
+}
 void testNativeProjectGuiExtensions(MainWindow& window,QSqlDatabase db,const std::function<void(const char*)>& phase) {
     testNativeFocusedRequery(window,db);
     testNativeDataFieldFocus(window,db);
@@ -1566,6 +1627,7 @@ void testNativeProjectGuiExtensions(MainWindow& window,QSqlDatabase db,const std
     testNativeGeneratedEnterBehavior(window,db);
     testNativePhysicalDefaultKeys(window,db);
     testNativeActivePhysicalDefaultKeys(window,db);
+    testNativeJoinedQueryDatasheet(window,db);phase("native joined query editable datasheet");
     testNativeRegionalDateTimePaste(window,db);phase("native regional datetime paste");
     testNativeRepaintObject(window,db);
     testNativeSetValueDoubleEvaluation(window,db);

@@ -76,6 +76,7 @@
 #include "access_query.hpp"
 #include "jet_sql_functions.hpp"
 #include "access_table_model.hpp"
+#include "native_joined_query.hpp"
 #include "access_table_delegate.hpp"
 #include "access_table_view.hpp"
 #include "access_format.hpp"
@@ -286,6 +287,19 @@ QString editableSourceSchema(QSqlDatabase db,const QString& table) {
     if(!schema.exec() || !schema.next()) throw linaccess::VbaRuntimeError(3251,"Die Quelltabelle ist nicht mehr verfügbar.");
     return schema.value(0).toString();
 }
+// Only owned, unparameterized joined selections can enter this grid
+// lane. Keep the existing single-table path and read-only fallbacks.
+QString checkedEditableGridSource(QSqlDatabase db,const QString& source,bool allowJoined,QString* predicate=nullptr,
+                                  QVector<QPair<int,Qt::SortOrder>>* sort=nullptr,QVector<linaccess::AccessQueryColumn>* projection=nullptr,bool* joined=nullptr) {
+    using namespace linaccess;
+    if(joined)*joined=false;
+    try{return editableAccessQueryTable(db,source,predicate,sort,projection);}
+    catch(const VbaRuntimeError& error){if(error.number!=3251||!allowJoined)throw;}
+    QString checkedPredicate;QVector<QPair<int,Qt::SortOrder>> checkedSort;QVector<AccessQueryColumn> checkedProjection;
+    const auto table=editableAccessJoinedQueryTable(db,source,&checkedPredicate,&checkedSort,&checkedProjection);
+    if(predicate)*predicate=checkedPredicate;if(sort)*sort=checkedSort;if(projection)*projection=checkedProjection;if(joined)*joined=true;
+    return table;
+}
 struct NativeQueryCriteriaProof {QString object,source,table,schema;QStringList fields,types;QVector<QPair<int,Qt::SortOrder>> baseSort;qint64 version{};bool operator==(const NativeQueryCriteriaProof&)const=default;};
 NativeQueryCriteriaProof nativeReadOnlyCriteriaProof(QSqlDatabase db,QWidget* page,linaccess::AccessQueryModel* model) {
     using namespace linaccess;
@@ -366,6 +380,13 @@ bool nativeEditableQueryOrderingReady(QWidget* page) {
 QVariantMap validateEditableQuerySource(QWidget* page,linaccess::AccessTableModel* model) {
     if(!page || !page->property("la_editable_query").toBool()) return {};
     try {
+        if(model->hasJoinedWriteSource()) {
+            bool owned=false;QString canonical;const auto source=page->property("la_editable_query_source").toString();
+            const auto actual=linaccess::accessQuerySource(model->database(),page->property("la_project_object_name").toString(),&canonical,&owned);
+            if(!owned||actual!=source||!model->joinedWriteSourceValid()||editableSourceSchema(model->database(),model->tableName())!=page->property("la_editable_query_schema").toString())
+                return tableCommandFailure(3420,"Die verknüpfte Quellabfrage wurde geändert. Abfrage schließen und erneut öffnen.");
+            return {};
+        }
         QVector<linaccess::AccessQueryColumn> projection;const auto table=linaccess::editableAccessQueryTable(model->database(),page->property("la_editable_query_source").toString(),nullptr,nullptr,&projection);
         if(table!=model->tableName() || editableSourceSchema(model->database(),table)!=page->property("la_editable_query_schema").toString())
             return tableCommandFailure(3251,"Die Quellstruktur wurde geändert. Abfrage schließen und erneut öffnen.");
@@ -1594,7 +1615,7 @@ QVariantMap MainWindow::loadQueryDocument(const QString& name,int view,int mode,
         const auto plan=linaccess::compileAccessQuery(source);
         if(!plan.makeTable.isEmpty() || !isSelect(plan.sql)) return tableCommandFailure(3251,"Nur schreibgeschützte SELECT-Abfragen werden als Dokument geöffnet.");
         if(mode==1) {
-            QVector<linaccess::AccessQueryColumn> projection;const auto table=linaccess::editableAccessQueryTable(database,source,nullptr,nullptr,&projection);
+            QVector<linaccess::AccessQueryColumn> projection;const auto table=checkedEditableGridSource(database,source,owned,nullptr,nullptr,&projection);
             if(refresh) {
                 if(!refreshing || !refreshing->property("la_editable_query").toBool() || refreshing->property("la_editable_query_source").toString()!=source)
                     return tableCommandFailure(3251,"Geänderte Definitionen geöffneter bearbeitbarer Abfragen sind noch nicht implementiert.");
@@ -2181,6 +2202,7 @@ QVariantMap MainWindow::filterDatasheetNamed(const QString& named,const QString&
 QVariantMap MainWindow::filterDatasheetInternal(const QString& criteria,bool clear,const QString& named,std::optional<QVector<QPair<int,Qt::SortOrder>>> requestedSort) {
     const QPointer<MainWindow> self=this;const QPointer<QWidget> page=activeDataPage_;
     if(!db_.isOpen() || queryExecutionDepth_ || datasheetOutputActive_ || QApplication::activeModalWidget() || activePreviewDocument() || !AccessFormPreview::databaseWindowActive(this) || !page || tabs_->indexOf(page)<0 || tabs_->currentWidget()!=page) return tableCommandFailure(2046,"Kein aktives Datenblatt zum Filtern verfügbar.");
+    if(page->property("la_joined_editable_query").toBool())return tableCommandFailure(3251,"Zusätzliche Filter für dieses verknüpfte Datenblatt noch nicht unterstützt.");
     const QPointer<QTableView> view=page->findChild<QTableView*>();if(!view) return tableCommandFailure(2046,"Datenblattansicht ist nicht verfügbar.");const auto generation=property("la_project_generation");const auto identity=db_.databaseName();
     const auto alive=[self,page,view,generation,identity] {return self && page && view && self->db_.isOpen() && self->db_.databaseName()==identity && self->property("la_project_generation")==generation && self->tabs_->indexOf(page)>=0 && self->activeDataPage_==page && self->tabs_->currentWidget()==page && !linaccess::vbaExecutionStopRequested();};
     try {
@@ -3312,7 +3334,7 @@ void MainWindow::openNavigatorQuery(const QString& name) {
         if(!select) {statusBar()->showMessage("Aktionsabfrage oder nicht ausführbare Definition: Entwurf geöffnet.");editQuery(canonical);return;}
         int mode=2;
         if(!parameterized) {
-            try {QVector<linaccess::AccessQueryColumn> projection;(void)linaccess::editableAccessQueryTable(db_,source,nullptr,nullptr,&projection);mode=1;}
+            try {QVector<linaccess::AccessQueryColumn> projection;(void)checkedEditableGridSource(db_,source,owned,nullptr,nullptr,&projection);mode=1;}
             catch(const linaccess::VbaRuntimeError& error) {
                 if(error.number!=3251) throw;
             }
@@ -3987,11 +4009,12 @@ int MainWindow::showTable(const QString& name,bool readOnly,bool interactive,con
         for(auto* candidate:tabs_->widget(i)->findChildren<linaccess::AccessTableModel*>())
             if(!candidate->isReadOnly() && candidate->tableName().compare(name,Qt::CaseInsensitive)==0) return 3251;
     }
-    QString sourceSchema,sourceFilter;QVector<QPair<int,Qt::SortOrder>> sourceSort;QVector<linaccess::AccessQueryColumn> sourceProjection;
+    QString sourceSchema,sourceFilter;QVector<QPair<int,Qt::SortOrder>> sourceSort;QVector<linaccess::AccessQueryColumn> sourceProjection;bool joinedQuery=false;
     if(!queryName.isEmpty()) {
         try {
-            if(linaccess::accessQuerySource(database,queryName)!=querySource) return 3420;
-            if(linaccess::editableAccessQueryTable(database,querySource,&sourceFilter,&sourceSort,&sourceProjection)!=name) return 3251;
+            bool owned=false;QString canonical;
+            if(linaccess::accessQuerySource(database,queryName,&canonical,&owned)!=querySource) return 3420;
+            if(checkedEditableGridSource(database,querySource,owned,&sourceFilter,&sourceSort,&sourceProjection,&joinedQuery)!=name) return 3251;
             sourceSchema=editableSourceSchema(database,name);
         } catch(const linaccess::VbaRuntimeError&) { return 3251; }
     }
@@ -4001,24 +4024,30 @@ int MainWindow::showTable(const QString& name,bool readOnly,bool interactive,con
         page->setProperty("la_editable_query",true); page->setProperty("la_query_data_mode",1);
         page->setProperty("la_editable_query_source",querySource);
         page->setProperty("la_editable_query_schema",sourceSchema);
+        page->setProperty("la_joined_editable_query",joinedQuery);
     }
     page->setProperty("la_project_object_scope","tab");
     auto* outer = new QVBoxLayout(page);
-    outer->addWidget(new QLabel((queryName.isEmpty() ? "Tabelle: " + name : "Abfrage: " + queryName) + (readOnly ? " — Schreibgeschützt" : " — Zelländerungen mit 'Speichern' festschreiben")));
+    outer->addWidget(new QLabel((queryName.isEmpty() ? "Tabelle: " + name : "Abfrage: " + queryName) + (readOnly ? " — Schreibgeschützt" : joinedQuery ? " — Vorhandene Treffer bearbeiten; mit 'Speichern' festschreiben" : " — Zelländerungen mit 'Speichern' festschreiben")));
     installDatasheetFilter(page,outer);
+    if(joinedQuery)if(auto* filter=page->findChild<QPushButton*>("native-datasheet-filter-open"))filter->setEnabled(false);
     auto* actions = new QHBoxLayout();
     auto* add = addButton(actions, "+ Datensatz");
     auto* remove = addButton(actions, "Datensatz löschen");
     auto* save = addButton(actions, "Speichern");
     auto* discard = addButton(actions, "Verwerfen");
     for(auto* button:{add,remove,save,discard}) button->setEnabled(!readOnly);
+    if(joinedQuery){add->setEnabled(false);remove->setEnabled(false);}
     outer->addLayout(actions);
     auto* model = new linaccess::AccessTableModel(page, database);
     connect(model,&linaccess::AccessTableModel::editRejected,page,[self](int number,const QString& message) { if(self) self->statusBar()->showMessage(message+" ("+QString::number(number)+")",10000); });
     connect(model,&QAbstractItemModel::dataChanged,page,[self] { if(self) self->statusBar()->clearMessage(); });
     model->setTable(name);
     page->setProperty("la_datasheet_base_filter",sourceFilter);
-    if(!sourceFilter.isEmpty()) model->setFilter(sourceFilter);
+    if(joinedQuery) {
+        model->setEditStrategy(QSqlTableModel::OnManualSubmit);
+        if(!model->setJoinedWriteSource(querySource))return 3251;
+    } else if(!sourceFilter.isEmpty()) model->setFilter(sourceFilter);
     if(!sourceSort.isEmpty() && !model->setSourceSort(sourceSort)) return 3251;
     model->setEditStrategy(QSqlTableModel::OnManualSubmit);
     (void)model->setReadOnly(readOnly);
