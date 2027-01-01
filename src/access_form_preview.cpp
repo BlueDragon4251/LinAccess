@@ -10484,7 +10484,11 @@ void AccessFormPreview::runFormTextFilterCommand(int command,QLineEdit* editor) 
 
 bool AccessFormPreview::canRunFormTextRecordCommand(int command,QLineEdit* editor) const {
     const bool search=command==29||command==30||command==341;
-    const int column=search?normalFormSearchColumn(editor):normalFormRecordColumn(editor);if(column<0)return false;
+    // These are already supported by the ordinary form record controller,
+    // including its bound save, navigation and delete event sequence. The
+    // separate user Filter/Sort event pipeline remains outside this lane.
+    const bool lifecycle=(command>=65&&command<=68)||command==28||command==97||command==223;
+    const int column=(search||lifecycle)?normalFormSearchColumn(editor):normalFormRecordColumn(editor);if(column<0)return false;
     if(command==208||command==277||command==93||command==144)return canRunFormTextFilterCommand(command,editor);
     const int rows=recordRows_.size();
     const bool current=currentRecordIndex_>=1&&currentRecordIndex_<=rows&&currentRecordIndex_<=rowIds_.size()&&!rowIds_.value(currentRecordIndex_-1).isNull();

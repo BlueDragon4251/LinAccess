@@ -1700,6 +1700,15 @@ End Sub
     assert(q.exec("SELECT Note,Other FROM native_form_view_replace WHERE ID=2")&&q.next()&&q.value(0).toString()=="menu-updated"&&q.value(1).toString()=="target"&&!q.next());q.finish();
     replaceText->setText("menu-updated");replaceWith->setText("blocked");current->click();assert(menuForm->hasUnsavedChanges());assert(q.exec("SELECT Note FROM native_form_view_replace WHERE ID=2")&&q.next()&&q.value(0).toString()=="menu-updated"&&!q.next());q.finish();
     replacementDialog->reject();disposeStoredFormEvents();refresh();QTest::keyClick(menuNote,Qt::Key_Escape);if(menuForm->hasUnsavedChanges())QTest::keyClick(menuNote,Qt::Key_Escape);assert(!menuForm->hasUnsavedChanges()&&menuRoot->item("Note").asText()=="menu-updated");
+    // Actual record menu navigation and Save use the same event controller.
+    auto* navNext=records->findChild<QAction*>("native-record-next");auto* navPrevious=records->findChild<QAction*>("native-record-previous");auto* navSave=records->findChild<QAction*>("native-record-save");assert(navNext&&navPrevious&&navSave);
+    const auto refreshRecords=[&]{refresh();assert(QMetaObject::invokeMethod(records,"aboutToShow",Qt::DirectConnection));};
+    menuRoot->assign("Tag",VbaValue::string(""));menuNote->setCursorPosition(menuNote->text().size());QTest::keyClicks(menuNote,"x");refreshRecords();assert(menuForm->hasUnsavedChanges()&&navNext->isEnabled()&&navSave->isEnabled());
+    navNext->trigger();QApplication::processEvents();assert(menuRoot->item("ID").asNumber()==3&&menuRoot->member("Tag",{}).asText()=="DCBA"&&!menuForm->hasUnsavedChanges());
+    assert(q.exec("SELECT Note FROM native_form_view_replace WHERE ID=2")&&q.next()&&q.value(0).toString()=="menu-updatedx"&&!q.next());q.finish();
+    refreshRecords();assert(navPrevious->isEnabled());navPrevious->trigger();assert(menuRoot->item("ID").asNumber()==2);
+    refreshRecords();menuRoot->assign("Tag",VbaValue::string(""));menuNote->setCursorPosition(menuNote->text().size());QTest::keyClick(menuNote,Qt::Key_Backspace);refreshRecords();assert(navSave->isEnabled());navSave->trigger();QApplication::processEvents();
+    assert(menuRoot->item("Note").asText()=="menu-updated"&&menuRoot->member("Tag",{}).asText()=="DCBA"&&!menuForm->hasUnsavedChanges());
     assert(menuForm->close());disposeStoredFormEvents();assert(q.exec("SELECT Note,Other FROM native_form_view_replace ORDER BY ID")&&q.next()&&q.value(0).toString()=="first"&&q.value(1).toString()=="one"&&q.next()&&q.value(0).toString()=="menu-updated"&&q.value(1).toString()=="target"&&q.next()&&q.value(0).toString()=="third"&&q.value(1).toString()=="another"&&!q.next());q.finish();assert(q.exec("DROP TABLE native_form_view_replace"));
 }
 
@@ -2394,6 +2403,18 @@ End Sub
         assert(form->close());disposeStoredFormEvents();
     }
     assert(sql.exec("SELECT v FROM native_key_delete_probe") && sql.next() && sql.value(0).toString()=="second" && !sql.next());sql.finish();
+    // Repeat the established cancellation sequence through the actual
+    // native authored Form View Records menu on a disposable new row.
+    assert(sql.exec("INSERT INTO native_key_delete_probe VALUES('menu-delete')"));sql.finish();
+    auto* menuForm=AccessFormPreview::showDocument(AccessDocumentKind::Form,stored->name,stored->layout,stored->code,db,&window);assert(menuForm);menuForm->show();QApplication::setActiveWindow(menuForm);QApplication::processEvents();
+    auto menuRoot=makePreviewFormObject(*menuForm);auto* field=menuForm->findChild<QLineEdit*>("access-control-v");auto* records=window.findChild<QMenu*>("native-records-menu");assert(field&&records);auto* last=records->findChild<QAction*>("native-record-last");auto* del=records->findChild<QAction*>("native-record-delete");assert(last&&del);
+    const auto refresh=[&]{QApplication::setActiveWindow(menuForm);field->setFocus();QApplication::processEvents();assert(field->hasFocus()&&QMetaObject::invokeMethod(records,"aboutToShow",Qt::DirectConnection));};
+    const auto count=[&]{assert(sql.exec("SELECT count(*) FROM native_key_delete_probe")&&sql.next());const int n=sql.value(0).toInt();sql.finish();return n;};
+    refresh();assert(last->isEnabled());last->trigger();assert(menuRoot->item("v").asText()=="menu-delete"&&count()==2);
+    menuRoot->assign("Tag",VbaValue::string("deny-delete"));refresh();assert(del->isEnabled());del->trigger();assert(count()==2&&menuRoot->item("v").asText()=="menu-delete");
+    menuRoot->assign("Tag",VbaValue::string("deny-confirm"));refresh();assert(del->isEnabled());del->trigger();assert(count()==2&&menuRoot->member("Tag",{}).asText()=="1");
+    menuRoot->assign("Tag",VbaValue::string("allow"));refresh();assert(del->isEnabled());del->trigger();assert(count()==1&&menuRoot->member("Tag",{}).asText()=="0");
+    assert(menuForm->close());disposeStoredFormEvents();assert(sql.exec("SELECT v FROM native_key_delete_probe")&&sql.next()&&sql.value(0).toString()=="second"&&!sql.next());sql.finish();
     assert(window.deleteDatabaseObject(2,"Native key delete probe").value("error").toInt()==0);
     assert(sql.exec("DROP TABLE native_key_delete_probe") && sql.exec("DROP TABLE native_key_delete_trace"));sql.finish();
 }
