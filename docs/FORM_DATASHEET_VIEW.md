@@ -1552,6 +1552,14 @@ normal form and native form datasheet Find dialogs now distinguish these
 values, including a proven numeric field containing Null. Tests use
 different physical Null, zero-length text, literal Null and quotation-mark
 rows and verify unchanged data. The ordinary VBA string FindRecord path
-is not silently reinterpreted as a UI token. Blank-value replacement and
-formatted Null-display searching remain separate work.
+is not silently reinterpreted as a UI token. Blank-value replacement remains separate work.
 [Access 2003 Help: Find or replace a value in a field](https://documentation.help/MS-Office-Access-2003/acdecFindingDataS.htm).
+
+
+The same Access 2003 help documents finding a Null field by its explicit
+formatted display literal. Native normal Form View, form datasheet and
+table Find now search a proved nonempty formatted Null display, never
+a default blank or error placeholder. Native tests verify the actual
+four-section Currency mask's N/A display, the matching stored Null,
+no-match, then the ordinary raw Null token and unchanged physical data.
+The query result model does not invent a custom field format.

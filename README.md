@@ -44,6 +44,14 @@ sind nicht der Maßstab für die aktuelle Freigabe.
   Unicode und Zeilenumbrüchen).
   Formular-Datenblatt-Zoom, sichtbare Feldwahl, F2 und getrenntes
   Feld-/Datensatz-Undo sind in begrenzten nativen Kontexten geprüft.
+  Suchen nach sichtbaren Feldern und formatierten Beträgen ist im echten
+  schreibgeschützten Kassenjournal geprüft, einschließlich Treffern
+  jenseits der früheren 10.000-Zeilen-Grenze. Native Tabellen,
+  Abfrageergebnisse und beide Formularansichten unterscheiden Null und
+  leere Zeichenketten im Suchdialog. Begrenztes Einzel- und Mehrfachersatz-
+  Verhalten in nachgewiesenen bearbeitbaren Formularen benutzt die
+  gewöhnliche Feld- und Datensatzprüfung; Testdaten bleiben getrennt
+  von Originalbeständen. Keine vollständige Windows-Ereignisparität.
   [Formular-Datenblätter](docs/FORM_DATASHEET_VIEW.md).
 
 Die folgenden Funktionsbeschreibungen und späteren Entwicklungsnotizen

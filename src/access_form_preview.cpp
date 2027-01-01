@@ -9208,7 +9208,7 @@ QString AccessFormPreview::findNextRecord(QString text,QString field,int mode,bo
                 if(matches){found=row;foundField=self->dataColumns_[column];break;}
                 continue;
             }
-            if(value.isNull() || (value.metaType().id()==QMetaType::QByteArray && formFindType(column,self->dataColumns_,self->dataTypes_,self->dataColumnTypes_,self->directTable_)!="DECIMAL_EXACT")) continue;
+            if((value.isNull()&&!formatted) || (value.metaType().id()==QMetaType::QByteArray && formFindType(column,self->dataColumns_,self->dataTypes_,self->dataColumnTypes_,self->directTable_)!="DECIMAL_EXACT")) continue;
             auto candidate=value.toString();
             if(formatted&&displayed) {
                 // Search what the native datasource actually renders in
@@ -9217,10 +9217,14 @@ QString AccessFormPreview::findNextRecord(QString text,QString field,int mode,bo
                 const auto cell=displayed->index(row,displayColumns[selection]);
                 if(!cell.isValid())continue;
                 candidate=displayed->data(cell,Qt::DisplayRole).toString();
+                if(value.isNull()&&candidate.isEmpty())continue;
             } else if(formatted) {
                 const auto type=formFindType(column,self->dataColumns_,self->dataTypes_,self->dataColumnTypes_,self->directTable_);const auto actual=editedValue ? *editedValue : linaccess::qtFieldValue(value,type);
-                if(actual.kind==linaccess::VbaValue::Kind::Null) continue;
-                candidate=!masks[selection].isEmpty() ? QString::fromStdString(linaccess::formatAccessTableNumber(actual,masks[selection].toStdString(),decimalPlaces[selection]).asText()) : precise[selection] && actual.kind==linaccess::VbaValue::Kind::Number ? QString::number(actual.number,'g',std::numeric_limits<double>::max_digits10) : linaccess::qtFieldText(editedValue ? self->boundFieldSqlValue(actual,self->dataColumns_[column],type) : value,type);
+                if(actual.kind==linaccess::VbaValue::Kind::Null) {
+                    const auto literal=linaccess::accessExplicitNullDisplay(masks[selection].toStdString());
+                    if(!literal||literal->empty())continue;
+                    candidate=QString::fromStdString(*literal);
+                } else candidate=!masks[selection].isEmpty() ? QString::fromStdString(linaccess::formatAccessTableNumber(actual,masks[selection].toStdString(),decimalPlaces[selection]).asText()) : precise[selection] && actual.kind==linaccess::VbaValue::Kind::Number ? QString::number(actual.number,'g',std::numeric_limits<double>::max_digits10) : linaccess::qtFieldText(editedValue ? self->boundFieldSqlValue(actual,self->dataColumns_[column],type) : value,type);
             }
             if(formatted) {
                 if(candidate.contains(QChar(0)) || !candidate.isValidUtf16()) throw VbaRuntimeError(3251,"Formatted search cell is not representable");

@@ -16,6 +16,11 @@ wird nicht bearbeitet.
 - Beleg parken und wieder übernehmen: echte ursprüngliche Schaltflächen,
   neue Belegnummer, getrennte Parkpositionen und kopierte Währungswerte
   wurden überprüft.
+- Das ursprüngliche schreibgeschützte Kassenjournal: 59.960 echte
+  Datensätze, ausgewähltes Feld, Textsuche mit einem Treffer nach der
+  früheren 10.000-Zeilen-Grenze sowie formatierte Betragssuche wurden
+  mit unabhängig geprüfter physischer Datensatz-ID verifiziert. Die
+  Suche schreibt keine Journalzeilen.
 - Dezimalkomma bei der Preiseingabe: der eingegebene Preis wird korrekt
   als Währungswert berechnet. Das **vollständige Speichern** der Preis-
   oder Mengenänderung ist noch nicht bestätigt.
@@ -26,10 +31,12 @@ wird nicht bearbeitet.
 
 ## Noch nicht zuverlässig – nicht für Buchungen verwenden
 
-- **Rechnung / TB nach Druckabbruch:** Bei einem erneuten Klick auf TB
+- **Rechnung / TB nach fehlgeschlagener Druckausgabe:** Die native
+  ursprüngliche Druckroute verweigert derzeit die nicht nachgewiesenen
+  alten Drucker-/Papiereinstellungen. Bei einem erneuten Klick auf TB
   wurden im isolierten LinAccess-Test sechs zusätzliche Journalzeilen,
   ein Rechnungsdetail und ein offener Posten geschrieben, bevor der doppelte
-  Rechnungskopf mit Fehler 3022 abgewiesen wurde. Ein Druckabbruch ist
+  Rechnungskopf mit Fehler 3022 abgewiesen wurde. Eine fehlgeschlagene Druckausgabe ist
   also kein Nachweis einer zurückgerollten Buchung. Nicht erneut buchen,
   um einen Druck zu wiederholen. Einen späteren Nachdruck nur von einem
   bereits vorhandenen Beleg aus prüfen; dabei darf keine Finanzbuchung

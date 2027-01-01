@@ -280,9 +280,13 @@ public:
                 bool matches=false;
                 if(arguments.value&&nativeBlankFindValue(*arguments.value)) matches=nativeBlankFindMatches(value,*arguments.value);
                 else {
-                    if(value.isNull() || (value.metaType().id()==QMetaType::QByteArray && typed->fieldSqlType(column)!="DECIMAL_EXACT")) continue;
-                    if(arguments.formatted) (void)typed->formattedText(candidate); // Validate actual type/mask; never search error placeholders.
+                    if((value.isNull()&&!arguments.formatted) || (value.metaType().id()==QMetaType::QByteArray && typed->fieldSqlType(column)!="DECIMAL_EXACT")) continue;
+                    if(arguments.formatted) {
+                        const auto checked=typed->formattedText(candidate); // Validate actual type/mask; never search error placeholders.
+                        if(value.isNull()&&checked.isEmpty())continue;
+                    }
                     const auto text=arguments.formatted ? nativeVisibleFindText(*this,candidate) : value.toString();
+                    if(value.isNull()&&text.isEmpty())continue;
                     matches=arguments.value ? nativeFindEqual(qtFieldValue(value,typed->fieldSqlType(column)),*arguments.value)
                         : nativeFindTextMatches(text,arguments.text,arguments.mode,arguments.sensitive,arguments.wildcards);
                 }
