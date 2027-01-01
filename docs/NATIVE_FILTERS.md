@@ -185,3 +185,27 @@ upgrading untouched forms. Older LinAccess builds do not understand metadata
 version 8; use the corresponding newer build for forms saved with this option.
 The actual designer checkbox, restoring defaults, saved layout and reopened
 native form are exercised; the existing VBA filter path remains available.
+
+## Selection filter in form datasheets
+
+The Records menu now routes selection filtering, applying a saved runtime
+criteria string again, and removing an active filter to the same checked
+form Filter/FilterOn controller. The Access 2003 commands (208, 93 and 144)
+use the actual active form datasheet, including a focused supported read-only
+embedded sheet. The bounded lane works with one whole, visible bound text
+control in navigation mode on clean event-free forms, without a separate
+active sort. It constructs equality or Is Null from actual source field
+names and stored values, not the displayed caption or number formatting.
+Text escapes literal apostrophes. Exact Currency ticks use an explicit
+CCur from their exact decimal text, not an untyped fractional SQL literal;
+integral values remain integral. Active criteria combine with AND; removing
+a filter retains its property for reapplication. The original OnFilter and
+OnApplyFilter bindings are retained so the bounded command cannot silently
+skip them. No source rows are rewritten.
+
+The Access 2003 [RunCommand reference](https://learn.microsoft.com/en-us/previous-versions/office/developer/office-2003/aa221579(v=office.11)),
+[Filter event reference](https://learn.microsoft.com/en-us/previous-versions/office/developer/office-2003/aa211380(v=office.11))
+and [FilterOn reference](https://learn.microsoft.com/en-us/previous-versions/office/developer/office-2003/aa195884(v=office.11))
+describe the commands and filter criteria. Partial text/range selection,
+excluding-selection, a simultaneous sort, other field types, table/query
+menu routes and the complete event/persistence oracle remain open.

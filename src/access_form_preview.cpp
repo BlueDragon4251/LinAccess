@@ -2675,6 +2675,14 @@ public:
         const auto error=datasheetCommandDocument().pasteCurrentFormRectangle();
         if(error)throw linaccess::VbaRuntimeError(error,"Paste is unavailable or the selected form fields refused the clipboard");
     }
+    void filterDatasheetSelection(int command) {
+        auto& document=datasheetCommandDocument();
+        const auto* grid=document.findChild<QTableView*>("access-form-datasheet",Qt::FindDirectChildrenOnly);
+        const auto* focus=QApplication::focusWidget();
+        if(!grid||(focus!=grid&&focus!=grid->viewport())||!document.canRunFormDatasheetEditCommand(command))
+            throw linaccess::VbaRuntimeError(2046,"Filter command requires a supported current form datasheet");
+        document.runFormDatasheetFilterCommand(command);
+    }
     void undoDatasheetRecord() {
         auto& document=datasheetCommandDocument();
         const auto* grid=document.findChild<QTableView*>("access-form-datasheet",Qt::FindDirectChildrenOnly);
@@ -3113,6 +3121,7 @@ linaccess::VbaValue dispatchPreviewDocumentCommand(AccessFormPreview& preview,st
         else if (code==190) host.copyCurrentRecord();
         else if (code==191) host.pasteCurrentRectangle();
         else if (code==292) host.undoDatasheetRecord();
+        else if (code==208||code==93||code==144) host.filterDatasheetSelection(code);
         else if (code==38) host.pasteAppendRecord();
         else throw VbaRuntimeError(3251,"RunCommand option unsupported");
         return {};
@@ -10098,6 +10107,80 @@ AccessFormPreview* AccessFormPreview::focusedReadOnlyDatasheetChild(QWidget* foc
     return target;
 }
 
+bool AccessFormPreview::supportsFormDatasheetFilterCommand() const {
+    // Limit this menu command to clean, complete, ordinary datasheets.
+    // The full Access ApplyFilter/Filter event and combined sort pipeline
+    // remains separate from the existing typed Filter property controller.
+    return canChangeFormDatasheetPresentation()&&layout_.allowFilters&&!linkedSubform_&&
+        !layout_.nativeQueryUpdateOnly&&!layout_.dataEntry&&!recordParameters_&&!pendingNamedFilter_&&
+        !dataTruncated_&&!orderByOn_&&layout_.events.isEmpty()&&layout_.timerInterval==0&&
+        (directTable_||(!layout_.allowEdits&&!layout_.allowAdditions&&!layout_.allowDeletions&&readOnlyFindDatasheet(*this)));
+}
+
+QString AccessFormPreview::currentFormDatasheetFilterCriterion() const {
+    if(!supportsFormDatasheetFilterCommand()||recordSelected_||
+       currentRecordIndex_<1||currentRecordIndex_>recordRows_.size())return {};
+    const auto* grid=findChild<QTableView*>("access-form-datasheet",Qt::FindDirectChildrenOnly);
+    const auto* model=grid?dynamic_cast<const FormDatasheetModel*>(grid->model()):nullptr;
+    const auto cell=grid?grid->currentIndex():QModelIndex{};
+    if(!grid||!model||!grid->isVisible()||!cell.isValid()||cell.row()+1!=currentRecordIndex_||
+       grid->isColumnHidden(cell.column())||grid->property("la_form_column_anchor").isValid()||
+       grid->property("la_form_extend_selection").isValid())return {};
+    const auto name=model->columnNames().value(cell.column());
+    for(const auto& control:layout_.controls)if(control.name==name&&control.type=="TextBox") {
+        const int col=columnIndex(control.controlSource,dataColumns_);
+        if(col<0||std::count_if(dataColumns_.cbegin(),dataColumns_.cend(),[&](const auto& other){return other.compare(dataColumns_[col],Qt::CaseInsensitive)==0;})!=1)return {};
+        auto field=dataColumns_[col];auto type=formFindType(col,dataColumns_,dataTypes_,dataColumnTypes_,directTable_).toUpper();
+        if(directTable_) {
+            if(currentRecordIndex_>rowIds_.size()||rowIds_.value(currentRecordIndex_-1).isNull())return {};
+        } else try {
+            // Check the unchanged original single-table projection even
+            // when a previous selection filter is already enabled.
+            const auto proof=linaccess::nativeFormQueryWriteProof(db_,layout_.recordSource.trimmed());
+            if(proof.parameterized||proof.visibleFields.size()!=dataColumns_.size()||proof.physicalFields.size()!=dataColumns_.size())return {};
+            for(int i=0;i<dataColumns_.size();++i)
+                if(proof.visibleFields[i].compare(dataColumns_[i],Qt::CaseInsensitive)!=0)return {};
+            const auto physicalType=linaccess::sqliteColumnTypes(db_,proof.table).value(proof.physicalFields[col].toCaseFolded()).toUpper();
+            if(!type.isEmpty()&&type!=physicalType)return {};
+            type=physicalType;
+        }catch(const std::exception&){return {};}
+        const auto kind=linaccess::nativeFindFieldKind(type);
+        const auto raw=recordRows_[currentRecordIndex_-1].value(col);
+        field.replace(']',"]]");
+        const auto identifier='['+field+']';
+        if(kind==linaccess::NativeFindFieldKind::Unsupported)return {};
+        if(raw.isNull())return identifier+" IS NULL";
+        QString literal;
+        if(kind==linaccess::NativeFindFieldKind::Text&&raw.metaType().id()==QMetaType::QString) {
+            auto value=raw.toString();
+            if(value.size()>8192||!value.isValidUtf16()||value.contains(QChar::Null)||value.contains('\r')||value.contains('\n'))return {};
+            value.replace("'","''");literal="'"+value+"'";
+        } else if(type=="CURRENCY_TICKS"&&raw.metaType().id()==QMetaType::LongLong) {
+            // Give the Jet compiler an exact typed Currency operand.
+            // A bare fractional SQL literal would be Double/unknown.
+            literal="CCur('"+QString::fromStdString(linaccess::VbaValue::currency(raw.toLongLong()).asText())+"')";
+        } else if(type.contains("INT")&&(raw.metaType().id()==QMetaType::Int||raw.metaType().id()==QMetaType::LongLong)) {
+            const auto number=raw.toLongLong();if(number< -2147483648LL||number>2147483647LL)return {};
+            literal=QString::number(number);
+        } else return {};
+        const auto condition=identifier+" = "+literal;
+        const auto combined=filterOn_&&!filter_.trimmed().isEmpty()?"("+filter_+") AND ("+condition+")":condition;
+        return combined.size()<=32768?combined:QString{};
+    }
+    return {};
+}
+
+void AccessFormPreview::runFormDatasheetFilterCommand(int command) {
+    if(!supportsFormDatasheetFilterCommand())throw linaccess::VbaRuntimeError(2046,"Selection filter unavailable");
+    if(command==208) {
+        const auto criteria=currentFormDatasheetFilterCriterion();
+        if(criteria.isEmpty())throw linaccess::VbaRuntimeError(2046,"Choose a supported complete bound field to filter");
+        setFilterState(criteria,true);
+    } else if(command==93&&!filterOn_&&!filter_.trimmed().isEmpty())setFilterState(filter_,true);
+    else if(command==144&&filterOn_)setFilterState(filter_,false);
+    else throw linaccess::VbaRuntimeError(2046,"Filter command unavailable");
+}
+
 bool AccessFormPreview::canRunFormDatasheetEditCommand(int command) const {
     const auto* grid=findChild<QTableView*>("access-form-datasheet",Qt::FindDirectChildrenOnly);
     const auto* model=grid?dynamic_cast<const FormDatasheetModel*>(grid->model()):nullptr;
@@ -10131,6 +10214,9 @@ bool AccessFormPreview::canRunFormDatasheetEditCommand(int command) const {
         return true;
     }
     if(command==163||command==164)return !currentFormDatasheetSortField().isEmpty();
+    if(command==208)return !currentFormDatasheetFilterCriterion().isEmpty();
+    if(command==93||command==144)return supportsFormDatasheetFilterCommand()&&
+        (command==93?!filterOn_&&!filter_.trimmed().isEmpty():filterOn_);
     if(command==30) {
         if(dataTruncated_||(!directTable_&&(!readOnlyFindDatasheet(*this)||dirty_||insertionStarted_)))return false;
         for(int column=0;column<dataColumns_.size();++column)
@@ -10219,6 +10305,7 @@ void AccessFormPreview::runFormDatasheetEditCommand(int command) {
     if(command==97){if(!saveRecord())throw linaccess::VbaRuntimeError(2501,"Record save cancelled");return;}
     if(command==223){deleteCurrentRecord();return;}
     if(command==163||command==164){sortCurrentFormDatasheet(command==164);return;}
+    if(command==208||command==93||command==144){runFormDatasheetFilterCommand(command);return;}
     if(command==30){openFindDialog(true);return;}
     if(command==29){openReplaceDialog();return;}
     if(command==341){repeatFind(true);return;}

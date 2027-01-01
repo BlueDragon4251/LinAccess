@@ -2716,6 +2716,27 @@ End Sub
         assert(sql.exec("SELECT Note,Amount FROM native_sheet_author WHERE ID=2")&&sql.next()&&sql.value(0).toString()=="second"&&sql.value(1).toLongLong()==98765);sql.finish();
         commands->member("RunCommand",{VbaValue::integer(292)});assert(!form->hasUnsavedChanges());
         grid->setCurrentIndex(gridModel->index(1,1));QApplication::processEvents();
+        // A whole visible field filters its actual bound value, rather
+        // than the attached caption or selected display formatting.
+        auto* filterRecords=window.findChild<QMenu*>("native-records-menu");assert(filterRecords);
+        auto* selectionFilter=filterRecords->findChild<QAction*>("native-filter-selection");auto* applyFilter=filterRecords->findChild<QAction*>("native-filter-apply");auto* removeFilter=filterRecords->findChild<QAction*>("native-filter-remove");
+        assert(selectionFilter&&applyFilter&&removeFilter);
+        const auto updateFilter=[&]{assert(QMetaObject::invokeMethod(filterRecords,"aboutToShow",Qt::DirectConnection));};
+        const auto physical=read();grid->setCurrentIndex(grid->model()->index(1,1));QApplication::processEvents();grid->setFocus();
+        updateFilter();assert(selectionFilter->isEnabled()&&!applyFilter->isEnabled()&&!removeFilter->isEnabled());
+        selectionFilter->trigger();QApplication::processEvents();
+        assert(root->member("FilterOn",{}).truthy()&&grid->model()->rowCount()==2&&root->item("Note").asText()=="second"&&read()==physical&&!form->hasUnsavedChanges());
+        grid->setCurrentIndex(grid->model()->index(0,2));grid->setFocus();QApplication::processEvents();
+        assert(executeVbaProcedure("Sub FilterSelection()\nDoCmd.RunCommand acCmdFilterBySelection\nEnd Sub","FilterSelection",host).status==VbaExecutionStatus::Completed);
+        assert(root->member("Filter",{}).asText().find(" AND ")!=std::string::npos&&root->item("Amount").currencyUnits==98765&&grid->model()->rowCount()==2);
+        updateFilter();assert(removeFilter->isEnabled()&&!applyFilter->isEnabled());removeFilter->trigger();QApplication::processEvents();
+        assert(!root->member("FilterOn",{}).truthy()&&grid->model()->rowCount()==3&&!root->member("Filter",{}).asText().empty()&&read()==physical);
+        updateFilter();assert(applyFilter->isEnabled()&&!removeFilter->isEnabled());applyFilter->trigger();QApplication::processEvents();
+        assert(root->member("FilterOn",{}).truthy()&&grid->model()->rowCount()==2&&root->item("Note").asText()=="second");
+        assert(executeVbaProcedure("Sub UnfilterSelection()\nDoCmd.RunCommand acCmdRemoveFilterSort\nEnd Sub","UnfilterSelection",host).status==VbaExecutionStatus::Completed);
+        assert(!root->member("FilterOn",{}).truthy()&&grid->model()->rowCount()==3&&read()==physical);
+        root->assign("Filter",VbaValue::string(""));
+        grid->setCurrentIndex(grid->model()->index(1,1));grid->setFocus();QApplication::processEvents();
         // Exercise the real Bearbeiten search and replacement actions.
         auto* findAction=editMenu->findChild<QAction*>("table-find");
         auto* againAction=editMenu->findChild<QAction*>("table-find-next");

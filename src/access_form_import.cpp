@@ -577,7 +577,7 @@ AccessFormLayout parseAccessFormLayout(const QString& source) {
         } else if (current.type == "Form" || current.type == "Report") {
             static const QSet<QString> events{"beforeinsert","afterinsert","ondelete","beforedelconfirm","afterdelconfirm","onopen","onload","oncurrent","ondirty","onundo","beforeupdate","afterupdate","onunload","onclose","onactivate","ondeactivate","onnodata","onerror","onpage","onkeydown","onkeypress","onkeyup","ontimer"};
             const auto event=key.toCaseFolded();
-            if (events.contains(event) || (current.type=="Form" && (event=="onresize"||event=="ondblclick"))) form.events.insert(event,value);
+            if (events.contains(event) || (current.type=="Form" && (event=="onresize"||event=="ondblclick"||event=="onfilter"||event=="onapplyfilter"))) form.events.insert(event,value);
             if (key == "DataEntry") form.dataEntry=accessBoolean(value,false);
             if (key == "AllowAdditions") form.allowAdditions = accessBoolean(value,true);
             if (key == "AllowEdits") form.allowEdits = accessBoolean(value,true);

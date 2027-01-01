@@ -215,6 +215,9 @@ private:
     void openReplaceDialog();
     std::optional<ReadOnlySortAnchor> readOnlyQuerySortAnchor() const;
     QString currentFormDatasheetSortField() const;
+    bool supportsFormDatasheetFilterCommand() const;
+    QString currentFormDatasheetFilterCriterion() const;
+    void runFormDatasheetFilterCommand(int command);
     void sortCurrentFormDatasheet(bool descending);
     QString findNextRecord(QString text,QString field,int mode,bool caseSensitive,int origin=0,bool requireValidation=false,int direction=2,std::optional<linaccess::VbaValue> value={},bool formatted=false,QString formatControl={},bool wildcards=false,QStringList allowedFields={});
     void repeatFind(bool requireValidation=false);

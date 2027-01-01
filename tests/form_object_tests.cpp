@@ -1559,6 +1559,58 @@ End
 }
 
 
+void testNativeFormSelectionFilter() {
+    using namespace linaccess;
+    auto db=QSqlDatabase::addDatabase("QSQLITE","native-selection-filter");db.setDatabaseName(":memory:");assert(db.open());
+    QSqlQuery q(db);assert(q.exec("CREATE TABLE FilterRows(ID INTEGER PRIMARY KEY,Note TEXT,Amount CURRENCY_TICKS)"));
+    assert(q.exec("INSERT INTO FilterRows VALUES(1,'O''Reilly*',12345),(2,'O''Reilly*',12346),(3,'O''ReillyX',12345),(4,NULL,12345),(5,'',12345)"));q.finish();
+    const QByteArray source=R"FORM(Begin Form
+DefaultView =2
+RecordSource ="FilterRows"
+AllowAdditions =NotDefault
+AllowDeletions =NotDefault
+Begin Section
+Begin TextBox
+Name ="Note"
+ControlSource ="Note"
+ColumnOrder =1
+ColumnWidth =1800
+End
+Begin TextBox
+Name ="Amount"
+ControlSource ="Amount"
+ColumnOrder =2
+ColumnWidth =1800
+End
+End
+End
+)FORM";
+    AccessFormPreview preview("Selection filter",source,{},db);preview.show();QApplication::setActiveWindow(&preview);QApplication::processEvents();
+    auto root=makePreviewFormObject(preview);auto commands=makePreviewApplicationObject(preview)->member("DoCmd",{}).object;
+    auto* grid=preview.findChild<QTableView*>("access-form-datasheet");assert(grid&&grid->isVisible()&&grid->model()->rowCount()==5);
+    const auto select=[&](int row,int column){grid->setCurrentIndex(grid->model()->index(row,column));grid->setFocus();QApplication::processEvents();assert(grid->hasFocus());};
+    const auto command=[&](int code){commands->member("RunCommand",{VbaValue::integer(code)});QApplication::processEvents();};
+    select(0,0);assert(preview.canRunFormDatasheetEditCommand(208));command(208);
+    assert(root->member("FilterOn",{}).truthy()&&grid->model()->rowCount()==2&&root->item("Note").asText()=="O'Reilly*");
+    select(0,1);command(208);assert(grid->model()->rowCount()==1&&root->item("ID").asNumber()==1&&root->item("Amount").currencyUnits==12345);
+    select(0,1);command(144);assert(!root->member("FilterOn",{}).truthy()&&grid->model()->rowCount()==5);
+    command(93);assert(root->member("FilterOn",{}).truthy()&&grid->model()->rowCount()==1);command(144);
+    select(3,0);command(208);assert(grid->model()->rowCount()==1&&root->item("ID").asNumber()==4&&root->item("Note").kind==VbaValue::Kind::Null);
+    command(144);select(4,0);command(208);assert(grid->model()->rowCount()==1&&root->item("ID").asNumber()==5&&root->item("Note").kind==VbaValue::Kind::Text&&root->item("Note").asText().empty());
+    command(144);select(0,0);command(50);assert(!preview.canRunFormDatasheetEditCommand(208));
+    QTest::keyClick(grid,Qt::Key_Escape);select(0,0);root->assign("AllowFilters",VbaValue::logical(false));
+    assert(!preview.canRunFormDatasheetEditCommand(208)&&!preview.hasUnsavedChanges()&&!root->member("FilterOn",{}).truthy());
+    assert(q.exec("SELECT count(*),sum(Amount),sum(Note IS NULL),sum(Note='') FROM FilterRows")&&q.next()&&q.value(0).toInt()==5&&q.value(1).toLongLong()==61726&&q.value(2).toInt()==1&&q.value(3).toInt()==1);q.finish();assert(preview.close());
+    // Retain original event bindings even though their scheduling remains
+    // unsupported; the selection command cannot silently bypass them.
+    auto eventSource=source;eventSource.replace("DefaultView =2","DefaultView =2\nOnFilter =\"[Event Procedure]\"\nOnApplyFilter =\"[Event Procedure]\"");
+    const auto parsed=parseAccessFormLayout(QString::fromUtf8(eventSource));assert(!parsed.events.value("onfilter").isEmpty()&&!parsed.events.value("onapplyfilter").isEmpty());
+    AccessFormPreview eventful("Selection filter event boundary",eventSource,{},db);eventful.show();QApplication::setActiveWindow(&eventful);QApplication::processEvents();
+    auto* eventGrid=eventful.findChild<QTableView*>("access-form-datasheet");
+    if(eventGrid&&eventGrid->isVisible()){assert(eventGrid->model()->rowCount()==5);eventGrid->setCurrentIndex(eventGrid->model()->index(0,0));eventGrid->setFocus();QApplication::processEvents();}
+    assert(eventful.hasDataSource()&&!eventful.canRunFormDatasheetEditCommand(208)&&!eventful.hasUnsavedChanges()&&eventful.close());
+}
+
 void testNativePasteEventfulFormDatasheet() {
     using namespace linaccess;
     auto db=QSqlDatabase::addDatabase("QSQLITE","native-paste-eventful-form-datasheet");db.setDatabaseName(":memory:");assert(db.open());
@@ -3561,6 +3613,7 @@ void testFormObjects() {
     testNativeReadOnlyComputedDatasheet();
     testNativeEditableFormDatasheet();
     testNativePasteEventfulFormDatasheet();
+    testNativeFormSelectionFilter();
     testNativeAddableFormDatasheet();
     testNativeDeletableFormDatasheet();
     testNativeMultipleDeleteFormDatasheet();
