@@ -5099,6 +5099,26 @@ void AccessFormPreview::syncFormDatasheetSelection() {
     }
     const auto column=qBound(0,grid->currentIndex().column(),grid->model()->columnCount()-1);
     const auto index=grid->model()->index(row,column);
+    const auto columnAnchor=grid->property("la_form_column_anchor");
+    if(!recordSelected_&&columnAnchor.isValid()&&!property("la_form_datasheet_editable").toBool()&&currentRecordIndex_>0) {
+        QVector<int> visible;
+        for(int visual=0;visual<grid->horizontalHeader()->count();++visual) {
+            const int logical=grid->horizontalHeader()->logicalIndex(visual);
+            if(!grid->isColumnHidden(logical))visible.append(logical);
+        }
+        const int anchor=columnAnchor.toInt(),tail=grid->property("la_form_column_tail").toInt();
+        const int first=qMin(anchor,tail),last=qMax(anchor,tail);
+        if(first>=0&&last<visible.size()&&!recordRows_.isEmpty()&&qint64(last-first+1)*recordRows_.size()<=1000000) {
+            QItemSelection columns;
+            for(int visual=first;visual<=last;++visual)
+                columns.select(grid->model()->index(0,visible[visual]),grid->model()->index(recordRows_.size()-1,visible[visual]));
+            grid->selectionModel()->setCurrentIndex(index,QItemSelectionModel::NoUpdate);
+            grid->selectionModel()->select(columns,QItemSelectionModel::ClearAndSelect);
+            grid->viewport()->update();return;
+        }
+        grid->setProperty("la_form_column_anchor",QVariant{});
+        grid->setProperty("la_form_column_tail",QVariant{});
+    }
     if(recordSelected_&&currentRecordIndex_>0) {
         grid->selectionModel()->setCurrentIndex(index,QItemSelectionModel::ClearAndSelect|QItemSelectionModel::Rows);
         const auto tail=grid->property("la_form_record_tail");
@@ -5142,6 +5162,7 @@ void AccessFormPreview::refreshFormDatasheet() {
         cancelRowGesture();
         grid->setProperty("la_form_header_serial",grid->property("la_form_header_serial").toULongLong()+1);grid->setProperty("la_form_pending_gesture",QVariant{});grid->horizontalHeader()->viewport()->setProperty("la_form_header_gesture",QVariant{});
         grid->horizontalHeader()->setSectionsMovable(false);grid->horizontalHeader()->setSectionResizeMode(QHeaderView::Fixed);
+        grid->setProperty("la_form_column_anchor",QVariant{});grid->setProperty("la_form_column_tail",QVariant{});
         setProperty("la_form_datasheet_active",false);setProperty("la_form_datasheet_editable",false);setProperty("la_form_multi_delete_capable",false);positionFormDatasheetLookupEditor();grid->setEditTriggers(QAbstractItemView::NoEditTriggers);grid->hide();model->replace({},{});
         if(scroll)scroll->show();updateRecordMarker();
     };
@@ -5226,6 +5247,7 @@ void AccessFormPreview::refreshFormDatasheet() {
         layout_.recordSource.trimmed().compare(physicalFormTable_,Qt::CaseInsensitive)==0&&
         !recordIdentity_.isEmpty()&&linaccess::nativeFormMultiDeleteEventFree(layout_));
     if(changed) {
+        grid->setProperty("la_form_column_anchor",QVariant{});grid->setProperty("la_form_column_tail",QVariant{});
         grid->setProperty("la_form_record_tail",QVariant{});
         grid->setProperty("la_form_record_all",QVariant{});
         cancelRowGesture();
@@ -10121,6 +10143,53 @@ bool AccessFormPreview::eventFilter(QObject* watched,QEvent* event) {
             if(watched==grid&&event->type()==QEvent::KeyPress) {
                 auto* key=static_cast<QKeyEvent*>(event);
                 const auto modifiers=key->modifiers()&~Qt::KeypadModifier;
+                // Access 2003 column selection in navigation mode.
+                // Keep it independent of record selection/deletion and
+                // the active record in this complete read-only lane.
+                const bool columnSelected=grid->property("la_form_column_anchor").isValid();
+                const bool columnContext=!property("la_form_datasheet_editable").toBool()&&
+                    (!directTable_||(!layout_.allowEdits&&!layout_.allowAdditions&&!layout_.allowDeletions))&&
+                    !dirty_&&!dataTruncated_&&!formDatasheetHasTransientEditor(*grid)&&currentRecordIndex_>0&&
+                    currentRecordIndex_<=recordRows_.size();
+                if(key->key()==Qt::Key_Space&&modifiers==Qt::ControlModifier&&columnContext) {
+                    if(columnSelected)clearRecordSelection();
+                    else {
+                        clearRecordSelection();
+                        int rank=0;
+                        for(int visual=0;visual<grid->horizontalHeader()->count();++visual) {
+                            const int logical=grid->horizontalHeader()->logicalIndex(visual);
+                            if(grid->isColumnHidden(logical))continue;
+                            if(logical==grid->currentIndex().column()) {
+                                if(recordRows_.size()<=1000000) {
+                                    grid->setProperty("la_form_column_anchor",rank);grid->setProperty("la_form_column_tail",rank);
+                                    syncFormDatasheetSelection();
+                                }
+                                break;
+                            }
+                            ++rank;
+                        }
+                    }
+                    key->accept();return true;
+                }
+                if(columnSelected&&columnContext&&modifiers==Qt::ShiftModifier&&(key->key()==Qt::Key_Left||key->key()==Qt::Key_Right)) {
+                    int visible=0;for(int column=0;column<grid->model()->columnCount();++column)if(!grid->isColumnHidden(column))++visible;
+                    if(visible>0) {
+                        const int anchor=grid->property("la_form_column_anchor").toInt();
+                        const int tail=qBound(0,grid->property("la_form_column_tail").toInt()+(key->key()==Qt::Key_Right?1:-1),visible-1);
+                        if(qint64(qAbs(tail-anchor)+1)*recordRows_.size()<=1000000) {
+                            grid->setProperty("la_form_column_tail",tail);syncFormDatasheetSelection();
+                        }
+                    }
+                    key->accept();return true;
+                }
+                if(columnSelected&&key->key()==Qt::Key_C&&modifiers==Qt::ControlModifier) {
+                    try{copyCurrentRecord();}catch(const linaccess::VbaRuntimeError& error){if(status_)status_->setText(QString("Spalten nicht kopiert (%1).").arg(error.number));}
+                    key->accept();return true;
+                }
+                if(columnSelected&&key->key()==Qt::Key_Escape&&modifiers==Qt::NoModifier) {
+                    clearRecordSelection();key->accept();return true;
+                }
+                if(columnSelected&&key->key()!=Qt::Key_Control&&key->key()!=Qt::Key_Shift&&key->key()!=Qt::Key_Alt)clearRecordSelection();
                 // Access 2003: Ctrl+A or Ctrl+Shift+Space selects
                 // all stored records when a complete supported sheet owns focus.
                 if(((key->key()==Qt::Key_A&&modifiers==Qt::ControlModifier)||

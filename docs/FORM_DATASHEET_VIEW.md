@@ -322,8 +322,16 @@ from a visible record selector extends or reduces the stored-record
 range. The row-height resize grip remains separate; release or a changed
 view context ends the drag, and the virtual new record is never selected.
 This visible-header drag is verified on the original journal and the
-bounded editable table lane. Ctrl+C copies visible fields and headings
-as external text. A bounded complete
+bounded editable table lane. Complete read-only form datasheets also use
+Ctrl+Space to select/toggle the current column and Shift+Left/Right to
+extend or reduce the visible column range. The selection retains the
+actual current record, reports its real SelTop/Left/Height/Width, and
+copies only the selected visible columns with headings. The original
+Kassa journal's 59,960 rendered amounts were copied and checked, including
+range extension/shrink and cancellation via Ctrl+Space, Esc, SelWidth=0
+or navigation. The source rows remained unchanged. This is not a claim
+of arbitrary editable cell selection or F8 Extend mode. Ctrl+C copies
+visible fields and headings as external text. A bounded complete
 ordinary direct-table range with uniquely resolved visible physical field
 names also carries the existing native typed grid clipboard. A renamed
 TextBox is resolved through its proved direct ControlSource, so clipboard

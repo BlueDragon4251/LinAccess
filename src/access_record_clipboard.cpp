@@ -39,19 +39,21 @@ QString tabCell(QString value) {
 
 void AccessFormPreview::copyCurrentRecord() {
     if (recordCommandRunning_) throw VbaRuntimeError(2046,"Copy during record command unavailable");
-    if (!recordSelected_) {
+    auto* datasheet=findChild<QTableView*>("access-form-datasheet",Qt::FindDirectChildrenOnly);
+    const bool columnSelected=datasheet&&datasheet->property("la_form_column_anchor").isValid();
+    if (!recordSelected_&&!columnSelected) {
         auto* editor=qobject_cast<QLineEdit*>(QApplication::focusWidget());
         if (editor && isAncestorOf(editor)) { editor->copy(); return; }
         throw VbaRuntimeError(2046,"Copy requires record or text selection");
     }
     if (layout_.kind!=linaccess::AccessDocumentKind::Form || !dataSourceAvailable_ || currentRecordIndex_<1 || currentRecordIndex_>recordRows_.size())
         throw VbaRuntimeError(2046,"Record copy unavailable");
-    if(auto* grid=findChild<QTableView*>("access-form-datasheet",Qt::FindDirectChildrenOnly);grid&&(grid->property("la_form_record_tail").isValid()||grid->property("la_form_record_all").toBool())) {
+    if(auto* grid=datasheet;grid&&(columnSelected||grid->property("la_form_record_tail").isValid()||grid->property("la_form_record_all").toBool())) {
         // Copy the supported multiple-record selection as visible values
         // with their field names, never hidden physical
         // fields or a misleading single-record typed clipboard block.
         const int anchor=currentRecordIndex_-1,tail=grid->property("la_form_record_tail").toInt();
-        const bool all=grid->property("la_form_record_all").toBool();
+        const bool all=columnSelected||grid->property("la_form_record_all").toBool();
         const int first=all?0:qMin(anchor,tail),last=all?int(recordRows_.size())-1:qMax(anchor,tail);
         auto* model=grid->model();auto* selection=grid->selectionModel();
         if(!property("la_form_datasheet_active").toBool()||
@@ -61,11 +63,20 @@ void AccessFormPreview::copyCurrentRecord() {
             qint64(last-first+1)*model->columnCount()>1000000)
             throw VbaRuntimeError(3251,"Unproven multiple-record clipboard selection");
         QVector<int> columns;QStringList labels;
+        const int columnAnchor=grid->property("la_form_column_anchor").toInt(),columnTail=grid->property("la_form_column_tail").toInt();
+        const int firstColumn=qMin(columnAnchor,columnTail),lastColumn=qMax(columnAnchor,columnTail);
+        int rank=0;
         for(int visual=0;visual<grid->horizontalHeader()->count();++visual) {
             const int column=grid->horizontalHeader()->logicalIndex(visual);
             if(grid->isColumnHidden(column))continue;
+            const int currentRank=rank++;
+            if(columnSelected&&(currentRank<firstColumn||currentRank>lastColumn))continue;
             columns.append(column);labels.append(tabCell(model->headerData(column,Qt::Horizontal,Qt::UserRole).toString()));
         }
+        if(columnSelected&&(property("la_form_datasheet_editable").toBool()||
+            firstColumn<0||lastColumn>=rank||columns.size()!=lastColumn-firstColumn+1||
+            selection->selectedIndexes().size()!=qint64(last-first+1)*columns.size()))
+            throw VbaRuntimeError(3251,"Unproven column clipboard selection");
         if(columns.isEmpty())throw VbaRuntimeError(2046,"No visible fields");
         QString text=labels.join('\t');
         for(int row=first;row<=last;++row) {

@@ -3459,6 +3459,32 @@ End Sub
     move(last,Qt::NoButton);assert(root->member("SelHeight",{}).asNumber()==2);
     grid->setFocus();QTest::keyClick(grid,Qt::Key_Escape);
     assert(root->member("SelHeight",{}).asNumber()==0&&!preview.hasUnsavedChanges());
+
+    grid->setCurrentIndex(model->index(29999,1));QApplication::processEvents();grid->setFocus();
+    QTest::keyClick(grid,Qt::Key_Space,Qt::ControlModifier);
+    assert(root->member("SelTop",{}).asNumber()==1&&root->member("SelLeft",{}).asNumber()==2&&root->member("SelHeight",{}).asNumber()==59960&&root->member("SelWidth",{}).asNumber()==1);
+    assert(grid->selectionModel()->isSelected(model->index(0,1))&&grid->selectionModel()->isSelected(model->index(59959,1))&&!grid->selectionModel()->isSelected(model->index(0,0)));
+    QTest::keyClick(grid,Qt::Key_Left,Qt::ShiftModifier);
+    assert(root->member("SelLeft",{}).asNumber()==1&&root->member("SelWidth",{}).asNumber()==2);
+    QTest::keyClick(grid,Qt::Key_Right,Qt::ShiftModifier);
+    assert(root->member("SelLeft",{}).asNumber()==2&&root->member("SelWidth",{}).asNumber()==1);
+    QString expectedColumn="Summe";
+    for(int row=0;row<model->rowCount();++row)expectedColumn+='\n'+quote(model->data(model->index(row,1),Qt::DisplayRole).toString());
+    QApplication::clipboard()->setText("old clipboard");
+    QTest::keyClick(grid,Qt::Key_C,Qt::ControlModifier);
+    assert(QApplication::clipboard()->text()==expectedColumn&&root->member("SelHeight",{}).asNumber()==59960);
+    assert(root->member("CurrentRecord",{}).asNumber()==30000);
+    QTest::keyClick(grid,Qt::Key_Space,Qt::ControlModifier);
+    assert(root->member("SelHeight",{}).asNumber()==0&&root->member("SelWidth",{}).asNumber()==0&&!preview.hasUnsavedChanges());
+    QTest::keyClick(grid,Qt::Key_Space,Qt::ControlModifier);
+    root->assign("SelWidth",VbaValue::longInteger(0));
+    assert(root->member("SelHeight",{}).asNumber()==0);
+    QTest::keyClick(grid,Qt::Key_Space,Qt::ControlModifier);
+    QTest::keyClick(grid,Qt::Key_Escape);
+    assert(root->member("SelHeight",{}).asNumber()==0);
+    QTest::keyClick(grid,Qt::Key_Space,Qt::ControlModifier);
+    grid->setCurrentIndex(model->index(29998,1));QApplication::processEvents();
+    assert(root->member("CurrentRecord",{}).asNumber()==29999&&root->member("SelHeight",{}).asNumber()==0);
     assert(caller.close()&&preview.close());
     std::cout<<"Original ufrmJournal control focus: 59960 rows, separate VBA caller, exact visible fields and hidden ID refusal verified\n";
 }

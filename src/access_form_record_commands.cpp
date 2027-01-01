@@ -89,12 +89,16 @@ void AccessFormPreview::navigateFormRecord(int action,int offset) {
 }
 
 void AccessFormPreview::clearRecordSelection() {
+    bool columnSelected=false;
     if(auto* grid=findChild<QTableView*>("access-form-datasheet",Qt::FindDirectChildrenOnly)) {
+        columnSelected=grid->property("la_form_column_anchor").isValid();
+        grid->setProperty("la_form_column_anchor",QVariant{});
+        grid->setProperty("la_form_column_tail",QVariant{});
         grid->setProperty("la_form_record_tail",QVariant{});
         grid->setProperty("la_form_record_all",QVariant{});
         grid->verticalHeader()->viewport()->setProperty("la_form_record_drag",QVariant{});
     }
-    if (!recordSelected_) return;
+    if (!recordSelected_) {if(columnSelected)syncFormDatasheetSelection();return;}
     recordSelected_=false; recordSelector_->setStyleSheet({});updateRecordMarker();syncFormDatasheetSelection();
 }
 void AccessFormPreview::selectCurrentRecordForCommand() {
@@ -114,6 +118,8 @@ void AccessFormPreview::selectCurrentRecordForCommand() {
     else if(recordSelector_->isVisible())recordSelector_->setFocus(Qt::OtherFocusReason);
     else setFocus(Qt::OtherFocusReason);
     if(grid) {
+        grid->setProperty("la_form_column_anchor",QVariant{});
+        grid->setProperty("la_form_column_tail",QVariant{});
         grid->setProperty("la_form_record_tail",QVariant{});
         grid->setProperty("la_form_record_all",QVariant{});
         grid->verticalHeader()->viewport()->setProperty("la_form_record_drag",QVariant{});
