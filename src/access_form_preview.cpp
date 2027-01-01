@@ -5255,7 +5255,15 @@ bool AccessFormPreview::formDatasheetEditableCurrent() const {
     const bool newSelected=currentRecordIndex_==0&&layout_.allowAdditions;
     const bool authoredFullQuery=layout_.nativeAuthoredDatasheet&&layout_.nativeQueryFullWrites&&
         queryWritePredicate_.isEmpty()&&!recordParameters_&&!filterOn_&&!orderByOn_;
-    return directTable_&&(!layout_.nativeQueryUpdateOnly||partialDatasheetQuery_||authoredFullQuery)&&!linkedSubform_&&!dataTruncated_&&
+    // Explicitly authored query forms with a proven physical projection
+    // can expose the same existing-row editor in Datasheet View. Neither
+    // a filtered/parameterized source nor a checked joined target gains
+    // insertion, deletion, or DataEntry through this presentation.
+    const bool authoredExistingQuery=layout_.nativeAuthoredDatasheet&&layout_.nativeQueryUpdateOnly&&
+        !layout_.nativeQueryFullWrites&&layout_.allowEdits&&!layout_.allowAdditions&&!layout_.allowDeletions&&!layout_.dataEntry&&
+        !queryWriteSql_.isEmpty()&&!recordIdentity_.isEmpty()&&queryWriteVisibleFields_==dataColumns_&&
+        queryWritePhysicalFields_.size()==dataColumns_.size()&&!queryWritePhysicalFields_.isEmpty();
+    return directTable_&&(!layout_.nativeQueryUpdateOnly||partialDatasheetQuery_||authoredFullQuery||authoredExistingQuery)&&!linkedSubform_&&!dataTruncated_&&
         layout_.recordsetType==0&&(layout_.allowEdits||layout_.allowAdditions||layout_.allowDeletions)&&
         (newSelected||(currentRecordIndex_==0&&recordRows_.isEmpty())||(currentRecordIndex_>0&&currentRecordIndex_<=rowIds_.size()))&&rowIds_.size()==recordRows_.size()&&
         !formRecordsetDeletedOrdinal_&&recordFieldEdits_.isEmpty();

@@ -70,3 +70,27 @@ additional form filter. A separate form uses typed Currency parameters on
 both sides of the join, including the signed minimum. No source fixture is
 altered and no Access 11.0 form-event or multi-table editing equivalence is
 inferred.
+
+## Existing-row Datasheet View for authored limited queries
+
+Native explicitly authored forms with a proven physical query projection
+and existing-row edit permission can now use their real Datasheet View
+for editing, including the checked single-target joined and typed
+parameter sources. The view still uses the normal bound-form draft and
+save operation. The original source identity, target key, observed
+physical values and query membership remain prerequisites; the grid is
+not an independently writable materialized copy. Additions, deletion,
+DataEntry, linked child and arbitrary event/control combinations do not
+gain new support from this presentation extension. Existing unproven
+imported forms and standalone query-result datasheets retain their
+previous boundaries.
+
+The checked physical mapping preserves explicit case-only output aliases
+(e.g. `label AS Label`) rather than discarding their case; the prepared
+joined field names, types and physical origins still agree exactly.
+The native tests use the actual authored form renderer and keyboard cell
+editor, physical rows in a separate connection, navigation-triggered
+save, exact Currency, a stale lookup that rejects the save without
+changing the target, and a typed parameter form containing only matching
+rows. This is native verification, not Access 11.0 visual or event
+equivalence.

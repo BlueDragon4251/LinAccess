@@ -1203,6 +1203,12 @@ void testJoinedProjectionDynasets() {
     const auto open=[&](const std::string& source,int mode=2){return database->member("OpenRecordset",{VbaValue::string(source),VbaValue::integer(static_cast<std::int16_t>(mode))}).object;};
     const std::string source="SELECT t.label AS caption,t.amount AS total FROM write_join_rows AS t INNER JOIN join_lookup AS u ON t.lookup_id=u.id ORDER BY t.id DESC";
     const auto setParam=[](const std::shared_ptr<VbaObject>& q,const char* name,const VbaValue& value){q->member("Parameters",{VbaValue::string(name)}).object->assign("Value",value);};
+    for(const std::string caseSource:{"SELECT t.label AS [Label],t.id AS [ID] FROM write_join_rows AS t","SELECT t.label AS [Label],t.id AS [ID] FROM write_join_rows AS t INNER JOIN join_lookup AS u ON t.lookup_id=u.id"}) {
+        auto typed=open(caseSource);assert(typed->member("Updatable",{}).truthy());
+        auto metadata=typed->member("Fields",{VbaValue::integer(0)}).object;
+        assert(metadata->member("Name",{}).asText()=="Label"&&metadata->member("SourceField",{}).asText()=="label"&&metadata->member("SourceTable",{}).asText()=="write_join_rows");
+        assert(typed->member("Fields",{VbaValue::integer(1)}).object->member("Name",{}).asText()=="ID");typed->member("Close",{});
+    }
     auto money=database->member("CreateQueryDef",{VbaValue::string(""),VbaValue::string("PARAMETERS price CURRENCY; SELECT t.id,t.amount FROM write_join_rows AS t INNER JOIN join_lookup AS u ON t.lookup_id=u.id WHERE t.amount=price")}).object;
     setParam(money,"price",VbaValue::currency(10000));auto moneyRows=money->member("OpenRecordset",{}).object;assert(moneyRows->member("Updatable",{}).truthy()&&moneyRows->item("id").asNumber()==2&&moneyRows->item("amount").currencyUnits==10000);moneyRows->member("Close",{});
     auto moneyRead=money->member("OpenRecordset",{VbaValue::integer(4)}).object;assert(!moneyRead->member("Updatable",{}).truthy()&&moneyRead->item("id").asNumber()==2&&moneyRead->item("amount").currencyUnits==10000);moneyRead->member("Close",{});

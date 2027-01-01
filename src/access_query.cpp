@@ -5441,7 +5441,7 @@ QString editableAccessQueryTable(QSqlDatabase db,const QString& source,QString* 
         int column=-1;for(int i=0;i<schema.count();++i) if(nativeName(schema.fieldName(i))==nativeName(field.name)) column=i;
         const auto output=nativeName(field.alias.isEmpty() ? field.name : field.alias);
         if(column<0 || projectedColumns.contains(column) || outputFields.contains(output)) throw VbaRuntimeError(3251,"Editable fields must resolve uniquely");
-        projectedColumns.insert(column);outputFields.insert(output,column);const auto caption=nativeName(field.alias)==nativeName(schema.fieldName(column)) ? QString{} : field.alias;mapped.push_back({column,caption});
+        projectedColumns.insert(column);outputFields.insert(output,column);const auto caption=field.alias==schema.fieldName(column) ? QString{} : field.alias;mapped.push_back({column,caption});
     }
     QSet<QString> visibleNames;
     for(const auto& field:mapped) {const auto output=(field.alias.isEmpty() ? schema.fieldName(field.column) : field.alias).toCaseFolded();if(visibleNames.contains(output)) throw VbaRuntimeError(3251,"Editable output fields are ambiguous for native lookup");visibleNames.insert(output);}

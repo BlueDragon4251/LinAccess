@@ -2597,6 +2597,55 @@ End
     assert(q.exec("CREATE TEMP TABLE PartialRows(ID INTEGER PRIMARY KEY, HiddenNote TEXT, Note TEXT, Stamp DATETIME)"));q.finish();
     refuse(source);
 }
+
+void testNativeAuthoredLimitedQueryDatasheet() {
+    using namespace linaccess;
+    const auto previousLocale=QLocale();QLocale::setDefault(QLocale(QLocale::German,QLocale::Austria));
+    QTemporaryDir directory;assert(directory.isValid());const auto path=directory.filePath("limited-query-datasheet.sqlite");
+    auto db=QSqlDatabase::addDatabase("QSQLITE","native-limited-query-datasheet");db.setDatabaseName(path);assert(db.open());
+    auto peer=QSqlDatabase::addDatabase("QSQLITE","native-limited-query-datasheet-peer");peer.setDatabaseName(path);assert(peer.open());
+    QSqlQuery q(db),other(peer);assert(q.exec("CREATE TABLE sheet_rows(id INTEGER PRIMARY KEY,lookup_id INTEGER,label TEXT,amount CURRENCY_TICKS,secret TEXT)"));
+    assert(q.exec("CREATE TABLE sheet_lookup(id INTEGER PRIMARY KEY,enabled INTEGER)"));
+    assert(q.exec("INSERT INTO sheet_rows VALUES(1,7,'one',10000,'keep A'),(2,8,'two',20001,'keep B'),(3,9,'outside',30000,'keep C')"));
+    assert(q.exec("INSERT INTO sheet_lookup VALUES(7,1),(8,1),(9,0)"));q.finish();
+    NativeFormOptions options{true,false,false,false};options.defaultView=2;
+    const QJsonArray fields{"Key","Label","Cost"};
+    const auto packetFor=[&](const QString& name,const QString& source){return nativeStoredForm(name,QJsonObject{{"table",source},{"fields",fields},{"form_options",options.definition()}},db);};
+    const auto verify=[&](int id,const QString& label,qint64 amount,const QString& secret){
+        assert(other.prepare("SELECT label,amount,secret FROM sheet_rows WHERE id=?"));other.addBindValue(id);assert(other.exec()&&other.next()&&other.value(0).toString()==label&&other.value(1).toLongLong()==amount&&other.value(2).toString()==secret);other.finish();
+    };
+    const auto packet=packetFor("Authored joined query datasheet","SELECT t.id AS [Key],t.label AS [Label],t.amount AS [Cost] FROM sheet_rows AS t INNER JOIN sheet_lookup AS u ON t.lookup_id=u.id WHERE u.enabled=1 ORDER BY t.id");
+    {
+        AccessFormPreview preview(packet.name,packet.layout,packet.code,db);preview.show();QApplication::setActiveWindow(&preview);QApplication::processEvents();
+        auto root=makePreviewFormObject(preview);auto* grid=preview.findChild<QTableView*>("access-form-datasheet");assert(grid&&grid->isVisible()&&root->member("CurrentView",{}).asNumber()==2);
+        auto* model=grid->model();assert(model->rowCount()==2&&model->columnCount()==3&&!root->member("AllowAdditions",{}).truthy()&&!root->member("AllowDeletions",{}).truthy());
+        assert(!(model->flags(model->index(0,0))&Qt::ItemIsEditable)&&(model->flags(model->index(0,1))&Qt::ItemIsEditable)&&(model->flags(model->index(0,2))&Qt::ItemIsEditable));
+        const auto edit=[&](int row,int column,const QString& value){
+            grid->setCurrentIndex(model->index(row,column));grid->setFocus();QApplication::processEvents();
+            QTest::keyClick(grid,Qt::Key_F2);QApplication::processEvents();auto* editor=qobject_cast<QLineEdit*>(QApplication::focusWidget());assert(editor&&grid->isAncestorOf(editor));editor->selectAll();QTest::keyClicks(editor,value);QTest::keyClick(editor,Qt::Key_Return);QApplication::processEvents();
+        };
+        assert(!model->setData(model->index(0,0),"123",Qt::EditRole));
+        edit(0,1,"grid joined");assert(preview.hasUnsavedChanges()&&grid->isVisible());verify(1,"one",10000,"keep A");
+        grid->setCurrentIndex(model->index(1,1));QApplication::processEvents();assert(!preview.hasUnsavedChanges()&&root->item("Key").asNumber()==2);verify(1,"grid joined",10000,"keep A");
+        edit(1,2,"900719925474,0993");assert(preview.hasUnsavedChanges());root->assign("Dirty",VbaValue::logical(false));verify(2,"two",9007199254740993LL,"keep B");
+        edit(0,1,"stale lookup");assert(preview.hasUnsavedChanges());assert(other.exec("UPDATE sheet_lookup SET enabled=0 WHERE id=7"));other.finish();
+        bool rejected=false;try{root->assign("Dirty",VbaValue::logical(false));}catch(const VbaRuntimeError& error){rejected=error.number==2501;}assert(rejected&&preview.hasUnsavedChanges());verify(1,"grid joined",10000,"keep A");
+        root->member("Undo",{});root->member("Requery",{});assert(grid->isVisible()&&model->rowCount()==1&&root->item("Key").asNumber()==2);assert(preview.close());
+    }
+    const QString parameterized="PARAMETERS floor Currency; SELECT id AS [Key],label AS [Label],amount AS [Cost] FROM sheet_rows WHERE amount>=floor ORDER BY id";
+    const auto parameterPacket=packetFor("Authored parameter query datasheet",parameterized);const auto plan=compileAccessQuery(parameterized);
+    NativeDocumentParameters params{plan.source,{{"floor",QStringLiteral("900719925474.0993")}}};
+    {
+        AccessFormPreview preview(parameterPacket.name,parameterPacket.layout,parameterPacket.code,db,nullptr,false,{}, {},0,-1,{},params);
+        preview.show();QApplication::setActiveWindow(&preview);QApplication::processEvents();auto root=makePreviewFormObject(preview);
+        auto* grid=preview.findChild<QTableView*>("access-form-datasheet");assert(grid&&grid->isVisible()&&root->member("CurrentView",{}).asNumber()==2);
+        auto* model=grid->model();assert(model->rowCount()==1&&root->item("Key").asNumber()==2&&(model->flags(model->index(0,1))&Qt::ItemIsEditable));
+        assert(model->setData(model->index(0,1),QString("parameter grid"),Qt::EditRole));root->assign("Dirty",VbaValue::logical(false));
+        verify(2,"parameter grid",9007199254740993LL,"keep B");assert(preview.close());
+    }
+    verify(1,"grid joined",10000,"keep A");verify(3,"outside",30000,"keep C");assert(other.exec("SELECT COUNT(*) FROM sheet_rows")&&other.next()&&other.value(0).toInt()==3);other.finish();
+    peer.close();db.close();QLocale::setDefault(previousLocale);
+}
 void testNativeNumericFormDatasheet() {
     using namespace linaccess;
     const auto previousLocale=QLocale();QLocale::setDefault(QLocale(QLocale::German,QLocale::Austria));
@@ -3623,6 +3672,7 @@ void testFormObjects() {
     testNativeTypedRectanglePaste();
     testNativeDateFormDatasheet();
     testNativePartialQueryDatasheet();
+    testNativeAuthoredLimitedQueryDatasheet();
     testNativeNumericFormDatasheet();
     testNativePartialQueryDatasheetCapacity();
     testNativeGroupedFormDatasheet();
