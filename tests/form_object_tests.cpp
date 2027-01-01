@@ -1,5 +1,7 @@
 #include <QMouseEvent>
 #include "native_grid_mime.hpp"
+#include "access_table_import.hpp"
+#include "vba_qt_value.hpp"
 #include <QJsonDocument>
 #include <QTableWidget>
 #include <QDialogButtonBox>
@@ -2759,6 +2761,94 @@ End
     QLocale::setDefault(previousLocale);
 }
 
+void testNativeExactDecimalFormDatasheet() {
+    using namespace linaccess;
+    const auto previousLocale=QLocale();QLocale::setDefault(QLocale(QLocale::German,QLocale::Austria));
+    auto db=QSqlDatabase::addDatabase("QSQLITE","native-exact-decimal-datasheet");db.setDatabaseName(":memory:");assert(db.open());
+    QSqlQuery q(db);assert(q.exec("CREATE TABLE _la_import_log(source_file,kind,name,status,details)"));q.finish();
+    const auto schema=parseMdbSchema("CREATE TABLE `ExactRows`\n(\n`ID` INT NOT NULL,\n`Amount` NUMERIC(28,4),\n`Note` VARCHAR(30)\n);\nALTER TABLE `ExactRows` ADD PRIMARY KEY (`ID`);\n");
+    importAccessTable(db,"technical-decimal-form","ExactRows",schema,parseCsvDetailed("ID,Amount,Note\n1,9007199254740993.0001,unchanged\n2,-1.25,second\n"));
+    assert(q.exec("CREATE TABLE LegacyRows(ID INTEGER PRIMARY KEY, Amount CURRENCY_REAL, Note TEXT)"));
+    assert(q.exec("INSERT INTO LegacyRows VALUES(1,12.3456,'unchanged'),(2,-1.25,'second')"));q.finish();
+    const QByteArray source=R"FORM(Begin Form
+DefaultView =2
+RecordSource ="ExactRows"
+Begin Section
+Begin TextBox
+Name ="ID"
+ControlSource ="ID"
+Locked = NotDefault
+ColumnOrder =1
+ColumnWidth =900
+End
+Begin TextBox
+Name ="Amount"
+ControlSource ="Amount"
+ColumnOrder =2
+ColumnWidth =4200
+Format ="General Number"
+End
+End
+End
+)FORM";
+    const auto row=[&](const QString& name,int id) {
+        assert(q.prepare("SELECT Amount,Note FROM "+name+" WHERE ID=?"));q.addBindValue(id);assert(q.exec()&&q.next());
+        const QVariantList result{q.value(0),q.value(1)};assert(!q.next());q.finish();return result;
+    };
+    for(const bool legacy:{false,true}) {
+        const QString table=legacy?"LegacyRows":"ExactRows";auto form=source;form.replace("ExactRows",table.toUtf8());
+        const QString type=legacy?"CURRENCY_REAL":"DECIMAL_EXACT";
+        const QString initial=legacy?"12.3456":"9007199254740993.0001";
+        const QString change=legacy?"-1234.5678":"-999999999999999999999999.9999";
+        QString localChange=change;localChange.replace('.',',');
+        AccessFormPreview preview("Native exact numeric datasheet "+table,form,{},db);
+        preview.show();QApplication::setActiveWindow(&preview);QApplication::processEvents();
+        const auto root=makePreviewFormObject(preview);
+        auto* grid=preview.findChild<QTableView*>("access-form-datasheet");assert(grid&&grid->isVisible());
+        auto* model=grid->model();assert(model->flags(model->index(0,1))&Qt::ItemIsEditable);
+        const auto original=row(table,1);
+        assert(model->data(model->index(0,1),Qt::EditRole).toString()==initial);
+        grid->setCurrentIndex(model->index(0,1));grid->setFocus();QApplication::processEvents();
+        QApplication::clipboard()->setText(localChange);QTest::keyClick(grid,Qt::Key_V,Qt::ControlModifier);QApplication::processEvents();
+        assert(preview.hasUnsavedChanges()&&root->item("Amount").asText()==change.toStdString()&&row(table,1)==original);
+        auto* save=preview.findChild<QPushButton*>("access-save-record");assert(save);
+        QTest::mouseClick(save,Qt::LeftButton);QApplication::processEvents();
+        const auto saved=row(table,1);
+        assert(!preview.hasUnsavedChanges()&&qtFieldText(saved[0],type)==change&&saved[1]==original[1]);
+        assert(saved[0].metaType().id()==(legacy?QMetaType::Double:QMetaType::QByteArray));
+        grid->setCurrentIndex(model->index(0,1));grid->setFocus();QApplication::processEvents();
+        QTest::keyClick(grid,Qt::Key_F2);QApplication::processEvents();
+        auto* editor=qobject_cast<QLineEdit*>(QApplication::focusWidget());assert(editor&&grid->isAncestorOf(editor)&&editor->text()==change);
+        QTest::keyClick(editor,Qt::Key_Return);QApplication::processEvents();assert(!preview.hasUnsavedChanges()&&row(table,1)==saved);
+        const QString invalid=legacy?"549755813888,0000":"1,00001";
+        assert(!model->setData(model->index(0,1),invalid,Qt::EditRole)&&preview.hasUnsavedChanges()&&grid->isVisible());
+        assert(model->data(model->index(0,1),Qt::EditRole).toString()==invalid&&row(table,1)==saved);
+        root->member("Undo",{});assert(!preview.hasUnsavedChanges()&&row(table,1)==saved);
+        grid->setCurrentIndex(model->index(1,1));QApplication::processEvents();
+        assert(model->setData(model->index(1,1),QString(),Qt::EditRole)&&root->item("Amount").kind==VbaValue::Kind::Null);
+        QTest::mouseClick(save,Qt::LeftButton);QApplication::processEvents();assert(row(table,2)[0].isNull()&&!preview.hasUnsavedChanges());
+        assert(preview.close());
+    }
+    {
+        auto partial=source;partial.replace("RecordSource =\"ExactRows\"","RecordSource =\"SELECT ID,Amount FROM ExactRows\"");
+        AccessFormPreview preview("Native partial decimal datasheet",partial,{},db);
+        preview.show();QApplication::setActiveWindow(&preview);QApplication::processEvents();
+        auto* grid=preview.findChild<QTableView*>("access-form-datasheet");assert(grid&&grid->isVisible());
+        auto* model=grid->model();assert(model->flags(model->index(0,1))&Qt::ItemIsEditable);
+        grid->setCurrentIndex(model->index(0,1));QApplication::processEvents();
+        assert(model->setData(model->index(0,1),QString("9007199254740993,0002"),Qt::EditRole));
+        QTest::mouseClick(preview.findChild<QPushButton*>("access-save-record"),Qt::LeftButton);QApplication::processEvents();
+        const auto stored=row("ExactRows",1);
+        assert(!preview.hasUnsavedChanges()&&qtFieldText(stored[0],"DECIMAL_EXACT")=="9007199254740993.0002"&&stored[1].toString()=="unchanged"&&preview.close());
+    }
+    // A type declaration alone is not proof of a physical Decimal shape.
+    assert(q.exec("CREATE TABLE UnownedRows(ID INTEGER PRIMARY KEY, Amount DECIMAL_EXACT)"));assert(q.exec("INSERT INTO UnownedRows VALUES(1,NULL)"));q.finish();
+    auto unsupported=source;unsupported.replace("ExactRows","UnownedRows");
+    AccessFormPreview unowned("Unowned decimal",unsupported,{},db);unowned.show();QApplication::processEvents();
+    auto* unownedGrid=unowned.findChild<QTableView*>("access-form-datasheet");assert(!unownedGrid||!unownedGrid->isVisible());assert(unowned.close());
+    QLocale::setDefault(previousLocale);
+}
+
 void testNativePartialQueryDatasheetCapacity() {
     using namespace linaccess;
     auto db=QSqlDatabase::addDatabase("QSQLITE","native-partial-datasheet-capacity");db.setDatabaseName(":memory:");assert(db.open());
@@ -3674,6 +3764,7 @@ void testFormObjects() {
     testNativePartialQueryDatasheet();
     testNativeAuthoredLimitedQueryDatasheet();
     testNativeNumericFormDatasheet();
+    testNativeExactDecimalFormDatasheet();
     testNativePartialQueryDatasheetCapacity();
     testNativeGroupedFormDatasheet();
     testNativeLongAggregateFormDatasheet();

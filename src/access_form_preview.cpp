@@ -182,8 +182,11 @@ private:
 };
 // A projection of the form's already loaded recordset, not a second query
 // or an independent editing model. Data is kept in its original native types.
-bool datasheetTypedNumeric(const QString& type) {
+bool continuousTypedNumeric(const QString& type) {
     return type=="INTEGER1"||type=="INTEGER2"||type=="INTEGER4"||type=="CURRENCY_TICKS";
+}
+bool datasheetTypedNumeric(const QString& type) {
+    return continuousTypedNumeric(type)||type=="CURRENCY_REAL"||type=="DECIMAL_EXACT";
 }
 class FormDatasheetModel final : public QAbstractTableModel {
 public:
@@ -196,6 +199,7 @@ public:
         // The physical record value remains available through rawValue().
         std::optional<QHash<QString,QString>> lookupCaptions;
         bool checkbox{},tripleState{},lookup{},lookupNumeric{};
+        std::optional<QPair<int,int>> decimalShape;
         bool operator==(const Column&) const=default;
     };
     explicit FormDatasheetModel(QObject* parent):QAbstractTableModel(parent){}
@@ -1137,7 +1141,8 @@ bool datasheetFilterEventBindings(const linaccess::AccessFormLayout& layout) {
 // membership. A form that does not qualify keeps the original row cap.
 std::optional<QVector<FormDatasheetModel::Column>> formDatasheetColumns(
     const linaccess::AccessFormLayout& layout,const QStringList& dataColumns,
-    const QMap<QString,QString>& dataTypes,const QVector<QString>& dataColumnTypes,bool hasSubforms,bool totalsSource,bool editableExisting=false,const QSet<QString>& generatedFields={},bool allowNaturalOrder=false,int effectiveView=-1,bool directFilterEvents=false) {
+    const QMap<QString,QString>& dataTypes,const QVector<QString>& dataColumnTypes,bool hasSubforms,bool totalsSource,bool editableExisting=false,const QSet<QString>& generatedFields={},bool allowNaturalOrder=false,int effectiveView=-1,bool directFilterEvents=false,
+    const QMap<QString,QPair<int,int>>& decimalShapes={}) {
     // Access Snapshot is inherently read-only, even when the form's
     // individual Allow* properties remain True. Do not equate lack of a
     // native writable-query adapter with an Access Snapshot.
@@ -1191,7 +1196,7 @@ std::optional<QVector<FormDatasheetModel::Column>> formDatasheetColumns(
                 const bool plainText=c.format.isEmpty()&&(storage=="TEXT"||storage.startsWith("VARCHAR")||storage.startsWith("CHAR")||storage=="CLOB");
                 const bool generalDate=(storage=="DATETIME"||storage=="DATE")&&(c.format.isEmpty()||c.format.compare("General Date",Qt::CaseInsensitive)==0);
                 const auto format=c.format.toCaseFolded();
-                const bool standardNumeric=datasheetTypedNumeric(storage)&&
+                const bool standardNumeric=datasheetTypedNumeric(storage)&&(storage!="DECIMAL_EXACT"||decimalShapes.contains(dataColumns[field].toCaseFolded()))&&
                     (format.isEmpty()||format=="general number"||format=="fixed"||format=="standard"||format=="currency");
                 if(checkBox) {
                     if(!QStringList{"BOOLEAN","INTEGER2","INTEGER4"}.contains(storage))return {};
@@ -1217,7 +1222,9 @@ std::optional<QVector<FormDatasheetModel::Column>> formDatasheetColumns(
             if(labels!=1)return {};
         }
         if(labels>1)return {};
-        ordered.append({order,i,hidden,{field,c.name,caption,type,c.format,c.decimalPlaces,width,c.textAlign,editable,std::nullopt,checkBox,c.tripleState,combo}});
+        FormDatasheetModel::Column projected{field,c.name,caption,type,c.format,c.decimalPlaces,width,c.textAlign,editable,std::nullopt,checkBox,c.tripleState,combo};
+        if(editable&&type=="DECIMAL_EXACT")projected.decimalShape=decimalShapes.value(dataColumns[field].toCaseFolded());
+        ordered.append({order,i,hidden,std::move(projected)});
     }
     // Access documents positive saved positions and uses zero for fields
     // to the right of them. Only accept a complete explicit prefix and
@@ -1284,6 +1291,12 @@ bool partialDatasheetProjection(QSqlDatabase db,const linaccess::NativeFormQuery
 // Match the existing control-value display boundary for computed
 // numeric results whose compiler type is not known. No integer/tick,
 // string, binary or nonfinite value can establish this display lane.
+QMap<QString,QPair<int,int>> formDatasheetDecimalShapes(QSqlDatabase db,const QString& table,
+        const QMap<QString,QString>& types,bool editable) {
+    if(!editable||table.isEmpty()||!types.values().contains("DECIMAL_EXACT"))return {};
+    try {return linaccess::nativeTableDecimalTypes(db,table);}
+    catch(const std::exception&){return {};}
+}
 bool formDatasheetValuesSupported(const QVector<FormDatasheetModel::Column>& columns,const QVector<QVariantList>& rows) {
     for(const auto& column:columns) {
         if(column.checkbox)for(const auto& row:rows) {
@@ -1301,8 +1314,16 @@ bool formDatasheetValuesSupported(const QVector<FormDatasheetModel::Column>& col
             if(v.isNull())continue;
             // Do not infer the physical Jet type from arbitrary observed
             // strings, doubles or out-of-range values in the stored rows.
-            if(v.metaType().id()!=QMetaType::LongLong&&v.metaType().id()!=QMetaType::Int)return false;
-            try {(void)linaccess::qtFieldValue(v,column.type);}catch(const std::exception&){return false;}
+            const auto storage=v.metaType().id();
+            if(column.type=="DECIMAL_EXACT") {
+                if(!column.decimalShape||storage!=QMetaType::QByteArray)return false;
+            } else if(column.type=="CURRENCY_REAL") {
+                if(storage!=QMetaType::Double)return false;
+            } else if(storage!=QMetaType::LongLong&&storage!=QMetaType::Int)return false;
+            try {
+                const auto value=linaccess::qtFieldValue(v,column.type);
+                if(column.decimalShape&&linaccess::sqlDecimalFieldValue(value,column.decimalShape->first,column.decimalShape->second)!=v)return false;
+            }catch(const std::exception&){return false;}
         }
     }
     return true;
@@ -1604,9 +1625,15 @@ std::optional<linaccess::VbaValue> manualTypedFormDraft(QWidget* widget,const QS
     const auto text=line->text();
     if(text.isEmpty())return linaccess::VbaValue{};
     linaccess::VbaValue value;
+    if(type=="DECIMAL_EXACT") {
+        const auto canonical=linaccess::accessLocalizedExplicitNumber(text.toUtf8().toStdString());
+        // Precision and scale are checked at the actual bound field, both
+        // before validation events and at commit, not by guessing a shape.
+        return linaccess::decimalLiteral(canonical.value_or(text.toUtf8().toStdString()));
+    }
     try {value=linaccess::qtFieldValue(text,type);}
     catch(const linaccess::VbaRuntimeError& error) {
-        if(type!="CURRENCY_TICKS"||error.number!=13)throw;
+        if((type!="CURRENCY_TICKS"&&type!="CURRENCY_REAL")||error.number!=13)throw;
         // The existing bounded locale adapter keeps decimal comma input
         // exact, without guessing grouping or converting through Double.
         const auto canonical=linaccess::accessLocalizedExplicitNumber(text.toUtf8().toStdString());
@@ -3290,7 +3317,7 @@ AccessFormPreview::AccessFormPreview(QString formName, const QByteArray& source,
             if(partialDatasheetProjection(db_,proof)) {
                 const auto types=linaccess::sqliteColumnTypes(db_,proof.table);
                 const auto generated=linaccess::generatedAccessColumns(db_,proof.table);
-                if(formDatasheetColumns(layout_,proof.visibleFields,types,{},false,false,true,generated,true,2)) {
+                if(formDatasheetColumns(layout_,proof.visibleFields,types,{},false,false,true,generated,true,2,false,formDatasheetDecimalShapes(db_,proof.table,types,true))) {
                     partialDatasheetQuery_=true;
                     layout_.nativeQueryUpdateOnly=true;
                 }
@@ -4279,7 +4306,7 @@ void AccessFormPreview::buildControls(QWidget* canvas) {
                 if (loading_) return;
                 // This is the actual user-edit signal of a current-row
                 // continuous TextBox, not a second or untyped editor.
-                const bool continuousTyped=property("la_form_continuous_editable").toBool()&&widget->property("la_continuous_home").isValid()&&datasheetTypedNumeric(widget->property("la_sql_type").toString());
+                const bool continuousTyped=property("la_form_continuous_editable").toBool()&&widget->property("la_continuous_home").isValid()&&continuousTypedNumeric(widget->property("la_sql_type").toString());
                 widget->setProperty("la_grid_numeric_edit",continuousTyped);
                 clearDefaultError(widget); widget->setProperty("la_null",false); widget->setProperty("la_vba_kind",static_cast<int>(linaccess::VbaValue::Kind::Text));
                 ++nativeExecutionDepth(); const auto execution=qScopeGuard([] { --nativeExecutionDepth(); disposeClosedForms(); });
@@ -5303,7 +5330,7 @@ void AccessFormPreview::refreshFormDatasheet() {
     if((!editableTable&&draftPending)||(editableTable&&!newSelected&&!layout_.allowEdits&&draftPending)){fallback();return;}
     QSet<QString> generated;
     if(editableTable)try {generated=protectedFormFields();}catch(const linaccess::VbaRuntimeError&){fallback();return;}
-    auto projection=formDatasheetColumns(layout_,dataColumns_,dataTypes_,dataColumnTypes_,!subforms_.isEmpty(),loadedTotalsSource_,editableTable,generated,partialDatasheetQuery_||explicitDatasheetView_,openingFormView_,directTable_&&!layout_.nativeQueryUpdateOnly&&!linkedSubform_);
+    auto projection=formDatasheetColumns(layout_,dataColumns_,dataTypes_,dataColumnTypes_,!subforms_.isEmpty(),loadedTotalsSource_,editableTable,generated,partialDatasheetQuery_||explicitDatasheetView_,openingFormView_,directTable_&&!layout_.nativeQueryUpdateOnly&&!linkedSubform_,formDatasheetDecimalShapes(db_,(!layout_.nativeQueryUpdateOnly||partialDatasheetQuery_)?physicalFormTable_:QString{},dataTypes_,editableTable));
     if(!projection||!formDatasheetValuesSupported(*projection,recordRows_)){fallback();return;}
     auto& columns=*projection;
     try {
@@ -5653,7 +5680,7 @@ QStringList AccessFormPreview::restorableFormDatasheetColumns() const {
             if((c.type!="TextBox"&&c.type!="CheckBox"&&c.type!="ComboBox")||!c.datasheetColumnHidden.value_or(false)||c.datasheetColumnWidth.value_or(-1)==0)continue;
             (void)formDatasheetControlIndex(c.name);
             auto candidate=layout_;candidate.controls[i].datasheetColumnHidden=false;
-            const auto projection=formDatasheetColumns(candidate,dataColumns_,dataTypes_,dataColumnTypes_,!subforms_.isEmpty(),loadedTotalsSource_,editable,generated,partialDatasheetQuery_||explicitDatasheetView_,openingFormView_,directTable_&&!layout_.nativeQueryUpdateOnly&&!linkedSubform_);
+            const auto projection=formDatasheetColumns(candidate,dataColumns_,dataTypes_,dataColumnTypes_,!subforms_.isEmpty(),loadedTotalsSource_,editable,generated,partialDatasheetQuery_||explicitDatasheetView_,openingFormView_,directTable_&&!layout_.nativeQueryUpdateOnly&&!linkedSubform_,formDatasheetDecimalShapes(db_,(!layout_.nativeQueryUpdateOnly||partialDatasheetQuery_)?physicalFormTable_:QString{},dataTypes_,editable));
             if(projection&&formDatasheetValuesSupported(*projection,recordRows_))try {
                 (void)datasheetComboProofs(db_,candidate,*projection,dataColumns_,dataTypes_,dataColumnTypes_,recordRows_);
                 names.append(c.name);
@@ -5791,7 +5818,7 @@ void AccessFormPreview::commitFormDatasheetColumns(linaccess::AccessFormLayout c
     // unsupported field or a last-column hide is not silently accepted.
     const bool editable=formDatasheetEditableCurrent();
     const auto generated=editable?protectedFormFields():QSet<QString>{};
-    const auto projection=formDatasheetColumns(candidate,dataColumns_,dataTypes_,dataColumnTypes_,!subforms_.isEmpty(),loadedTotalsSource_,editable,generated,partialDatasheetQuery_||explicitDatasheetView_,openingFormView_,directTable_&&!layout_.nativeQueryUpdateOnly&&!linkedSubform_);
+    const auto projection=formDatasheetColumns(candidate,dataColumns_,dataTypes_,dataColumnTypes_,!subforms_.isEmpty(),loadedTotalsSource_,editable,generated,partialDatasheetQuery_||explicitDatasheetView_,openingFormView_,directTable_&&!layout_.nativeQueryUpdateOnly&&!linkedSubform_,formDatasheetDecimalShapes(db_,(!layout_.nativeQueryUpdateOnly||partialDatasheetQuery_)?physicalFormTable_:QString{},dataTypes_,editable));
     if(!projection||!formDatasheetValuesSupported(*projection,recordRows_))throw VbaRuntimeError(3251,"Requested datasheet column arrangement is unsupported");
     try {(void)datasheetComboProofs(db_,candidate,*projection,dataColumns_,dataTypes_,dataColumnTypes_,recordRows_);}
     catch(const std::exception&){throw VbaRuntimeError(3251,"Requested datasheet lookup is unsupported");}
@@ -5832,7 +5859,7 @@ bool AccessFormPreview::canSwitchFormView(int view) const {
     try {
         const bool editable=formDatasheetEditableCurrent();
         const auto generated=editable?protectedFormFields():QSet<QString>{};
-        const auto projection=formDatasheetColumns(layout_,dataColumns_,dataTypes_,dataColumnTypes_,false,loadedTotalsSource_,editable,generated,true,2);
+        const auto projection=formDatasheetColumns(layout_,dataColumns_,dataTypes_,dataColumnTypes_,false,loadedTotalsSource_,editable,generated,true,2,false,formDatasheetDecimalShapes(db_,(!layout_.nativeQueryUpdateOnly||partialDatasheetQuery_)?physicalFormTable_:QString{},dataTypes_,editable));
         if(!projection||!formDatasheetValuesSupported(*projection,recordRows_))return false;
         (void)datasheetComboProofs(db_,layout_,*projection,dataColumns_,dataTypes_,dataColumnTypes_,recordRows_);
         if(layout_.datasheetGridlinesColor)(void)resolveOleColor(*layout_.datasheetGridlinesColor);
@@ -6948,7 +6975,11 @@ bool AccessFormPreview::commitControl(const QString& name) {
                 focusInvalidText();return false;
             }
             if(bufferedTextControls_.contains(name))try {
-                (void)manualTypedFormDraft(line,control.inputMask);
+                if(const auto typed=manualTypedFormDraft(line,control.inputMask);typed&&line->property("la_sql_type").toString()=="DECIMAL_EXACT") {
+                    const int field=columnIndex(control.controlSource,dataColumns_);
+                    if(field<0)throw linaccess::VbaRuntimeError(3251,"Decimal field has no physical write context");
+                    (void)boundFieldSqlValue(*typed,dataColumns_[field],"DECIMAL_EXACT");
+                }
             }catch(const linaccess::VbaRuntimeError& error) {
                 if(status_)status_->setText(QString::fromUtf8(error.what()));
                 focusInvalidText();return false;
@@ -7042,7 +7073,9 @@ bool AccessFormPreview::commitControl(const QString& name) {
                 // earlier candidate, and do not dispatch another Change.
                 if(const auto typed=manualTypedFormDraft(widget.data(),control.inputMask)) {
                     const auto type=widget->property("la_sql_type").toString();
-                    const auto raw=linaccess::sqlFieldValue(*typed,type);
+                    const int field=columnIndex(control.controlSource,dataColumns_);
+                    const auto raw=type=="DECIMAL_EXACT"?
+                        boundFieldSqlValue(*typed,dataColumns_.value(field),type):linaccess::sqlFieldValue(*typed,type);
                     const auto rawText=linaccess::qtFieldText(raw,type);
                     const QSignalBlocker blocked(widget.data());QScopedValueRollback<bool> loading(loading_,true);
                     setText(widget.data(),rawText,raw.isNull());
