@@ -78,8 +78,9 @@ before retiring the edit. A changed lookup match, target observation,
 source definition or schema prevents a stale write. A target edit that
 would leave the checked membership is rolled back in this bounded grid
 lane; no Access 11.0 behavior for that transition is inferred.
-Insertion/deletion and additional query-grid filter overlays are not
-enabled in this scope. The previous mixed projection, imported named
+Insertion/deletion remain outside this scope. Additional typed query-grid
+filter overlays are available for the complete unaliased physical target
+projection as described below. The previous mixed projection, imported named
 query and parameterized query-result read-only paths are unchanged.
 
 Actual native GUI and model tests exercise a saved owned query, the visible
@@ -87,3 +88,25 @@ projection and case-preserved aliases, a keyboard edit and genuine Save,
 exact Currency, stale lookup and changed saved definition rejection,
 membership rollback, schema invalidation and an unchanged read-only
 mixed-source result. All physical rows are synthetic test data.
+
+## Typed overlays on a complete unaliased joined projection
+
+The owned query grid retains its original checked join membership while
+applying the same existing typed physical-table criteria used by native
+table and complete query grids. A separate raw criteria value and
+independently compiled physical predicate are retained, and strict
+preparation refuses unknown fields instead of using SQLite's legacy
+double-quoted-string fallback. The original source/schema and the active
+overlay are reproved before saving; both remain in the optimistic UPDATE
+and in the same-transaction membership check. Dirty drafts prevent
+filter changes.
+
+Manual ApplyFilter, Filter By Selection, Filter By Form and Advanced
+Filter/Sort operate on the complete unaliased projection; clearing or
+restoring the filter/sort restores the actual original join's result and
+order, not the entire target table. The focused native tests exercise
+typed Currency criteria, the filter dialogs, actual order and Requery,
+dirty/invalid filter refusal and a saved physical edit. Additional overlays
+on partial/aliased projections, named filter queries and broader joined
+write targets are still separate. This does not claim Windows Access 11
+filter/event equivalence.

@@ -345,7 +345,9 @@ NativeQueryCriteriaProof nativeEditableQueryCriteriaProof(QSqlDatabase db,QWidge
     proof.object=page->property("la_project_object_name").toString();proof.source=page->property("la_editable_query_source").toString();
     if(proof.object.isEmpty()||proof.source.isEmpty()||accessQuerySource(db,proof.object)!=proof.source)throw VbaRuntimeError(3420,"Saved query changed while its editable result is open");
     QString base;QVector<AccessQueryColumn> projection;
-    proof.table=editableAccessQueryTable(db,proof.source,&base,&proof.baseSort,&projection);
+    if(model->hasJoinedWriteSource()&&(!model->supportsJoinedOverlay()||!model->joinedWriteSourceValid()))
+        throw VbaRuntimeError(3420,"Joined query criteria source changed");
+    proof.table=checkedEditableGridSource(db,proof.source,model->hasJoinedWriteSource(),&base,&proof.baseSort,&projection);
     const auto physical=db.record(proof.table),record=model->record();const auto types=sqliteColumnTypes(db,proof.table);
     if(proof.table!=model->tableName()||base!=page->property("la_datasheet_base_filter").toString()||projection.isEmpty()||projection.size()!=physical.count()||
        physical.count()!=record.count()||record.count()!=model->columnCount())throw VbaRuntimeError(3420,"Editable query base or fields changed");
@@ -2202,7 +2204,8 @@ QVariantMap MainWindow::filterDatasheetNamed(const QString& named,const QString&
 QVariantMap MainWindow::filterDatasheetInternal(const QString& criteria,bool clear,const QString& named,std::optional<QVector<QPair<int,Qt::SortOrder>>> requestedSort) {
     const QPointer<MainWindow> self=this;const QPointer<QWidget> page=activeDataPage_;
     if(!db_.isOpen() || queryExecutionDepth_ || datasheetOutputActive_ || QApplication::activeModalWidget() || activePreviewDocument() || !AccessFormPreview::databaseWindowActive(this) || !page || tabs_->indexOf(page)<0 || tabs_->currentWidget()!=page) return tableCommandFailure(2046,"Kein aktives Datenblatt zum Filtern verfügbar.");
-    if(page->property("la_joined_editable_query").toBool())return tableCommandFailure(3251,"Zusätzliche Filter für dieses verknüpfte Datenblatt noch nicht unterstützt.");
+    if(page->property("la_joined_editable_query").toBool()&&(!page->property("la_joined_query_overlay").toBool()||!named.trimmed().isEmpty()))
+        return tableCommandFailure(3251,"Verknüpfte Datenblattfilter benötigen alle ursprünglichen Felder; benannte Filter noch nicht unterstützt.");
     const QPointer<QTableView> view=page->findChild<QTableView*>();if(!view) return tableCommandFailure(2046,"Datenblattansicht ist nicht verfügbar.");const auto generation=property("la_project_generation");const auto identity=db_.databaseName();
     const auto alive=[self,page,view,generation,identity] {return self && page && view && self->db_.isOpen() && self->db_.databaseName()==identity && self->property("la_project_generation")==generation && self->tabs_->indexOf(page)>=0 && self->activeDataPage_==page && self->tabs_->currentWidget()==page && !linaccess::vbaExecutionStopRequested();};
     try {
@@ -2328,6 +2331,7 @@ QVariantMap MainWindow::filterDatasheetInternal(const QString& criteria,bool cle
             const auto sourceError=validateEditableQuerySource(page,model);if(!sourceError.isEmpty()) return sourceError;if(model->isDirty()) return tableCommandFailure(2501,"Datenblattänderungen vor dem Filterwechsel speichern oder verwerfen.");
             verifyNamedTarget();
             const auto base=page->property("la_datasheet_base_filter").toString();const auto desired=base.isEmpty() ? compiled : compiled.isEmpty() ? base : "("+base+") AND ("+compiled+")";const auto previous=model->filter();const int previousRow=view->currentIndex().row();
+            const auto priorCriteria=page->property("la_datasheet_filter").toString();
             const auto previousSort=model->nativeSortOrdering();const bool editable=page->property("la_editable_query").toBool();
             const auto previousOverlay=editable?nativeSortFromVariant(page->property("la_query_sort").toList()):QVector<QPair<int,Qt::SortOrder>>{};
             std::optional<NativeQueryCriteriaProof> sortProof;QVector<QPair<int,Qt::SortOrder>> nextOverlay,desiredSort;
@@ -2349,7 +2353,12 @@ QVariantMap MainWindow::filterDatasheetInternal(const QString& criteria,bool cle
                 const auto selectFilter=[&](const QString& sql) {
                     const bool automatic=model->query().isActive();
                     if(changingSort&&sql==model->filter()) (void)model->select();
-                    else {model->setFilter(sql);if(!alive()||!model)return false;if(!automatic)(void)model->select();}
+                    else {
+                        if(model->hasJoinedWriteSource())(void)model->setJoinedOverlay(sql==desired?filter:priorCriteria);
+                        else model->setFilter(sql);
+                        if(!alive()||!model)return false;
+                        if(!automatic&&(!model->hasJoinedWriteSource()||!model->lastError().isValid()))(void)model->select();
+                    }
                     return alive()&&model;
                 };
                 if(!selectFilter(desired)) return tableCommandFailure(2501,"Datenblatt wurde beim Filtern geschlossen.");
@@ -4025,12 +4034,15 @@ int MainWindow::showTable(const QString& name,bool readOnly,bool interactive,con
         page->setProperty("la_editable_query_source",querySource);
         page->setProperty("la_editable_query_schema",sourceSchema);
         page->setProperty("la_joined_editable_query",joinedQuery);
+        bool completeJoined=joinedQuery&&sourceProjection.size()==database.record(name).count()&&!sourceProjection.isEmpty();
+        for(int i=0;completeJoined&&i<sourceProjection.size();++i)completeJoined=sourceProjection[i].column==i&&sourceProjection[i].alias.isEmpty();
+        page->setProperty("la_joined_query_overlay",completeJoined);
     }
     page->setProperty("la_project_object_scope","tab");
     auto* outer = new QVBoxLayout(page);
     outer->addWidget(new QLabel((queryName.isEmpty() ? "Tabelle: " + name : "Abfrage: " + queryName) + (readOnly ? " — Schreibgeschützt" : joinedQuery ? " — Vorhandene Treffer bearbeiten; mit 'Speichern' festschreiben" : " — Zelländerungen mit 'Speichern' festschreiben")));
     installDatasheetFilter(page,outer);
-    if(joinedQuery)if(auto* filter=page->findChild<QPushButton*>("native-datasheet-filter-open"))filter->setEnabled(false);
+    if(joinedQuery&&!page->property("la_joined_query_overlay").toBool())if(auto* filter=page->findChild<QPushButton*>("native-datasheet-filter-open"))filter->setEnabled(false);
     auto* actions = new QHBoxLayout();
     auto* add = addButton(actions, "+ Datensatz");
     auto* remove = addButton(actions, "Datensatz löschen");

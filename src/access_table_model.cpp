@@ -7,6 +7,7 @@
 #include "native_observed_record.hpp"
 #include "access_table_model.hpp"
 #include "native_joined_query.hpp"
+#include "native_physical_table_filter.hpp"
 #include <sqlite3.h>
 #include "access_table_import.hpp"
 #include "access_autonumber.hpp"
@@ -23,6 +24,7 @@
 #include <limits>
 #include <QSignalBlocker>
 #include <QScopedValueRollback>
+#include <QScopeGuard>
 #include <QSqlQuery>
 #include <QSqlDriver>
 #include <algorithm>
@@ -130,7 +132,7 @@ QVariant AccessTableModel::checkedColumnInput(int column,const QVariant& input) 
     return sqlDecimalFieldValue(value,shape->first,shape->second);
 }
 void AccessTableModel::clearJoinedWriteSource() {
-    joinedSource_.clear();joinedPredicate_.clear();joinedProjection_.clear();joinedOrdering_.clear();joinedColumns_.clear();joinedSchemaVersion_=0;
+    joinedSource_.clear();joinedPredicate_.clear();joinedOverlaySource_.clear();joinedOverlayPredicate_.clear();joinedProjection_.clear();joinedOrdering_.clear();joinedColumns_.clear();joinedSchemaVersion_=0;
 }
 bool AccessTableModel::setJoinedWriteSource(const QString& source) {
     if(saving_||changing_||isDirty()||hasJoinedWriteSource()||source.isEmpty())return reject(3251);
@@ -154,7 +156,7 @@ bool AccessTableModel::joinedWriteSourceValid() const {
         QString predicate;QVector<QPair<int,Qt::SortOrder>> order;QVector<AccessQueryColumn> projection;
         if(editableAccessJoinedQueryTable(database(),joinedSource_,&predicate,&order,&projection)!=tableName()||predicate!=joinedPredicate_||order!=joinedOrdering_)return false;
         QVector<QPair<int,QString>> fields;for(const auto& item:projection)fields.append({item.column,item.alias});
-        return fields==joinedProjection_;
+        return fields==joinedProjection_&&checkedJoinedOverlay(joinedOverlaySource_)==joinedOverlayPredicate_;
     }catch(const std::exception&){return false;}
 }
 bool AccessTableModel::joinedFieldWritable(int column) const {
@@ -164,8 +166,45 @@ bool AccessTableModel::joinedFieldWritable(int column) const {
     for(int i=0;i<key.count();++i)if(key.fieldName(i).compare(name,Qt::CaseInsensitive)==0)return false;
     return !name.isEmpty();
 }
+bool AccessTableModel::supportsJoinedOverlay() const {
+    if(!hasJoinedWriteSource()||joinedProjection_.isEmpty()||joinedProjection_.size()!=record().count())return false;
+    for(int i=0;i<joinedProjection_.size();++i)if(joinedProjection_[i].first!=i||!joinedProjection_[i].second.isEmpty())return false;
+    return true;
+}
+QString AccessTableModel::checkedJoinedOverlay(const QString& criteria) const {
+    if(criteria.trimmed().isEmpty())return {};
+    if(!supportsJoinedOverlay())throw VbaRuntimeError(3251,"Joined filter requires the full unaliased physical projection");
+    QStringList fields;QMap<QString,QString> types;const auto physical=record();
+    for(int i=0;i<physical.count();++i){const auto name=physical.fieldName(i);fields.append(name);types.insert(name.toCaseFolded(),fieldSqlType(i));}
+    const auto compiled=accessPhysicalTableWhereClause(database(),tableName(),fields,types,criteria);
+    // Reject unknown double-quoted columns rather than letting SQLite's
+    // legacy string-literal fallback silently remove all visible rows.
+    const auto handle=database().driver()->handle();
+    if(!handle.isValid()||QByteArray(handle.typeName())!="sqlite3*")throw VbaRuntimeError(3251,"Joined filter connection unavailable");
+    auto* connection=*static_cast<sqlite3* const*>(handle.constData());int prior=0;
+    if(!connection||sqlite3_db_config(connection,SQLITE_DBCONFIG_DQS_DML,-1,&prior)!=SQLITE_OK||sqlite3_db_config(connection,SQLITE_DBCONFIG_DQS_DML,0,nullptr)!=SQLITE_OK)
+        throw VbaRuntimeError(3251,"Strict joined filter preparation unavailable");
+    const auto restore=qScopeGuard([&]{sqlite3_db_config(connection,SQLITE_DBCONFIG_DQS_DML,prior,nullptr);});
+    const auto quote=[](QString name){return '"'+name.replace('"',"\"\"")+'"';};
+    QSqlQuery check(database());
+    if(!check.prepare("SELECT 1 FROM main."+quote(tableName())+" WHERE ("+compiled+")"))throw VbaRuntimeError(3075,"Joined filter does not resolve against the physical table");
+    return compiled;
+}
+QString AccessTableModel::joinedEffectiveFilter() const {
+    return joinedOverlayPredicate_.isEmpty()?joinedPredicate_:"("+joinedPredicate_+") AND ("+joinedOverlayPredicate_+")";
+}
+bool AccessTableModel::setJoinedOverlay(const QString& criteria) {
+    if(saving_||changing_||isDirty())return reject(2501);
+    if(!supportsJoinedOverlay()||!joinedWriteSourceValid())return reject(3420);
+    try {
+        const auto checked=checkedJoinedOverlay(criteria);
+        joinedOverlaySource_=criteria.trimmed();joinedOverlayPredicate_=checked;
+        setLastError({});QSqlTableModel::setFilter(joinedEffectiveFilter());return true;
+    } catch(const VbaRuntimeError& error){return reject(error.number);}
+    catch(const std::exception&){return reject(3251);}
+}
 void AccessTableModel::setFilter(const QString& filter) {
-    if(hasJoinedWriteSource()&&filter!=joinedPredicate_){(void)rejectEdit(3251,"Filter für dieses verknüpfte Datenblatt noch nicht unterstützt.");return;}
+    if(hasJoinedWriteSource()&&filter!=joinedEffectiveFilter()){(void)rejectEdit(3251,"Verknüpfte Datenblattfilter benötigen eine geprüfte Originalbedingung.");return;}
     QSqlTableModel::setFilter(filter);
 }
 void AccessTableModel::setTable(const QString& table) {
@@ -174,7 +213,7 @@ void AccessTableModel::setTable(const QString& table) {
 }
 bool AccessTableModel::select() {
     if(saving_ || changing_) return reject(2501);
-    if(hasJoinedWriteSource()&&(!joinedWriteSourceValid()||filter()!=joinedPredicate_))return reject(3420);
+    if(hasJoinedWriteSource()&&(!joinedWriteSourceValid()||filter()!=joinedEffectiveFilter()))return reject(3420);
     clearBlockHistory();const bool result=refreshTypes() && QSqlTableModel::select();
     if(result) { dirtyRows_.clear(); deletedRows_.clear(); refreshedObservations_.clear(); }
     return result;
@@ -1224,7 +1263,7 @@ bool AccessTableModel::changeObservedRow(int row,const QSqlRecord* values) {
     if(isReadOnly()) return reject(2448);if(metadataError_) return reject(metadataError_);
     if(hasJoinedWriteSource()) {
         if(!values)return reject(3251);
-        if(!joinedWriteSourceValid()||filter()!=joinedPredicate_)return reject(3420);
+        if(!joinedWriteSourceValid()||filter()!=joinedEffectiveFilter())return reject(3420);
         const auto handle=database().driver()->handle();
         if(editStrategy()!=OnManualSubmit||!handle.isValid()||QByteArray(handle.typeName())!="sqlite3*")return reject(3251);
         auto* connection=*static_cast<sqlite3* const*>(handle.constData());
@@ -1256,7 +1295,7 @@ bool AccessTableModel::changeObservedRow(int row,const QSqlRecord* values) {
     if(values && assignments.isEmpty())return reject(3251);
     QString where;
     try{where="1"+observedRecordPredicate(fields,observed,originalValues);}catch(const VbaRuntimeError& error){return reject(error.number);}
-    if(hasJoinedWriteSource())where+=" AND ("+joinedPredicate_+")";
+    if(hasJoinedWriteSource())where+=" AND ("+joinedEffectiveFilter()+")";
     const auto statement=(values ? "UPDATE "+table+" SET "+assignments.join(',') : "DELETE FROM "+table)+" WHERE "+where+" AND (SELECT COUNT(*) FROM "+table+" WHERE "+where+")=1";
     SqliteExecutionBudget budget(database());QSqlQuery query(database());if(!query.prepare(statement)){setLastError(query.lastError());return false;}
     for(const auto& value:changed)query.addBindValue(value);
@@ -1269,7 +1308,7 @@ bool AccessTableModel::changeObservedRow(int row,const QSqlRecord* values) {
         for(int i=0;i<key.count();++i){const int col=fieldIndex(key.fieldName(i));if(col<0||col>=observed.size()||observed[col].isNull())return reject(3251);keyFields.append(quote(key.fieldName(i)));keyValues.append(observed[col]);}
         if(keyFields.isEmpty())return reject(3251);QString keyWhere;
         try{keyWhere="1"+observedRecordPredicate(keyFields,keyValues,keyBindings);}catch(const VbaRuntimeError& error){return reject(error.number);}
-        if(!query.prepare("SELECT 1 FROM "+table+" WHERE "+keyWhere+" AND ("+joinedPredicate_+")")){setLastError(query.lastError());return false;}
+        if(!query.prepare("SELECT 1 FROM "+table+" WHERE "+keyWhere+" AND ("+joinedEffectiveFilter()+")")){setLastError(query.lastError());return false;}
         for(const auto& item:keyBindings)query.addBindValue(item);
         if(!query.exec()){setLastError(query.lastError());return false;}
         if(!query.next())return rejectEdit(3251,"Datensatz muss in der verknüpften Abfrage verbleiben; Änderung zurückgesetzt.");

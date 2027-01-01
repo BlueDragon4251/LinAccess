@@ -19,6 +19,8 @@ public:
     bool setJoinedWriteSource(const QString& source);
     bool hasJoinedWriteSource() const { return !joinedSource_.isEmpty(); }
     bool joinedWriteSourceValid() const;
+    bool supportsJoinedOverlay() const;
+    bool setJoinedOverlay(const QString& criteria);
     void clear() override;
     void revertRow(int row) override;
     bool insertRows(int row,int count,const QModelIndex& parent={}) override;
@@ -97,6 +99,8 @@ private:
     bool changeObservedRow(int row,const QSqlRecord* values);
     void clearJoinedWriteSource();
     bool joinedFieldWritable(int column) const;
+    QString joinedEffectiveFilter() const;
+    QString checkedJoinedOverlay(const QString& criteria) const;
     QVariantList observedRowValues(int row) const;
     void rememberRefreshedRow(int row);
     bool setRawModelData(const QModelIndex& index,const QVariant& value,int role);
@@ -114,7 +118,7 @@ private:
     QMap<QString,QMap<qint64,int>> attachmentCounts_;
     QMap<int,QString> queryAliases_;
     QSet<QString> generated_,nativeOwnedFields_;
-    QString joinedSource_,joinedPredicate_;
+    QString joinedSource_,joinedPredicate_,joinedOverlaySource_,joinedOverlayPredicate_;
     QVector<QPair<int,QString>> joinedProjection_;
     QVector<QPair<int,Qt::SortOrder>> joinedOrdering_;
     QSet<int> joinedColumns_;

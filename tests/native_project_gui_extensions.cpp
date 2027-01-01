@@ -1618,6 +1618,49 @@ void testNativeJoinedQueryDatasheet(MainWindow& window,QSqlDatabase db) {
     assert(sql.exec("DELETE FROM _la_objects WHERE kind='query' AND name IN ('Native joined editable grid','Native mixed joined grid')"));sql.finish();
     assert(sql.exec("DROP TABLE joined_grid_target"));sql.finish();assert(sql.exec("DROP TABLE joined_grid_lookup"));sql.finish();
 }
+
+void testNativeJoinedQueryGridFilters(MainWindow& window,QSqlDatabase db) {
+    using namespace linaccess;
+    QSqlQuery sql(db);
+    assert(sql.exec("CREATE TABLE join_filter_target(id INTEGER PRIMARY KEY,lookup_id INTEGER,amount CURRENCY_TICKS,note TEXT)"));
+    assert(sql.exec("CREATE TABLE join_filter_lookup(id INTEGER PRIMARY KEY,enabled INTEGER)"));
+    assert(sql.exec("INSERT INTO join_filter_target VALUES(1,7,9007199254740993,'one'),(2,8,10000,'two'),(3,9,20000,'excluded'),(4,7,9007199254740994,'four'),(5,10,30000,'missing')"));
+    assert(sql.exec("INSERT INTO join_filter_lookup VALUES(7,1),(8,1),(9,0)"));sql.finish();
+    const QString name="Native joined grid criteria",source="SELECT t.* FROM join_filter_target AS t INNER JOIN join_filter_lookup AS u ON t.lookup_id=u.id WHERE u.enabled=1 ORDER BY t.id DESC";
+    assert(sql.prepare("INSERT INTO _la_objects(kind,name,definition) VALUES('query',?,?)"));sql.addBindValue(name);sql.addBindValue(QString::fromUtf8(QJsonDocument(QJsonObject{{"sql",source}}).toJson(QJsonDocument::Compact)));assert(sql.exec());sql.finish();
+    NativeStandardModuleHost host(&window,db,[] {});auto commands=host.applicationObject()->member("DoCmd",{}).object;
+    commands->member("OpenQuery",{VbaValue::string(name.toStdString()),VbaValue::integer(0),VbaValue::integer(1)});
+    auto* tabs=window.findChild<QTabWidget*>();assert(tabs);auto* page=tabs->currentWidget();auto* view=dynamic_cast<AccessTableView*>(page->findChild<QTableView*>("native-editable-query-view"));auto* model=view?qobject_cast<AccessTableModel*>(view->model()):nullptr;
+    assert(model&&model->hasJoinedWriteSource()&&model->supportsJoinedOverlay()&&page->property("la_joined_query_overlay").toBool());const auto base=page->property("la_datasheet_base_filter").toString();
+    const auto ids=[&]{QVector<int> result;for(int row=0;row<model->rowCount();++row)result.append(model->record(row).value("id").toInt());return result;};
+    const auto focus=[&](int row,int column){view->setCurrentIndex(model->index(row,column));view->selectionModel()->select(view->currentIndex(),QItemSelectionModel::ClearAndSelect);QApplication::setActiveWindow(&window);view->setFocus();QApplication::processEvents();};
+    const auto apply=[&](const QString& criteria){commands->member("ApplyFilter",{VbaValue::missing(),VbaValue::string(criteria.toStdString())});};
+    const auto command=[&](int number){commands->member("RunCommand",{VbaValue::integer(static_cast<std::int16_t>(number))});};
+    assert(ids()==QVector<int>({4,2,1}));focus(0,3);assert(model->setData(model->index(0,3),QString("pending"),Qt::EditRole));
+    int blocked=0;try{apply("id>=2");}catch(const VbaRuntimeError& error){blocked=error.number;}assert(blocked==2501&&model->isDirty()&&ids()==QVector<int>({4,2,1}));model->revertAll();
+    focus(0,0);apply("id>=2");assert(ids()==QVector<int>({4,2})&&model->filter().contains(base));
+    int invalid=0;try{apply("[missing_field]=1");}catch(const VbaRuntimeError& error){invalid=error.number;}assert(invalid==3075&&ids()==QVector<int>({4,2})&&model->filter().contains(base));
+    focus(1,1);command(208);assert(ids()==QVector<int>({2}));commands->member("ShowAllRecords",{});assert(ids()==QVector<int>({4,2,1})&&model->filter()==base);
+    focus(0,0);apply("amount = CDec('900719925474.0993')");assert(ids()==QVector<int>({1}));commands->member("ShowAllRecords",{});assert(ids()==QVector<int>({4,2,1}));
+    focus(0,0);QTimer::singleShot(0,&window,[&]{
+        auto* dialog=qobject_cast<QDialog*>(QApplication::activeModalWidget());assert(dialog&&dialog->objectName()=="access-filter-by-form");
+        auto* sheets=dialog->findChild<QTabWidget*>("access-filter-by-form-tabs");assert(sheets&&sheets->count()>=2);
+        auto* id=sheets->widget(0)->findChild<QLineEdit*>("access-filter-by-form-id");assert(id);id->setText(">=2");
+        dialog->findChild<QPushButton*>("access-filter-by-form-apply")->click();
+    });command(207);assert(ids()==QVector<int>({4,2}));command(144);assert(ids()==QVector<int>({4,2,1}));
+    focus(0,0);QTimer::singleShot(0,&window,[&]{
+        auto* dialog=qobject_cast<QDialog*>(QApplication::activeModalWidget());assert(dialog&&dialog->objectName()=="access-advanced-filter");
+        auto* field=dialog->findChild<QComboBox*>("advanced-field-0");auto* sort=dialog->findChild<QComboBox*>("advanced-sort-0");auto* criteria=dialog->findChild<QLineEdit*>("advanced-criterion-0-0");
+        assert(field&&sort&&criteria);field->setCurrentIndex(field->findText("id"));sort->setCurrentIndex(sort->findData(int(Qt::AscendingOrder)));criteria->setText(">=2");dialog->findChild<QPushButton*>("access-advanced-filter-apply")->click();
+    });command(99);assert(ids()==QVector<int>({2,4}));commands->member("Requery",{});assert(ids()==QVector<int>({2,4})&&model->filter().contains(base));
+    focus(0,0);command(144);assert(ids()==QVector<int>({4,2,1})&&model->filter()==base);command(93);assert(ids()==QVector<int>({2,4}));
+    assert(model->setData(model->index(0,3),QString("filtered edit"),Qt::EditRole));command(97);
+    assert(sql.exec("SELECT note FROM join_filter_target WHERE id=2")&&sql.next()&&sql.value(0).toString()=="filtered edit");sql.finish();
+    assert(sql.exec("SELECT COUNT(*) FROM join_filter_target")&&sql.next()&&sql.value(0).toInt()==5);sql.finish();
+    commands->member("Close",{VbaValue::integer(1),VbaValue::string(name.toStdString()),VbaValue::integer(2)});
+    assert(sql.exec("DELETE FROM _la_objects WHERE kind='query' AND name='Native joined grid criteria'"));sql.finish();
+    assert(sql.exec("DROP TABLE join_filter_target"));sql.finish();assert(sql.exec("DROP TABLE join_filter_lookup"));sql.finish();
+}
 void testNativeProjectGuiExtensions(MainWindow& window,QSqlDatabase db,const std::function<void(const char*)>& phase) {
     testNativeFocusedRequery(window,db);
     testNativeDataFieldFocus(window,db);
@@ -1628,6 +1671,7 @@ void testNativeProjectGuiExtensions(MainWindow& window,QSqlDatabase db,const std
     testNativePhysicalDefaultKeys(window,db);
     testNativeActivePhysicalDefaultKeys(window,db);
     testNativeJoinedQueryDatasheet(window,db);phase("native joined query editable datasheet");
+    testNativeJoinedQueryGridFilters(window,db);phase("native joined query typed overlays");
     testNativeRegionalDateTimePaste(window,db);phase("native regional datetime paste");
     testNativeRepaintObject(window,db);
     testNativeSetValueDoubleEvaluation(window,db);
