@@ -8745,6 +8745,13 @@ QString formFindType(int column,const QStringList& names,const QMap<QString,QStr
     }
     return transport.value(name.toCaseFolded(),direct?QString{}:projectedTypes.value(column));
 }
+bool formCriteriaWindowReady(const linaccess::AccessFormLayout& layout,const QString& vba,const QString& filter,const QVariantMap& saved,qint64 schema) {
+    const auto binding=layout.events.value("onfilter").trimmed();
+    const bool handler=!binding.isEmpty()&&eventProcedure(binding)&&!vba.trimmed().isEmpty()&&
+        linaccess::validateVbaProcedure(vba.toUtf8().toStdString(),"Form_Filter").status!=linaccess::VbaExecutionStatus::ProcedureMissing;
+    return (binding.isEmpty()||handler)&&(handler||filter.trimmed().isEmpty()||
+        (saved.value("filter").toString()==filter&&saved.value("source").toString()==layout.recordSource&&saved.value("schema").toLongLong()==schema));
+}
 int formCriteriaDaoType(const QString& type) {
     switch(linaccess::nativeFindFieldKind(type)) {
         case linaccess::NativeFindFieldKind::Text:return 10;
@@ -10275,6 +10282,7 @@ void AccessFormPreview::changeFormDatasheetFilterSort(bool filterEnabled,bool so
 }
 
 void AccessFormPreview::runFormDatasheetFilterCommand(int command) {
+    if(command==207){runFormTextFilterCommand(command,nullptr);return;}
     if(!supportsFormDatasheetFilterCommand())throw linaccess::VbaRuntimeError(2046,"Selection filter unavailable");
     const QPointer<QTableView> grid=findChild<QTableView*>("access-form-datasheet",Qt::FindDirectChildrenOnly);
     const auto* model=grid?dynamic_cast<FormDatasheetModel*>(grid->model()):nullptr;
@@ -10342,6 +10350,7 @@ bool AccessFormPreview::canRunFormDatasheetEditCommand(int command) const {
         return true;
     }
     if(command==163||command==164)return !currentFormDatasheetSortField().isEmpty();
+    if(command==207)return directTable_&&!currentFormDatasheetFilterCriterion(false).isEmpty()&&formCriteriaWindowReady(layout_,vba_,filter_,property("la_filter_by_form_state").toMap(),loadedPhysicalSchemaVersion_);
     if(command==208||command==277)return !currentFormDatasheetFilterCriterion(command==277).isEmpty();
     if(command==93||command==144) {
         if(!supportsFormDatasheetFilterCommand())return false;
@@ -10437,7 +10446,7 @@ void AccessFormPreview::runFormDatasheetEditCommand(int command) {
     if(command==97){if(!saveRecord())throw linaccess::VbaRuntimeError(2501,"Record save cancelled");return;}
     if(command==223){deleteCurrentRecord();return;}
     if(command==163||command==164){sortCurrentFormDatasheet(command==164);return;}
-    if(command==208||command==277||command==93||command==144){runFormDatasheetFilterCommand(command);return;}
+    if(command==207||command==208||command==277||command==93||command==144){runFormDatasheetFilterCommand(command);return;}
     if(command==30){openFindDialog(true);return;}
     if(command==29){openReplaceDialog();return;}
     if(command==341){repeatFind(true);return;}
@@ -10550,12 +10559,7 @@ bool AccessFormPreview::canRunFormTextFilterCommand(int command,QLineEdit* edito
         // a previously constructed native view whose exact filter text
         // and physical identity are still current. Do not silently drop
         // unparsed imported VBA criteria, or bypass a bound Filter event.
-        const auto saved=property("la_filter_by_form_state").toMap();
-        const auto binding=layout_.events.value("onfilter").trimmed();
-        const bool handler=!binding.isEmpty()&&eventProcedure(binding)&&!vba_.trimmed().isEmpty()&&
-            linaccess::validateVbaProcedure(vba_.toUtf8().toStdString(),"Form_Filter").status!=linaccess::VbaExecutionStatus::ProcedureMissing;
-        return (binding.isEmpty()||handler)&&(handler||filter_.trimmed().isEmpty()||
-            (saved.value("filter").toString()==filter_&&saved.value("source").toString()==layout_.recordSource&&saved.value("schema").toLongLong()==loadedPhysicalSchemaVersion_));
+        return formCriteriaWindowReady(layout_,vba_,filter_,property("la_filter_by_form_state").toMap(),loadedPhysicalSchemaVersion_);
     }
     if(command==208||command==277)return !normalFormSelectionFilterCriterion(editor,command==277).isEmpty();
     if(command==144)return filterOn_||orderByOn_;
@@ -10615,7 +10619,8 @@ void AccessFormPreview::runUserFilterEventCommand(int command,const QString& pro
 }
 
 void AccessFormPreview::runFormTextFilterCommand(int command,QLineEdit* editor) {
-    if(activePreviewDocument()!=this||!canRunFormTextFilterCommand(command,editor))
+    const bool datasheetWindow=command==207&&!editor;
+    if(activePreviewDocument()!=this||!(datasheetWindow?canRunFormDatasheetEditCommand(command):canRunFormTextFilterCommand(command,editor)))
         throw linaccess::VbaRuntimeError(2046,"Form field filter command is unavailable");
     ++nativeExecutionDepth();const auto executing=qScopeGuard([]{--nativeExecutionDepth();disposeClosedForms();});
     if(command==207) {
@@ -10627,10 +10632,13 @@ void AccessFormPreview::runFormTextFilterCommand(int command,QLineEdit* editor) 
             if(closed_||closing_||openCancelled_||!directTable_||!dataSourceAvailable_||!layout_.allowFilters||linkedSubform_||!subforms_.isEmpty()||
                dirty_||insertionStarted_||!pendingControls_.isEmpty()||!bufferedTextControls_.isEmpty()||!recordFieldEdits_.isEmpty())return QVariantMap{};
             const auto rowId=currentRecordIndex_>0&&currentRecordIndex_<=rowIds_.size()?rowIds_[currentRecordIndex_-1]:QVariant{};
-            return QVariantMap{{"source",layout_.recordSource},{"table",physicalFormTable_},{"identity",recordIdentity_},{"schema",loadedPhysicalSchemaVersion_},{"record",currentRecordIndex_},{"rowId",rowId},{"filter",filter_},{"filter_on",filterOn_},{"order",orderBy_},{"order_on",orderByOn_}};
+            return QVariantMap{{"source",layout_.recordSource},{"table",physicalFormTable_},{"identity",recordIdentity_},{"schema",loadedPhysicalSchemaVersion_},{"view",property("la_form_datasheet_active")},{"record",currentRecordIndex_},{"rowId",rowId},{"filter",filter_},{"filter_on",filterOn_},{"order",orderBy_},{"order_on",orderByOn_}};
         };
         const auto initial=capture();const auto* canvas=findChild<QWidget*>("access-form-canvas");
-        if(initial.isEmpty()||!canvas||canvas->width()>16384||canvas->height()>16384)throw VbaRuntimeError(3251,"Filter By Form surface unavailable");
+        const QPointer<QTableView> sheet=datasheetWindow?findChild<QTableView*>("access-form-datasheet",Qt::FindDirectChildrenOnly):nullptr;
+        if(initial.isEmpty()||(datasheetWindow?(!sheet||!sheet->isVisible()):(!canvas||canvas->width()>16384||canvas->height()>16384)))throw VbaRuntimeError(3251,"Filter By Form surface unavailable");
+        const auto* initialModel=sheet?dynamic_cast<FormDatasheetModel*>(sheet->model()):nullptr;
+        const auto selected=initialModel?initialModel->columnNames().value(sheet->currentIndex().column()):QString{};
         auto initialFilter=filter_;
         const auto filterBinding=layout_.events.value("onfilter").trimmed();
         if(!filterBinding.isEmpty()) {
@@ -10649,8 +10657,29 @@ void AccessFormPreview::runFormTextFilterCommand(int command,QLineEdit* editor) 
             throw VbaRuntimeError(3251,"Filter window cannot reconstruct this existing expression");
         struct CriterionField{QString key,field;QRect rect;QFont font;int type;bool enabled;};
         struct CriterionLabel{QString text;QRect rect;QFont font;Qt::Alignment alignment;bool wrap;};
-        QVector<CriterionField> fields;QVector<CriterionLabel> labels;QSet<QString> used;
-        for(const auto& control:layout_.controls) {
+        QVector<CriterionField> fields;QVector<CriterionLabel> labels;QSet<QString> used;QSize surfaceSize;
+        if(sheet) {
+            const auto* model=dynamic_cast<FormDatasheetModel*>(sheet->model());if(!model)throw VbaRuntimeError(3420,"Filter By Form datasheet source changed");
+            auto* header=sheet->horizontalHeader();const int h=qMax(20,header->height());const int rowHeight=qMax(24,sheet->verticalHeader()->defaultSectionSize());int x=0;
+            for(int visual=0;visual<header->count();++visual) {
+                const int logical=header->logicalIndex(visual);if(sheet->isColumnHidden(logical))continue;
+                const int width=qMax(20,header->sectionSize(logical));if(x+width>16384)throw VbaRuntimeError(3251,"Filter By Form datasheet surface exceeds bounds");
+                const auto controlName=model->columnNames().value(logical);const auto control=std::find_if(layout_.controls.cbegin(),layout_.controls.cend(),[&](const auto& entry){return entry.name==controlName;});
+                labels.append({model->headerData(logical,Qt::Horizontal,Qt::DisplayRole).toString(),QRect(x,0,width,h),header->font(),Qt::AlignVCenter|Qt::AlignLeft,false});
+                if(control!=layout_.controls.cend()&&control->type=="TextBox"&&control->visible&&control->inputMask.isEmpty()) {
+                    const int col=columnIndex(control->controlSource,dataColumns_);if(col>=0) {
+                        const auto field=dataColumns_[col];const auto key=control->name.toCaseFolded();const auto type=formCriteriaDaoType(formFindType(col,dataColumns_,dataTypes_,dataColumnTypes_,true).toUpper());
+                        if(type&&!used.contains(field.toCaseFolded())&&std::count_if(dataColumns_.cbegin(),dataColumns_.cend(),[&](const auto& name){return name.compare(field,Qt::CaseInsensitive)==0;})==1) {
+                            used.insert(field.toCaseFolded());fields.append({key,field,QRect(x,h,width,rowHeight),sheet->font(),type,control->enabled});
+                        }
+                    }
+                }
+                x+=width;
+            }
+            surfaceSize=QSize(x,h+rowHeight+8);
+        } else {
+          surfaceSize=canvas->size();
+          for(const auto& control:layout_.controls) {
             auto* widget=controls_.value(control.name.toCaseFolded()).data();if(!widget||!widget->isVisible()||!canvas->isAncestorOf(widget))continue;
             const QRect rect(widget->mapTo(canvas,QPoint{}),widget->size());
             if(auto* label=qobject_cast<QLabel*>(widget);label&&control.type=="Label") {labels.append({label->text(),rect,label->font(),label->alignment(),label->wordWrap()});continue;}
@@ -10659,19 +10688,20 @@ void AccessFormPreview::runFormTextFilterCommand(int command,QLineEdit* editor) 
             const auto field=dataColumns_[col];const auto key=control.name.toCaseFolded();const auto type=formCriteriaDaoType(formFindType(col,dataColumns_,dataTypes_,dataColumnTypes_,true).toUpper());
             if(!type||used.contains(field.toCaseFolded())||std::count_if(dataColumns_.cbegin(),dataColumns_.cend(),[&](const auto& name){return name.compare(field,Qt::CaseInsensitive)==0;})!=1)continue;
             used.insert(field.toCaseFolded());fields.append({key,field,rect,line->font(),type,line->isEnabled()});
+          }
         }
         if(fields.isEmpty()||fields.size()>128||std::none_of(fields.cbegin(),fields.cend(),[](const auto& field){return field.enabled;}))throw VbaRuntimeError(3251,"No supported fields for Filter By Form");
         const auto saved=initialFilter.trimmed().isEmpty()?QVariantList{}:priorCriteria.value("rows").toList();
         if(saved.size()>16)throw VbaRuntimeError(3251,"Filter By Form criteria limit exceeded");
         for(const auto& entry:saved) {const auto values=entry.toMap();for(auto it=values.cbegin();it!=values.cend();++it)if(!it.value().toString().isEmpty()&&std::none_of(fields.cbegin(),fields.cend(),[&](const auto& field){return field.key==it.key()&&field.enabled;}))throw VbaRuntimeError(3420,"Saved filter field is unavailable");}
-        QDialog dialog(this);dialog.setObjectName("access-filter-by-form");dialog.setWindowTitle("Formularbasierter Filter - "+formName_);dialog.resize(qBound(420,canvas->width()+40,900),qBound(260,canvas->height()+100,700));
+        QDialog dialog(this);dialog.setObjectName("access-filter-by-form");dialog.setWindowTitle("Formularbasierter Filter - "+formName_);dialog.resize(qBound(420,surfaceSize.width()+40,900),qBound(260,surfaceSize.height()+100,700));
         auto* layout=new QVBoxLayout(&dialog);auto* tabs=new QTabWidget(&dialog);tabs->setObjectName("access-filter-by-form-tabs");layout->addWidget(tabs,1);
         auto* errorLabel=new QLabel(&dialog);errorLabel->setWordWrap(true);layout->addWidget(errorLabel);
         auto* buttons=new QDialogButtonBox(&dialog);auto* apply=buttons->addButton("Filter/Sortierung anwenden",QDialogButtonBox::AcceptRole);apply->setObjectName("access-filter-by-form-apply");auto* close=buttons->addButton("Schließen",QDialogButtonBox::RejectRole);layout->addWidget(buttons);
         QVector<QMap<QString,QLineEdit*>> rows;std::function<void(const QVariantMap&)> addTab;
         addTab=[&](const QVariantMap& values) {
             if(rows.size()>=16)return;const int index=rows.size();
-            auto* scroll=new QScrollArea(tabs);auto* surface=new QWidget;surface->setMinimumSize(canvas->size());surface->resize(canvas->size());scroll->setWidget(surface);tabs->addTab(scroll,index==0?"Suchen nach":"Oder");
+            auto* scroll=new QScrollArea(tabs);auto* surface=new QWidget;surface->setMinimumSize(surfaceSize);surface->resize(surfaceSize);scroll->setWidget(surface);tabs->addTab(scroll,index==0?"Suchen nach":"Oder");
             for(const auto& label:labels) {auto* copy=new QLabel(label.text,surface);copy->setGeometry(label.rect);copy->setFont(label.font);copy->setAlignment(label.alignment);copy->setWordWrap(label.wrap);}
             QMap<QString,QLineEdit*> editors;
             for(const auto& field:fields) {auto* input=new QLineEdit(surface);input->setObjectName("access-filter-by-form-"+field.key);input->setAccessibleName(field.field);input->setGeometry(field.rect);input->setFont(field.font);input->setMaxLength(8192);input->setText(values.value(field.key).toString());input->setEnabled(field.enabled);editors.insert(field.key,input);}
@@ -10708,6 +10738,8 @@ void AccessFormPreview::runFormTextFilterCommand(int command,QLineEdit* editor) 
         }
         const auto actual=boundApply?prepareUserFilterEvent(proposed,proposed.isEmpty()?0:1,capture):proposed;
         setFilterState(actual,!actual.isEmpty());setProperty("la_form_removed_filter_sort",QVariant{});
+        if(sheet&&!closed_&&!openCancelled_&&currentRecordIndex_>0&&!selected.isEmpty())
+            if(auto* live=dynamic_cast<FormDatasheetModel*>(sheet->model())) {const int column=live->columnNames().indexOf(selected);if(column>=0&&!sheet->isColumnHidden(column)){const auto cell=live->index(currentRecordIndex_-1,column);if(cell.isValid()){sheet->setCurrentIndex(cell);sheet->scrollTo(cell);}}}
         if(actual==proposed)setProperty("la_filter_by_form_state",QVariantMap{{"filter",proposed},{"source",layout_.recordSource},{"schema",loadedPhysicalSchemaVersion_},{"rows",accepted}});
         else setProperty("la_filter_by_form_state",QVariant{});
         return;

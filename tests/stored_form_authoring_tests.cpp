@@ -2526,6 +2526,10 @@ Me.Tag=CStr(ApplyType)
 If Me.Caption="deny" Then Cancel=True
 If Me.Caption="adjust" And ApplyType=acApplyFilter Then Me.Filter="[ID]=3"
 End Sub
+Private Sub Form_Filter(Cancel As Integer, FilterType As Integer)
+Me.Tag="F" & CStr(FilterType)
+Me.Filter=""
+End Sub
 )VBA";
     QAction* create=nullptr;for(auto* action:window.findChild<QToolBar*>()->actions())if(action->text()=="+ Formular")create=action;assert(create);
     QTimer::singleShot(0,&window,[&]{
@@ -2535,12 +2539,13 @@ End Sub
             auto* dialog=qobject_cast<QDialog*>(QApplication::activeModalWidget());assert(dialog&&dialog->objectName()=="native-form-event-editor");
             auto* event=dialog->findChild<QComboBox*>("native-form-event-event");auto* mode=dialog->findChild<QComboBox*>("native-form-event-mode");assert(event&&mode&&event->findText("OnApplyFilter")>=0);event->setCurrentText("OnApplyFilter");
             auto* model=qobject_cast<QStandardItemModel*>(mode->model());assert(model&&mode->currentIndex()==0&&!model->item(1)->isEnabled()&&!model->item(2)->isEnabled());mode->setCurrentIndex(3);
+            event->setCurrentText("OnFilter");assert(mode->currentIndex()==0&&!model->item(1)->isEnabled()&&!model->item(2)->isEnabled());mode->setCurrentIndex(3);
             dialog->findChild<QDialogButtonBox*>()->button(QDialogButtonBox::Ok)->click();
         });designer->findChild<QPushButton*>("native-form-event-bindings")->click();designer->findChild<QPushButton*>("native-form-save")->click();
     });create->trigger();
     const auto definition=[&]{assert(q.prepare("SELECT definition FROM _la_objects WHERE kind='form' AND name=?"));q.addBindValue(name);assert(q.exec()&&q.next());const auto value=QJsonDocument::fromJson(q.value(0).toByteArray()).object();q.finish();return value;};
-    const auto original=definition();assert(original.value("events").toObject().value("OnApplyFilter")=="[Event Procedure]");
-    auto automatic=original;automatic.remove("events");assert(parseAccessFormLayout(QString::fromUtf8(nativeStoredForm(name,automatic,db).layout)).events.value("onapplyfilter")=="[Event Procedure]");
+    const auto original=definition();assert(original.value("events").toObject().value("OnApplyFilter")=="[Event Procedure]"&&original.value("events").toObject().value("OnFilter")=="[Event Procedure]");
+    auto automatic=original;automatic.remove("events");{const auto automaticLayout=parseAccessFormLayout(QString::fromUtf8(nativeStoredForm(name,automatic,db).layout));assert(automaticLayout.events.value("onapplyfilter")=="[Event Procedure]"&&automaticLayout.events.value("onfilter")=="[Event Procedure]");}
     for(const auto& bad:{QString("SomeMacro"),QString("=SomeFunction()")}) {auto invalid=original;invalid.insert("events",QJsonObject{{"OnApplyFilter",bad}});int error=0;try{(void)nativeStoredForm(name,invalid,db);}catch(const VbaRuntimeError& failure){error=failure.number;}assert(error==3251);}
     auto stored=loadNativeStoredForm(db,name);assert(stored&&parseAccessFormLayout(QString::fromUtf8(stored->layout)).events.value("onapplyfilter")=="[Event Procedure]");
     auto* records=window.findChild<QMenu*>("native-records-menu");assert(records);auto* select=records->findChild<QAction*>("native-filter-selection");auto* remove=records->findChild<QAction*>("native-filter-remove");assert(select&&remove);
@@ -2577,6 +2582,11 @@ End Sub
     grid->setCurrentIndex(grid->model()->index(0,noteColumn));sheetRoot->assign("Caption",VbaValue::string("deny"));auto popup=contextMenu();auto input=inputOf(popup);input->setText("same");QTest::keyClick(input,Qt::Key_Return);QApplication::processEvents();assert((!popup||!popup->isVisible())&&count()==3&&!sheetRoot->member("FilterOn",{}).truthy()&&sheetRoot->member("Tag",{}).asText()=="1");disposeStoredFormEvents();
     sheetRoot->assign("Caption",VbaValue::string("allow"));popup=contextMenu();input=inputOf(popup);input->setText("same");QTest::keyClick(input,Qt::Key_Tab);QApplication::processEvents();assert(popup&&popup->isVisible()&&input&&input->hasFocus()&&count()==2&&grid->currentIndex().column()==noteColumn);
     input->setText("s*");QTest::keyClick(input,Qt::Key_Return);QApplication::processEvents();assert((!popup||!popup->isVisible())&&count()==2&&sheetRoot->member("FilterOn",{}).truthy()&&grid->currentIndex().column()==noteColumn);disposeStoredFormEvents();
+    // The actual authored Filter event clears prior criteria before the
+    // datasheet's blank criteria row opens with its real column geometry.
+    auto* byForm=records->findChild<QAction*>("native-filter-by-form");assert(byForm);refreshSheet();assert(byForm->isEnabled());
+    QTimer::singleShot(0,&window,[&]{auto* dialog=qobject_cast<QDialog*>(QApplication::activeModalWidget());assert(dialog&&dialog->objectName()=="access-filter-by-form"&&sheetRoot->member("Tag",{}).asText()=="F0");auto* tabs=dialog->findChild<QTabWidget*>("access-filter-by-form-tabs");assert(tabs&&tabs->count()==2);auto* input=tabs->widget(0)->findChild<QLineEdit*>("access-filter-by-form-note");assert(input&&input->text().isEmpty()&&input->width()==qMax(20,grid->columnWidth(noteColumn)));input->setText("other");dialog->findChild<QPushButton*>("access-filter-by-form-apply")->click();});
+    byForm->trigger();assert(count()==1&&sheetRoot->item("ID").asNumber()==2&&sheetRoot->member("Tag",{}).asText()=="1"&&grid->currentIndex().column()==noteColumn);
     assert(sheet->close());disposeStoredFormEvents();
     // Explicitly suppress the same saved procedure using the real designer.
     auto* explorer=window.findChild<QTreeWidget*>("database-explorer");assert(explorer);QTreeWidgetItem* entry=nullptr;
