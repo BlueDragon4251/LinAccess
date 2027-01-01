@@ -367,6 +367,7 @@ End Sub
         assert(preview.hasDataSource() && root->member("RecordsetType",{}).asNumber()==2 && editor->isReadOnly() && !model->item(0)->isEnabled());
         auto liveType=root->member("Recordset",{}).object,initialSnapshot=root->member("RecordsetClone",{}).object;
         assert(liveType->member("Type",{}).asNumber()==4&&initialSnapshot->member("Type",{}).asNumber()==4);
+        assert(!liveType->member("Updatable",{}).truthy()&&!initialSnapshot->member("Updatable",{}).truthy());
         auto snapshotClone=liveType->member("Clone",{}).object;
         assert(snapshotClone->member("Type",{}).asNumber()==4&&!snapshotClone->member("Updatable",{}).truthy());
         int typeError=0;try{liveType->assign("Type",VbaValue::integer(2));}catch(const VbaRuntimeError& e){typeError=e.number;}assert(typeError==383);
@@ -383,6 +384,7 @@ End Sub
         assert(root->member("RecordsetType",{}).asNumber()==0 && !editor->isReadOnly() && model->item(0)->isEnabled());
         auto oldClone=root->member("RecordsetClone",{}).object;
         assert(liveType->member("Type",{}).asNumber()==2&&oldClone->member("Type",{}).asNumber()==2&&initialSnapshot->member("Type",{}).asNumber()==4);
+        assert(liveType->member("Updatable",{}).truthy()&&liveType->member("EditMode",{}).asNumber()==0&&!preview.hasUnsavedChanges());
         auto dynasetClone=liveType->member("Clone",{}).object;
         assert(dynasetClone->member("Type",{}).asNumber()==2&&dynasetClone->member("Updatable",{}).truthy());dynasetClone->member("Close",{});
         typeResult=preview.executeProcedure("CurrentDaoType",typeArgs);assert(typeResult.status==VbaExecutionStatus::Completed&&typeResult.typedReturnValue&&typeResult.typedReturnValue->asNumber()==2);
@@ -397,6 +399,7 @@ End Sub
         error=0;try {root->assign("Bookmark",secondBookmark);}catch(const VbaRuntimeError& e){error=e.number;}assert(error!=0 && editor->text()=="saved");
         auto freshClone=root->member("RecordsetClone",{}).object;
         assert(liveType->member("Type",{}).asNumber()==4&&freshClone->member("Type",{}).asNumber()==4&&oldClone->member("Type",{}).asNumber()==2);
+        assert(!liveType->member("Updatable",{}).truthy()&&!freshClone->member("Updatable",{}).truthy());
         freshClone->member("FindFirst",{VbaValue::string("id=2")});
         root->assign("Bookmark",freshClone->member("Bookmark",{}));assert(editor->text()=="second");
 

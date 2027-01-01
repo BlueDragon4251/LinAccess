@@ -282,6 +282,10 @@ End Sub
     const auto error=[](int expected,const std::function<void()>& operation){int actual=0;try{operation();}catch(const VbaRuntimeError& failure){actual=failure.number;}if(actual!=expected)qWarning("Independent clone expected %d got %d",expected,actual);assert(actual==expected);};
     const auto verify=[&](int id,int qty,const QString& label){other.prepare("SELECT qty,label FROM clone_rows WHERE id=?");other.addBindValue(id);assert(other.exec()&&other.next()&&other.value(0).toInt()==qty&&other.value(1).toString()==label);other.finish();};
     assert(form.hasDataSource()&&clone->member("Updatable",{}).truthy()&&live->item("id").asNumber()==1);
+    assert(live->member("Updatable",{}).truthy()&&live->member("EditMode",{}).asNumber()==0&&!form.hasUnsavedChanges());
+    error(450,[&]{(void)live->member("Updatable",{VbaValue::integer(0)});});
+    error(383,[&]{live->assign("Updatable",VbaValue::logical(false));});
+    verify(1,1,"first");
     clone->member("FindFirst",{VbaValue::string("id=2")});second->member("FindFirst",{VbaValue::string("id=2")});
     const auto bookmark=clone->member("Bookmark",{}),liveBookmark=live->member("Bookmark",{});
     auto qty=clone->member("Fields",{VbaValue::string("qty")}).object;
@@ -294,6 +298,7 @@ End Sub
     // A user control draft must never be saved or overwritten by the
     // noncurrent clone. Cancel only the form draft, then commit the clone.
     root->objectMember("qty",{}).object->assign("Value",VbaValue::longInteger(8));assert(form.hasUnsavedChanges());
+    assert(live->member("Updatable",{}).truthy()&&live->member("EditMode",{}).asNumber()==0&&form.hasUnsavedChanges()&&root->item("qty").asNumber()==8);verify(1,1,"first");
     error(2501,[&]{clone->member("Update",{});});verify(2,2,"second");root->member("Undo",{});
     clone->member("Update",{});verify(2,20,"clone pending");
     assert(clone->member("Bookmark",{}).bytes==bookmark.bytes&&clone->member("LastModified",{}).bytes==bookmark.bytes&&second->item("qty").asNumber()==20&&live->member("Bookmark",{}).bytes==liveBookmark.bytes&&root->item("qty").asNumber()==1);
@@ -1003,6 +1008,7 @@ End Sub
         assert(other.exec("SELECT qty,amount,note,hidden FROM query_clone WHERE id=2")&&other.next()&&other.value(0).toInt()==7&&other.value(1).toLongLong()==amount&&other.value(2).toString()==note&&other.value(3).toString()=="B");other.finish();
     };
     assert(form.hasDataSource()&&clone->member("Updatable",{}).truthy()&&live->member("RecordCount",{}).asNumber()==2);
+    assert(live->member("Updatable",{}).truthy()&&live->member("EditMode",{}).asNumber()==0&&!form.hasUnsavedChanges());verify(9007199254740995LL,"second");
     live->member("FindFirst",{VbaValue::string("Key=1")});clone->member("FindFirst",{VbaValue::string("Key=2")});
     const auto liveBookmark=live->member("Bookmark",{}),cloneBookmark=clone->member("Bookmark",{});
     error(3251,[&]{clone->member("AddNew",{});});error(2046,[&]{clone->member("Delete",{});});

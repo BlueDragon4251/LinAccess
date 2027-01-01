@@ -2028,6 +2028,26 @@ public:
                 return linaccess::VbaValue::reference(std::make_shared<PreviewWritableCloneObject>(&preview,snapshot,clone.object));
             return clone;
         }
+        if(key=="updatable") {
+            if(!arguments.empty())throw linaccess::VbaRuntimeError(450,"Recordset.Updatable takes no arguments");
+            if(preview.layout_.recordsetType==2)return linaccess::VbaValue::logical(false);
+            // Do not infer the original DAO permission from a UI AllowEdits
+            // flag alone. In this bounded lane, prove an actual existing-row
+            // writer and at least one writable physical field. The temporary
+            // independent buffer is never updated and does not change the
+            // live edit mode, record position or draft.
+            if(!PreviewWritableCloneObject::eligible(preview)||preview.linkedSubform_||preview.layout_.dataEntry||
+               preview.currentRecordIndex_<1||preview.formRecordsetDeletedOrdinal_)
+                throw linaccess::VbaRuntimeError(3251,"Form Recordset.Updatable is not proven in this context");
+            preview.checkPhysicalRecordSource();
+            const auto proof=preview.makeRecordsetRowEditorAt(preview.currentRecordIndex_);
+            for(const auto& visible:preview.dataColumns_)
+                if(linaccess::daoFormRowEditorFieldWritable(proof,preview.physicalFormField(visible)))
+                    return linaccess::VbaValue::logical(true);
+            // A native protected key is not enough to establish that every
+            // original Access field is read-only.
+            throw linaccess::VbaRuntimeError(3251,"No writable form Recordset field was proven");
+        }
         if (key=="recordcount" || key=="bookmarkable" || key=="type") return snapshot->member(name,arguments);
         if (key=="bookmark") {
             if (!arguments.empty()) throw linaccess::VbaRuntimeError(450,"Unexpected bookmark arguments");
@@ -2107,7 +2127,7 @@ public:
     }
     void assign(std::string_view name,const linaccess::VbaValue& value) override {
         auto& preview=checked();const auto key=text(name).toCaseFolded();
-        if(key=="lastmodified" || key=="editmode" || key=="type")throw linaccess::VbaRuntimeError(383,"Form Recordset property is read-only");
+        if(key=="lastmodified" || key=="editmode" || key=="type" || key=="updatable")throw linaccess::VbaRuntimeError(383,"Form Recordset property is read-only");
         if(key=="bookmark" || key=="absoluteposition") {
             if(preview.formRecordsetEditor_)throw linaccess::VbaRuntimeError(2501,"Complete or cancel the live DAO buffer before moving");
             auto snapshot=preview.recordsetSnapshot();const auto origin=preview.currentRecordIndex_;
