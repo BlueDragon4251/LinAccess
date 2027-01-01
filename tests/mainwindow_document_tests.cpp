@@ -3840,6 +3840,37 @@ End
     assert(startForm->findChild<QLineEdit*>("access-control-id")->text()=="4");
     startObject->assign("FilterOn",VbaValue::logical(false));startObject->assign("OrderByOn",VbaValue::logical(false));assert(!startObject->member("FilterOn",{}).boolean && !startObject->member("OrderByOn",{}).boolean);assert(startForm->close());dispose();
     open("form","Saved start view");startForm=locate("Saved start view");assert(startForm->findChild<QLineEdit*>("access-control-id")->text()=="4" && makePreviewFormObject(*startForm)->member("FilterOn",{}).boolean);assert(startForm->close());dispose();
+    // Access 2003 stores an inactive Filter expression in Design View
+    // without validating it against the current source. It is not executed
+    // just because the form is saved or opened.
+    const QString inactivePredicate="[not_a_source_field] = 2";
+    QTimer::singleShot(0,&window,[&] {
+        auto* designer=qobject_cast<QDialog*>(QApplication::activeModalWidget());assert(designer&&designer->objectName()=="native-form-designer");
+        designer->findChild<QLineEdit*>("native-form-name")->setText("Saved inactive filter");designer->findChild<QComboBox*>("native-form-source")->setCurrentText("author_detail");
+        auto* fields=designer->findChild<QListWidget*>("native-form-fields");for(int i=0;i<fields->count();++i)if(fields->item(i)->data(Qt::UserRole).toString()=="id")fields->item(i)->setCheckState(Qt::Checked);
+        QTimer::singleShot(0,designer,[&] {
+            auto* dialog=qobject_cast<QDialog*>(QApplication::activeModalWidget());assert(dialog&&dialog->objectName()=="native-source-view-dialog");
+            auto* filter=dialog->findChild<QLineEdit*>("native-source-filter");auto* active=dialog->findChild<QCheckBox*>("native-source-filter-on");
+            auto* order=dialog->findChild<QLineEdit*>("native-source-order");auto* orderOn=dialog->findChild<QCheckBox*>("native-source-order-on");
+            auto* ok=dialog->findChild<QDialogButtonBox*>("native-source-view-buttons")->button(QDialogButtonBox::Ok);
+            filter->setText(inactivePredicate);active->setChecked(true);order->setText("id DESC");orderOn->setChecked(true);
+            ok->click();assert(dialog->isVisible()&&!dialog->findChild<QLabel*>("native-source-view-status")->text().isEmpty());
+            active->setChecked(false);ok->click();
+        });designer->findChild<QPushButton*>("native-form-source-view")->click();designer->findChild<QPushButton*>("native-form-save")->click();
+    });action(window,"+ Formular")->trigger();
+    for(int reopen=0;reopen<2;++reopen) {
+        open("form","Saved inactive filter");auto inactive=locate("Saved inactive filter");auto root=makePreviewFormObject(*inactive);
+        const auto count=[&]{return root->member("RecordsetClone",{}).object->member("RecordCount",{}).asNumber();};
+        assert(inactive->hasDataSource()&&count()==4&&!root->member("FilterOn",{}).truthy()&&root->member("OrderByOn",{}).truthy()&&
+               root->member("Filter",{}).asText()==inactivePredicate.toStdString()&&inactive->findChild<QLineEdit*>("access-control-id")->text()=="4");
+        int error=0;try{root->assign("FilterOn",VbaValue::logical(true));}catch(const linaccess::VbaRuntimeError& result){error=result.number;}
+        assert(error!=0&&inactive->hasDataSource()&&count()==4&&!root->member("FilterOn",{}).truthy()&&root->member("OrderByOn",{}).truthy()&&root->member("Filter",{}).asText()==inactivePredicate.toStdString()&&inactive->findChild<QLineEdit*>("access-control-id")->text()=="4");
+        root->assign("Filter",VbaValue::string("id>=3"));assert(count()==4&&!root->member("FilterOn",{}).truthy());
+        root->assign("FilterOn",VbaValue::logical(true));assert(count()==2&&root->member("FilterOn",{}).truthy()&&root->member("OrderByOn",{}).truthy()&&inactive->findChild<QLineEdit*>("access-control-id")->text()=="4");
+        root->assign("FilterOn",VbaValue::logical(false));assert(count()==4&&!root->member("FilterOn",{}).truthy());
+        assert(inactive->close());dispose();
+    }
+    assert(window.deleteDatabaseObject(2,"Saved inactive filter").value("error").toInt()==0);
     QTimer::singleShot(0,&window,[&] {
         auto* designer=qobject_cast<QDialog*>(QApplication::activeModalWidget());assert(designer && designer->objectName()=="native-report-designer");
         designer->findChild<QLineEdit*>("native-report-name")->setText("Saved start report");designer->findChild<QPlainTextEdit*>("native-report-sql")->setPlainText("SELECT id,note FROM author_detail");designer->findChild<QLineEdit*>("native-report-footer-expression")->setText("=Count(*)");

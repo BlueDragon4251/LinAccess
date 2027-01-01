@@ -26,13 +26,14 @@ inline AccessQueryPlan nativeSourceViewPlan(QSqlDatabase db,const QString& sourc
     if(db.tables(QSql::Tables).contains(source,Qt::CaseInsensitive) || db.tables(QSql::Views).contains(source,Qt::CaseInsensitive)) {auto name=source;name.replace(']',"]]");return compileAccessQuery("SELECT * FROM ["+name+"]");}
     return compileAccessQuery(source.trimmed().startsWith("SELECT",Qt::CaseInsensitive) || source.trimmed().startsWith("PARAMETERS",Qt::CaseInsensitive) ? source : accessQuerySource(db,source));
 }
-inline void validateNativeSourceView(QSqlDatabase db,const QString& source,const NativeSourceView& settings) {
+inline void validateNativeSourceView(QSqlDatabase db,const QString& source,const NativeSourceView& settings,bool validateInactiveFilter=true) {
     if(settings.empty()) return;
     auto plan=nativeSourceViewPlan(db,source);
     if(!plan.makeTable.isEmpty() || !plan.sql.trimmed().startsWith("SELECT",Qt::CaseInsensitive)) throw VbaRuntimeError(3251,"Startfilter/Sortierung benötigt eine Auswahlabfrage.");
-    // Validate saved inactive criteria too, without evaluating any rows or
-    // invoking user functions. Runtime still obeys the separate on-load flags.
-    if(!settings.filter.isEmpty()) plan=filterAccessQueryPlan(db,plan,settings.filter);
+    // Access 2003 stores Filter in form Design View without validating
+    // the expression; it is checked when the filter is applied. Retain
+    // validation of active startup filters and the separate report lane.
+    if(!settings.filter.isEmpty()&&(settings.filterOn||validateInactiveFilter)) plan=filterAccessQueryPlan(db,plan,settings.filter);
     if(!settings.order.isEmpty()) plan=sortAccessQueryPlan(db,plan,settings.order,source);
     if(accessQueryColumns(db,plan).isEmpty()) throw VbaRuntimeError(3251,"Startfilter/Sortierung konnte nicht vorbereitet werden.");
 }

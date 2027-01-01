@@ -4929,7 +4929,7 @@ void MainWindow::editForm(const QString& existingName) {
     };
     history=new linaccess::NativeDesignerHistory(dialog,*historyButtons,capture,restore);
     connect(sourceViewButton,&QPushButton::clicked,&dialog,[this,&dialog,source,startView,formOptions,checkProject,history] {
-        try {checkProject();const auto captured=source->currentText();const auto result=editSourceView(&dialog,*startView,[&](const auto& settings){checkProject();if(source->currentText()!=captured) throw linaccess::VbaRuntimeError(3420,"Datenquelle wurde geändert.");linaccess::validateNativeSourceView(db_,captured,settings);
+        try {checkProject();const auto captured=source->currentText();const auto result=editSourceView(&dialog,*startView,[&](const auto& settings){checkProject();if(source->currentText()!=captured) throw linaccess::VbaRuntimeError(3420,"Datenquelle wurde geändert.");linaccess::validateNativeSourceView(db_,captured,settings,false);
             if(!formOptions->isEmpty()) {
                 const bool table=linaccess::nativeFormWritableTable(db_,captured);
                 const auto options=linaccess::nativeFormOptions(*formOptions,table);

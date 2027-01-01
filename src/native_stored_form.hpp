@@ -258,7 +258,7 @@ inline bool nativeEntryStartViewProof(QSqlDatabase db,const QString& source,cons
     if(!proof.completeUnaliased||proof.parameterized||!proof.predicate.isEmpty()||
        (writableTable&&proof.table.compare(source.trimmed(),Qt::CaseInsensitive)!=0))
         throw VbaRuntimeError(3251,"Dateneingabe-Startansicht benötigt die vollständige ursprüngliche Tabelle.");
-    validateNativeSourceView(db,source,view);
+    validateNativeSourceView(db,source,view,false);
     if(view.filterOn){
         const auto filter=nativeFormQueryWriteProof(db,"SELECT * FROM "+quoted(proof.table)+" WHERE ("+view.filter+")");
         if(filter.table!=proof.table||!filter.completeUnaliased||filter.parameterized||!filter.ordering.isEmpty()||
@@ -460,7 +460,7 @@ inline NativeStoredForm nativeStoredForm(QString name,const QJsonObject& definit
     bool parameterized=false;QVector<QString> precisionTypes;
     const auto schema=table.isEmpty() ? QStringList{} : nativeFormSourceColumns(database,table,&parameterized,
         definition.contains("field_decimal_places")||requiresFieldTypes?&precisionTypes:nullptr);
-    const auto sourceView=nativeSourceView(definition.value("start_view"));validateNativeSourceView(database,table,sourceView);
+    const auto sourceView=nativeSourceView(definition.value("start_view"));validateNativeSourceView(database,table,sourceView,false);
     const bool writableTable=nativeFormWritableTable(database,table);
     const auto options=nativeFormOptions(definition.value("form_options"),writableTable);
     const bool queryUpdates=!writableTable && definition.contains("form_options") && (options.edits || options.additions || options.deletions || options.dataEntry) && nativeFormWritableQuery(database,table);

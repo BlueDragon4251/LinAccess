@@ -72,6 +72,8 @@
 #include "native_find_record_arguments.hpp"
 #include <QVariantMap>
 #include <QSqlIndex>
+#include <QSqlDriver>
+#include <sqlite3.h>
 
 #include "vba_runtime.hpp"
 #include "vba_module_context.hpp"
@@ -6156,7 +6158,22 @@ bool AccessFormPreview::loadRecords(const std::optional<ReadOnlySortAnchor>& anc
                         : sqlIdentifier(identityAlias)+" IN ("+entryPlaceholders.join(',')+")";
                     statement="SELECT * FROM ("+statement+") WHERE "+entryCriteria;
                 }
-                const bool prepared=query.prepare(statement+order);
+                // Do not let SQLite reinterpret a missing double-quoted
+                // Access filter field as a string literal and silently show
+                // no rows. Prepare the real filtered statement strictly, as
+                // the query metadata and designer already do.
+                const bool prepared=[&]{
+                    if(!filterOn_||filter_.trimmed().isEmpty())return query.prepare(statement+order);
+                    const auto handle=db_.driver()->handle();
+                    if(!handle.isValid()||QByteArray(handle.typeName())!="sqlite3*")
+                        throw linaccess::VbaRuntimeError(3251,"Strict form filter connection unavailable");
+                    auto* connection=*static_cast<sqlite3* const*>(handle.constData());int previousDqs=0;
+                    if(!connection||sqlite3_db_config(connection,SQLITE_DBCONFIG_DQS_DML,-1,&previousDqs)!=SQLITE_OK||
+                       sqlite3_db_config(connection,SQLITE_DBCONFIG_DQS_DML,0,nullptr)!=SQLITE_OK)
+                        throw linaccess::VbaRuntimeError(3251,"Strict form filter preparation unavailable");
+                    const auto restore=qScopeGuard([&]{sqlite3_db_config(connection,SQLITE_DBCONFIG_DQS_DML,previousDqs,nullptr);});
+                    return query.prepare(statement+order);
+                }();
                 if(prepared) for(const auto& id:entryBindings) query.addBindValue(id);
                 if (!prepared || !query.exec()) {
                     const auto message=query.lastError().text().toCaseFolded();
