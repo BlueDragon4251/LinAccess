@@ -107,8 +107,13 @@ bool AccessTableModel::refreshTypes() {
     catch(const VbaRuntimeError& error) { metadataError_=error.number; return reject(error.number); }
     catch(const std::exception&) {metadataError_=3251;snapshotReadOnly_=true;return reject(3251);}
 }
-QVariant AccessTableModel::checkedColumnInput(int column,const QVariant& input) const {
-    const auto type=columnType(column);
+QVariant AccessTableModel::checkedColumnInput(int column,const QVariant& rawInput) const {
+    const auto type=columnType(column);QVariant input=rawInput;
+    // Keep the invariant dot input and typed clipboard transport. A plain
+    // decimal using the active locale is an additional exact input, not a
+    // grouping/currency-symbol guess and never a Double conversion.
+    if((type=="CURRENCY_TICKS"||type=="CURRENCY_REAL"||type=="DECIMAL_EXACT")&&input.metaType().id()==QMetaType::QString)
+        if(const auto canonical=accessLocalizedExplicitNumber(input.toString().toUtf8().toStdString()))input=QString::fromStdString(*canonical);
     if(type=="CURRENCY_TICKS") {
         if(input.metaType()==QMetaType::fromType<NativeGridCurrency>()) return sqlFieldValue(VbaValue::currency(input.value<NativeGridCurrency>().units),type);
         if(replayingHistory_ && (input.metaType().id()==QMetaType::LongLong || input.metaType().id()==QMetaType::Int)) return sqlFieldValue(qtFieldValue(input,type),type);

@@ -6016,6 +6016,41 @@ static void exerciseExactCurrencyGrid() {
     sheet.setCurrentIndex(source.index(0,0));sheet.selectionModel()->select(source.index(0,0),QItemSelectionModel::ClearAndSelect);assert(sheet.clearSelectedCells() && source.submitTransactionally());assert(sql.exec("SELECT COUNT(*) FROM exact_money WHERE v IS NULL") && sql.next() && sql.value(0).toInt()==1);sql.finish();assert(sheet.close());
 }
 
+static void exerciseRegionalExactGridInput() {
+    using namespace linaccess;
+    const auto previousLocale=QLocale();QLocale::setDefault(QLocale(QLocale::German,QLocale::Austria));
+    auto db=QSqlDatabase::addDatabase("QSQLITE","regional-exact-grid");db.setDatabaseName(":memory:");assert(db.open());QSqlQuery sql(db);
+    assert(sql.exec("CREATE TABLE regional_money(id INTEGER PRIMARY KEY, ticks CURRENCY_TICKS, real_value CURRENCY_REAL)"));
+    assert(sql.exec("INSERT INTO regional_money VALUES(1,9007199254740993,1.25)"));sql.finish();
+    {
+        AccessTableModel model(nullptr,db);model.setTable("regional_money");model.setEditStrategy(QSqlTableModel::OnManualSubmit);assert(model.select());
+        AccessTableView view;view.setModel(&model);view.setItemDelegate(new AccessTableDelegate(&view));view.resize(500,150);view.show();QApplication::setActiveWindow(&view);
+        const int ticks=model.fieldIndex("ticks"),real=model.fieldIndex("real_value");
+        const auto select=[&](int column){view.setCurrentIndex(model.index(0,column));view.selectionModel()->select(view.currentIndex(),QItemSelectionModel::ClearAndSelect);view.setFocus();QApplication::processEvents();};
+        select(ticks);QTest::keyClick(&view,Qt::Key_F2);QApplication::processEvents();auto* editor=qobject_cast<QLineEdit*>(QApplication::focusWidget());assert(editor&&view.isAncestorOf(editor));editor->selectAll();QTest::keyClicks(editor,"900719925474,0995");QTest::keyClick(editor,Qt::Key_Return);QApplication::processEvents();
+        assert(model.isDirty()&&model.submitTransactionally());assert(sql.exec("SELECT ticks FROM regional_money")&&sql.next()&&sql.value(0).toLongLong()==9007199254740995LL);sql.finish();
+        select(ticks);assert(view.copySelection()&&QApplication::clipboard()->text()=="900719925474.0995");
+        QApplication::clipboard()->setText("-922337203685477,5808");assert(view.pasteSelection()&&model.undoBlock()&&model.redoBlock()&&model.submitTransactionally());
+        assert(sql.exec("SELECT ticks FROM regional_money")&&sql.next()&&sql.value(0).toLongLong()==std::numeric_limits<qint64>::min());sql.finish();
+        assert(!model.setData(model.index(0,ticks),QString("922337203685477,5808"),Qt::EditRole)&&!model.isDirty());
+        assert(!model.setData(model.index(0,ticks),QString("1.234,56"),Qt::EditRole)&&!model.isDirty());
+        assert(model.setData(model.index(0,ticks),QString("1.2345"),Qt::EditRole)&&model.submitTransactionally());
+        assert(model.setData(model.index(0,real),QString("12,3456"),Qt::EditRole)&&model.submitTransactionally());
+        assert(sql.exec("SELECT ticks,real_value FROM regional_money")&&sql.next()&&sql.value(0).toLongLong()==12345&&qtFieldValue(sql.value(1),"CURRENCY_REAL").currencyUnits==123456);sql.finish();
+        assert(view.close());
+    }
+    assert(sql.exec("CREATE TABLE _la_import_log(source_file,kind,name,status,details)"));sql.finish();
+    const auto schema=parseMdbSchema("CREATE TABLE `regional_decimal`\n(\n`v` NUMERIC(28,4)\n);\n");
+    importAccessTable(db,"technical-regional-decimal","regional_decimal",schema,parseCsvDetailed("v\n9007199254740993.0001\n"));
+    {
+        AccessTableModel model(nullptr,db);model.setTable("regional_decimal");model.setEditStrategy(QSqlTableModel::OnManualSubmit);assert(model.select());
+        assert(model.setData(model.index(0,0),QString("9007199254740993,0002"),Qt::EditRole)&&model.submitTransactionally());
+        assert(sql.exec("SELECT v FROM regional_decimal")&&sql.next()&&qtFieldValue(sql.value(0),"DECIMAL_EXACT").asText()=="9007199254740993.0002");sql.finish();
+        assert(!model.setData(model.index(0,0),QString("9007199254740993,00021"),Qt::EditRole)&&!model.isDirty());
+    }
+    QApplication::clipboard()->clear();db.close();QLocale::setDefault(previousLocale);
+}
+
 static void exerciseExactDecimalDefaultForm() {
     using namespace linaccess;
     auto db=QSqlDatabase::addDatabase("QSQLITE","decimal-default-form");db.setDatabaseName(":memory:");assert(db.open());QSqlQuery sql(db);assert(sql.exec("CREATE TABLE _la_import_log(source_file,kind,name,status,details)"));sql.finish();
@@ -6365,6 +6400,7 @@ int main(int argc,char** argv) {
     exerciseExactDecimalDefaultForm();
     phase("relation designer and Decimal controls");
     exerciseExactCurrencyGrid();
+    exerciseRegionalExactGridInput();
     exercisePhysicalFormIdentity();
     exerciseNativeWarnings();
     exerciseTransferText();
