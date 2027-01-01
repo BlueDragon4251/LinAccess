@@ -536,7 +536,18 @@ values are compared in both sort directions against independent physical SQL,
 including its selected hidden ID and read-only state. Writable query
 overlays, keyless or joined sources, linked subforms, active filter overlays,
 transient editors, eventful query sources and arbitrary ranges remain outside
-this scope. Complete Windows collation and event parity remain open. See Microsoft's
+this scope. Complete Windows collation and event parity remain open. The actual focused
+read-only unlinked embedded form datasheet is also a separate data-command
+target. Screen.ActiveForm remains the main form; Screen.ActiveDatasheet
+returns the focused child. The native menu, VBA selected-field FindRecord,
+Sort, Copy and Select All target that same child; a read-only child cannot
+send Delete/PasteAppend to the parent. Menu target identity is revalidated,
+and writable, linked and nested embedded scopes are not broadened. Original
+frmRegistrierkasse/ufrmJournal layout integration and a real native main-window
+menu regression exercise the separate parent/child focus and unchanged parent.
+See [Access 2003 ActiveForm](https://learn.microsoft.com/en-us/previous-versions/office/developer/office-2003/aa223199(v=office.11))
+and [ActiveDatasheet](https://learn.microsoft.com/en-us/previous-versions/office/developer/office-2003/aa223196(v=office.11)).
+See Microsoft's
 [Access 2003 OrderBy property](https://learn.microsoft.com/en-us/previous-versions/office/developer/office-2003/aa173175(v=office.11))
 and [Access 2003 RunCommand](https://learn.microsoft.com/en-us/previous-versions/office/developer/office-2003/aa221579(v=office.11)).
 

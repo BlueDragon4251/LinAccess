@@ -25,6 +25,7 @@ inline QTableView* nativeEditFocusedFormGrid(AccessFormPreview* form,QWidget* ow
     if(!grid||!grid->isVisible())return nullptr;
     auto* focus=QApplication::focusWidget();
     const auto* remembered=form->focusWidget();
+    if(remembered!=grid&&remembered!=grid->viewport()&&form->window())remembered=form->window()->focusWidget();
     const auto* menuBar=qobject_cast<QMainWindow*>(owner);
     const bool menuFocus=!focus||focus==owner||focus==menu||
         (menuBar&&focus==menuBar->menuBar())||(focus&&menu->isAncestorOf(focus));

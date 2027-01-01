@@ -3297,9 +3297,112 @@ End Sub
     assert(sql.exec("DROP TABLE native_sheet_author"));sql.finish();
 }
 
+void exerciseEmbeddedDatasheetMenus(MainWindow& window,QSqlDatabase db) {
+    using namespace linaccess;
+    QSqlQuery sql(db);assert(sql.exec("CREATE TABLE native_embedded_menu_rows(ID INTEGER4 NOT NULL PRIMARY KEY,Note TEXT,Amount CURRENCY_TICKS)"));
+    assert(sql.exec("INSERT INTO native_embedded_menu_rows VALUES(1,'first',10000),(2,'second',20000)"));sql.finish();
+    const QByteArray childSource=R"FORM(Begin Form
+DefaultView =2
+RecordSource ="SELECT ID,Note,Amount FROM native_embedded_menu_rows ORDER BY ID"
+AllowEdits =NotDefault
+AllowAdditions =NotDefault
+AllowDeletions =NotDefault
+Begin Section
+Begin TextBox
+Name ="ID"
+ControlSource ="ID"
+ColumnOrder =1
+ColumnHidden =NotDefault
+ColumnWidth =0
+End
+Begin TextBox
+Name ="Note"
+ControlSource ="Note"
+ColumnOrder =2
+ColumnWidth =1800
+End
+Begin TextBox
+Name ="Amount"
+ControlSource ="Amount"
+ColumnOrder =3
+ColumnWidth =1050
+Format ="0.00"
+End
+End
+End
+)FORM";
+    const auto digest=QString::fromLatin1(QCryptographicHash::hash(childSource,QCryptographicHash::Sha256).toHex());
+    const QString childName="Embedded menu readonly fixture";
+    assert(sql.prepare("INSERT INTO _la_access_artifacts(source_sha256,source_filename,kind,name,status,format,detail,source_bytes) VALUES(?, 'synthetic', 'form', ?, 'exported', 'access-saveastext', '', ?)"));
+    sql.addBindValue(digest);sql.addBindValue(childName);sql.addBindValue(childSource);assert(sql.exec());sql.finish();
+    const QByteArray parentSource=R"FORM(Begin Form
+Width =9000
+Begin Section
+Height =5500
+Begin TextBox
+Name ="ParentFocus"
+Left =200
+Top =100
+Width =2000
+Height =350
+End
+Begin Subform
+Name ="Journal"
+SourceObject ="Form.Embedded menu readonly fixture"
+Left =200
+Top =600
+Width =7800
+Height =4200
+End
+End
+End
+)FORM";
+    AccessFormPreview parent("Embedded menu parent",parentSource,{},db,&window);
+    parent.show();QApplication::setActiveWindow(&parent);QApplication::processEvents();
+    auto* grid=parent.findChild<QTableView*>("access-form-datasheet");
+    auto* child=grid?dynamic_cast<AccessFormPreview*>(grid->parentWidget()):nullptr;
+    assert(child&&grid->isVisible()&&grid->model()->rowCount()==2);
+    auto childRoot=makePreviewFormObject(*child),parentRoot=makePreviewFormObject(parent);
+    auto* edit=window.findChild<QMenu*>("native-edit-menu");
+    auto* records=window.findChild<QMenu*>("native-records-menu");
+    auto* descending=records->findChild<QAction*>("native-sort-descending");
+    auto* search=edit->findChild<QAction*>("table-find");
+    auto* copy=edit->findChild<QAction*>("edit-copy");
+    auto* all=edit->findChild<QAction*>("edit-select-all");
+    auto* paste=edit->findChild<QAction*>("edit-paste");
+    auto* replace=edit->findChild<QAction*>("table-replace");
+    assert(edit&&records&&descending&&search&&copy&&all&&paste&&replace);
+    grid->setCurrentIndex(grid->model()->index(1,0));grid->setFocus();QApplication::processEvents();assert(grid->hasFocus());
+    assert(QMetaObject::invokeMethod(records,"aboutToShow",Qt::DirectConnection)&&descending->isEnabled());
+    descending->trigger();QApplication::processEvents();
+    assert(childRoot->item("ID").asNumber()==2&&childRoot->member("CurrentRecord",{}).asNumber()==1&&
+        grid->model()->data(grid->model()->index(0,0)).toString()=="second"&&!parentRoot->member("OrderByOn",{}).truthy());
+    assert(QMetaObject::invokeMethod(edit,"aboutToShow",Qt::DirectConnection)&&search->isEnabled()&&!paste->isEnabled()&&!replace->isEnabled());
+    search->trigger();QApplication::processEvents();
+    auto* dialog=child->findChild<QDialog*>("access-find-dialog");assert(dialog&&dialog->isVisible());
+    assert(dialog->findChild<QComboBox*>("access-find-field")->currentData().toString()=="Note");
+    dialog->reject();disposeStoredFormEvents();
+    QApplication::setActiveWindow(&parent);grid->setFocus();QApplication::processEvents();
+    QTest::keyClick(grid,Qt::Key_F8);QTest::keyClick(grid,Qt::Key_Right);
+    assert(QMetaObject::invokeMethod(edit,"aboutToShow",Qt::DirectConnection)&&copy->isEnabled());
+    copy->trigger();assert(QApplication::clipboard()->text()=="second\t"+grid->model()->data(grid->model()->index(0,1)).toString());
+    assert(QMetaObject::invokeMethod(edit,"aboutToShow",Qt::DirectConnection)&&all->isEnabled());
+    all->trigger();assert(childRoot->member("SelHeight",{}).asNumber()==2);
+    QTest::keyClick(grid,Qt::Key_Escape);
+    // Stale popup targeting must not search a different form/control.
+    assert(QMetaObject::invokeMethod(edit,"aboutToShow",Qt::DirectConnection)&&search->isEnabled());
+    auto* focus=parent.findChild<QLineEdit*>("access-control-ParentFocus");assert(focus&&focus->isVisible());
+    focus->setFocus();QApplication::processEvents();assert(focus->hasFocus());search->trigger();
+    assert(!child->findChild<QDialog*>("access-find-dialog")&&!parent.findChild<QDialog*>("access-find-dialog"));
+    assert(!child->hasUnsavedChanges()&&!parent.hasUnsavedChanges()&&parent.close());disposeStoredFormEvents();
+    assert(sql.prepare("DELETE FROM _la_access_artifacts WHERE source_sha256=? AND kind='form' AND name=?"));sql.addBindValue(digest);sql.addBindValue(childName);assert(sql.exec());sql.finish();
+    assert(sql.exec("DROP TABLE native_embedded_menu_rows"));sql.finish();
+}
+
 }
 void exerciseStoredForm(MainWindow& window,QSqlDatabase db) {
     exerciseAuthoredDatasheet(window,db);
+    exerciseEmbeddedDatasheetMenus(window,db);
     exerciseFormResize(db);
     exerciseAuthoredKeysAndDeletion(window,db);
     exerciseAuthoredCalendarDefaults(window,db);

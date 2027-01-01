@@ -3625,6 +3625,78 @@ End Sub
     std::cout<<"Original ufrmJournal sort: 59960 actual Currency values in both orders, hidden primary-key anchor and read-only state verified\n";
 }
 
+void verifyOriginalEmbeddedJournalFocus(QSqlDatabase db,const QDir& directory,const QJsonArray& objects) {
+    using namespace linaccess;
+    QByteArray parentBytes;
+    for(const auto& item:objects) {
+        const auto artifact=item.toObject();
+        if(artifact["kind"]!="form"||artifact["name"]!="frmRegistrierkasse")continue;
+        QFile file(directory.filePath(artifact["file"].toString()));assert(file.open(QIODevice::ReadOnly));
+        parentBytes=file.readAll();assert(QCryptographicHash::hash(parentBytes,QCryptographicHash::Sha256).toHex()==artifact["sha256"].toString().toLatin1());
+    }
+    assert(!parentBytes.isEmpty());
+    // Actual unchanged parent/SourceObject layouts. Parent VBA is isolated
+    // here, not claimed executed; original sale handlers run separately.
+    AccessFormPreview parent("frmRegistrierkasse",parentBytes,{},db);
+    parent.show();QApplication::setActiveWindow(&parent);QApplication::processEvents();
+    AccessFormPreview* child=nullptr;QTableView* grid=nullptr;
+    for(auto* candidate:parent.findChildren<QTableView*>("access-form-datasheet")) {
+        auto* form=dynamic_cast<AccessFormPreview*>(candidate->parentWidget());if(!form)continue;
+        if(makePreviewFormObject(*form)->member("Name",{}).asText()=="ufrmJournal"){assert(!child);child=form;grid=candidate;}
+    }
+    assert(child&&grid&&grid->isVisible()&&grid->model()->rowCount()==59960);
+    grid->setCurrentIndex(grid->model()->index(29999,1));grid->setFocus();QApplication::processEvents();assert(grid->hasFocus());
+    const auto parentRoot=makePreviewFormObject(parent),childRoot=makePreviewFormObject(*child);
+    const auto application=makePreviewApplicationObject(parent),commands=application->member("DoCmd",{}).object,screen=application->member("Screen",{}).object;
+    const auto parentOrder=parentRoot->member("OrderBy",{}).asText();
+    // The exact register parent is unbound. Retain its own runtime state
+    // without pretending it exposes a parent record number.
+    int parentRecordError=0;try{(void)parentRoot->member("CurrentRecord",{});}catch(const VbaRuntimeError& error){parentRecordError=error.number;}
+    assert(parentRecordError!=0);
+    parentRoot->assign("Tag",VbaValue::string("embedded journal parent witness"));
+    const auto parentTag=parentRoot->member("Tag",{}).asText();
+    const auto anchor=childRoot->item("ID").asNumber();
+    assert(screen->member("ActiveForm",{}).object->member("Name",{}).asText()=="frmRegistrierkasse");
+    auto active=screen->member("ActiveDatasheet",{}).object;
+    assert(active->member("Name",{}).asText()=="ufrmJournal"&&active->member("SelTop",{}).asNumber()==30000);
+    commands->member("RunCommand",{VbaValue::integer(164)});QApplication::processEvents();
+    assert(childRoot->item("ID").asNumber()==anchor&&childRoot->member("OrderByOn",{}).truthy()&&grid->currentIndex().column()==1&&
+        parentRoot->member("OrderBy",{}).asText()==parentOrder&&parentRoot->member("Tag",{}).asText()==parentTag);
+    // Find an actual unique, literal original journal label. No protected
+    // contents are printed; compare with the independent physical ID.
+    QSqlQuery check(db);
+    assert(check.exec("SELECT min(ID),Bezeichnung FROM tblJournal WHERE Bezeichnung IS NOT NULL AND Bezeichnung<>'' AND instr(Bezeichnung,'*')=0 AND instr(Bezeichnung,'?')=0 AND instr(Bezeichnung,'[')=0 AND instr(Bezeichnung,']')=0 AND instr(Bezeichnung,'#')=0 GROUP BY Bezeichnung HAVING count(*)=1 ORDER BY min(ID) LIMIT 1")&&check.next());
+    const auto target=check.value(0).toLongLong();const auto sought=check.value(1).toString();check.finish();
+    grid->setCurrentIndex(grid->model()->index(grid->currentIndex().row(),0));grid->setFocus();QApplication::processEvents();
+    commands->member("FindRecord",{VbaValue::string(sought.toStdString()),VbaValue::integer(1),VbaValue::logical(true),VbaValue::integer(2),VbaValue::logical(false),VbaValue::integer(-1),VbaValue::logical(true)});
+    assert(childRoot->item("ID").asNumber()==target&&grid->currentIndex().column()==0&&!child->hasUnsavedChanges());
+    const auto quote=[](QString text){if(text.contains('\t')||text.contains('\r')||text.contains('\n')||text.contains('"'))return '"'+text.replace('"',"\"\"")+'"';return text;};
+    const auto row=grid->currentIndex().row();
+    const auto expected=quote(grid->model()->data(grid->model()->index(row,0),Qt::DisplayRole).toString())+'\t'+quote(grid->model()->data(grid->model()->index(row,1),Qt::DisplayRole).toString());
+    QTest::keyClick(grid,Qt::Key_F8);QTest::keyClick(grid,Qt::Key_Right);
+    assert(active->member("SelWidth",{}).asNumber()==2);
+    commands->member("RunCommand",{VbaValue::integer(190)});
+    assert(QApplication::clipboard()->text()==expected);
+    commands->member("RunCommand",{VbaValue::integer(109)});
+    assert(active->member("SelHeight",{}).asNumber()==59960&&childRoot->item("ID").asNumber()==target);
+    // A read-only child selection must never send a Delete or PasteAppend
+    // to the editable main form behind it.
+    for(const auto command:{223,38,191,292}) {
+        int error=0;try{commands->member("RunCommand",{VbaValue::integer(command)});}catch(const VbaRuntimeError& failure){error=failure.number;}
+        assert(error!=0&&grid->model()->rowCount()==59960&&childRoot->item("ID").asNumber()==target&&
+            parentRoot->member("Tag",{}).asText()==parentTag&&!child->hasUnsavedChanges()&&!parent.hasUnsavedChanges());
+    }
+    QTest::keyClick(grid,Qt::Key_Escape);
+    grid->setCurrentIndex(grid->model()->index(grid->currentIndex().row(),0));grid->setFocus();QApplication::processEvents();
+    commands->member("RunCommand",{VbaValue::integer(30)});QApplication::processEvents();
+    auto* dialog=child->findChild<QDialog*>("access-find-dialog");assert(dialog&&dialog->isVisible());
+    assert(dialog->findChild<QComboBox*>("access-find-field")->currentData().toString()=="Bezeichnung");
+    dialog->reject();QCoreApplication::sendPostedEvents(nullptr,QEvent::DeferredDelete);QApplication::processEvents();
+    assert(parentRoot->member("OrderBy",{}).asText()==parentOrder&&!child->hasUnsavedChanges()&&!parent.hasUnsavedChanges());
+    assert(parent.close());
+    std::cout<<"Original register embedded journal: focused ActiveDatasheet, sort, FindRecord, Copy, SelectAll and read-only action refusal verified without parent changes\n";
+}
+
 void testCashFloatOnly(const QDir& directory,const QJsonArray& objects,const QString& mdb) {
     // Exact user-selected Access 11 handoff. Keep this independent of the
     // historical corpus's snapshot-specific state and expected row counts.
@@ -3644,7 +3716,7 @@ void testCashFloatOnly(const QDir& directory,const QJsonArray& objects,const QSt
         assert(query.prepare("INSERT INTO _la_access_artifacts(kind,name,source_bytes,status,format,source_sha256) VALUES(?,?,?,?,?,?)"));query.addBindValue(kind);query.addBindValue(name);query.addBindValue(bytes);query.addBindValue(artifact["status"].toString());query.addBindValue(artifact["format"].toString());query.addBindValue(QString::fromLatin1(expected));assert(query.exec());query.finish();
     }
     assert(!definition.isEmpty()&&!code.isEmpty()&&linaccess::installAccessQueryViews(db)>0);
-    const auto original=cashRowDigest(db);verifyOriginalJournalFocus(db,directory,objects);assert(cashRowDigest(db)==original);verifyOriginalQualifiedMissingProjection(db);verifyOriginalMissingSavedProjection(db);verifyOriginalCompoundMissingProjection(db);verifyOriginalDirectFormParameter(db);assert(cashRowDigest(db)==original);assert(db.transaction());
+    const auto original=cashRowDigest(db);verifyOriginalJournalFocus(db,directory,objects);assert(cashRowDigest(db)==original);verifyOriginalEmbeddedJournalFocus(db,directory,objects);assert(cashRowDigest(db)==original);verifyOriginalQualifiedMissingProjection(db);verifyOriginalMissingSavedProjection(db);verifyOriginalCompoundMissingProjection(db);verifyOriginalDirectFormParameter(db);assert(cashRowDigest(db)==original);assert(db.transaction());
     {
         QMainWindow window;auto* toolbar=window.addToolBar("Project");toolbar->addAction("Test command");toolbar->setEnabled(false);auto* menu=window.menuBar();menu->addMenu("Project")->addAction(toolbar->actions().first());menu->setEnabled(false);
         AccessFormPreview form(formName,definition,code,db,&window);form.show();QApplication::setActiveWindow(&form);QApplication::processEvents();

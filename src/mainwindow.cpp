@@ -571,12 +571,22 @@ MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent) {
             if(candidate&&candidate==active&&candidate->documentKind()==linaccess::AccessDocumentKind::Form)return candidate;
         return {};
     };
-    auto* editMenu=linaccess::addNativeEditMenu(menuBar(),this,activeForm);
+    const auto activeDataForm=[this,activeForm]() -> QPointer<AccessFormPreview> {
+        const auto root=activeForm();if(!root)return {};
+        auto* focus=QApplication::focusWidget();
+        bool menuFocus=!focus||focus==this||focus==menuBar();
+        for(auto* ancestor=focus;ancestor&&!menuFocus;ancestor=ancestor->parentWidget())
+            if(ancestor==menuBar())menuFocus=true;
+        if(menuFocus)focus=root->focusWidget();
+        if(auto* child=root->focusedReadOnlyDatasheetChild(focus))return child;
+        return root;
+    };
+    auto* editMenu=linaccess::addNativeEditMenu(menuBar(),this,activeDataForm);
     struct MenuDocumentTarget {bool formScope{};QPointer<AccessFormPreview> form;QPointer<QWidget> page;};
     auto searchTarget=std::make_shared<MenuDocumentTarget>();
-    const auto invokeDataMenu=[this,activeForm](const std::shared_ptr<MenuDocumentTarget>& target,int code) {
+    const auto invokeDataMenu=[this,activeDataForm](const std::shared_ptr<MenuDocumentTarget>& target,int code) {
         if(target->formScope) {
-            const auto form=activeForm();
+            const auto form=activeDataForm();
             if(!form||form!=target->form||!form->canRunFormDatasheetEditCommand(code))return;
             try{form->runFormDatasheetEditCommand(code);}
             catch(const linaccess::VbaRuntimeError& error){statusBar()->showMessage(QString::fromUtf8(error.what())+" ("+QString::number(error.number)+")",10000);}
@@ -592,9 +602,9 @@ MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent) {
     auto* findNext=editMenu->addAction("&Weitersuchen\tUmschalt+F4"); findNext->setObjectName("table-find-next"); findNext->setEnabled(false);
     connect(findTable,&QAction::triggered,this,[invokeDataMenu,searchTarget] {invokeDataMenu(searchTarget,30);});
     connect(findNext,&QAction::triggered,this,[invokeDataMenu,searchTarget] {invokeDataMenu(searchTarget,341);});
-    connect(editMenu,&QMenu::aboutToShow,this,[this,editMenu,activeForm,searchTarget,findTable,findNext,replaceTable] {
+    connect(editMenu,&QMenu::aboutToShow,this,[this,editMenu,activeDataForm,searchTarget,findTable,findNext,replaceTable] {
         *searchTarget={};
-        if(const auto form=activeForm();form&&linaccess::nativeEditFocusedFormGrid(form,this,editMenu)) {
+        if(const auto form=activeDataForm();form&&linaccess::nativeEditFocusedFormGrid(form,this,editMenu)) {
             searchTarget->formScope=true;searchTarget->form=form;
             findTable->setEnabled(form->canRunFormDatasheetEditCommand(30));
             replaceTable->setEnabled(form->canRunFormDatasheetEditCommand(29));
@@ -989,9 +999,9 @@ MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent) {
     auto* descending=sortMenu->addAction("Absteigend");descending->setObjectName("native-sort-descending");
     auto sortTarget=std::make_shared<MenuDocumentTarget>();
     ascending->setEnabled(false);descending->setEnabled(false);
-    const auto updateSort=[this,recordsMenu,activeForm,sortTarget,ascending,descending] {
+    const auto updateSort=[this,recordsMenu,activeDataForm,sortTarget,ascending,descending] {
         *sortTarget={};bool enabled=false;
-        if(const auto form=activeForm();form&&linaccess::nativeEditFocusedFormGrid(form,this,recordsMenu)) {
+        if(const auto form=activeDataForm();form&&linaccess::nativeEditFocusedFormGrid(form,this,recordsMenu)) {
             sortTarget->formScope=true;sortTarget->form=form;enabled=form->canRunFormDatasheetEditCommand(163);
         } else if(!activePreviewDocument()&&AccessFormPreview::databaseWindowActive(this)&&activeDataPage_&&
             tabs_->currentWidget()==activeDataPage_&&!QApplication::activeModalWidget()) {

@@ -188,6 +188,7 @@ for line in pathlib.Path(sys.argv[1]).read_text(errors='replace').splitlines():
     if line in (
         'Original ufrmJournal control focus: 59960 rows, separate VBA caller, exact visible fields and hidden ID refusal verified',
         'Original ufrmJournal sort: 59960 actual Currency values in both orders, hidden primary-key anchor and read-only state verified',
+        'Original register embedded journal: focused ActiveDatasheet, sort, FindRecord, Copy, SelectAll and read-only action refusal verified without parent changes',
         'Original cash-float InputBox: actual cancellation, unchanged cash/invoice/basket rows and restored focus verified.',
         'Synthetic-authentication cash-float test: positive and negative exact Currency bookings, actual two dialogs, journal/invoice/header writes and rollback verified.',
         'Recovered cash float: exact-source original Cancel and synthetic-authentication positive/negative bookings; rollback verified.',

@@ -3243,8 +3243,12 @@ public:
             if(!AccessFormPreview::databaseWindowActive()) {
                 auto* form=activePreviewDocument();auto* focus=QApplication::focusWidget();
                 if(form&&!form->closed_&&!form->closing_&&!form->openCancelled_&&form->db_.connectionName()==database.connectionName()&&form->db_.databaseName()==database.databaseName()&&
-                   form->layout_.kind==linaccess::AccessDocumentKind::Form&&focusedNativeFormDatasheet(*form,focus))
-                    return linaccess::VbaValue::reference(makePreviewFormObject(*form));
+                   form->layout_.kind==linaccess::AccessDocumentKind::Form) {
+                    if(auto* child=form->focusedReadOnlyDatasheetChild(focus))
+                        return linaccess::VbaValue::reference(makePreviewFormObject(*child));
+                    if(focusedNativeFormDatasheet(*form,focus))
+                        return linaccess::VbaValue::reference(makePreviewFormObject(*form));
+                }
             }
             if(!activePreviewDocument()&&AccessFormPreview::databaseWindowActive()) {
                 auto* focus=QApplication::focusWidget();QWidget* page=nullptr;QTabWidget* tabs=nullptr;QMainWindow* owner=nullptr;QTableView* grid=nullptr;

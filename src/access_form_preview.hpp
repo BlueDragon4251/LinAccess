@@ -72,6 +72,7 @@ public:
     bool hasUnsavedChanges() const { return dirty_; }
     bool canSwitchFormView(int view) const;
     bool canChangeFormDatasheetPresentation() const;
+    AccessFormPreview* focusedReadOnlyDatasheetChild(QWidget* focus) const;
     bool canRunFormDatasheetEditCommand(int command) const;
     void runFormDatasheetEditCommand(int command);
     bool canRunFormDatasheetFormatCommand(int command) const;
@@ -179,6 +180,7 @@ private:
     void updateRecordMarker();
     void navigateFormRecord(int action,int offset);
     void selectCurrentRecordForCommand();
+    void selectAllFormRecordsForCommand();
     void deleteCurrentRecord();
     void copyCurrentRecord();
     int pasteCurrentFormRectangle(bool menuTarget=false);
