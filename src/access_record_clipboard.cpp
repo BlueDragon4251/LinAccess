@@ -44,7 +44,9 @@ void AccessFormPreview::copyCurrentRecord() {
     const bool columnSelected=datasheet&&datasheet->property("la_form_column_anchor").isValid();
     const auto extend=datasheet?datasheet->property("la_form_extend_selection").toMap():QVariantMap{};
     if(extend.value("selected").toBool()) {
-        if(!datasheet||!property("la_form_datasheet_active").toBool()||property("la_form_datasheet_editable").toBool()||
+        if(!datasheet||!property("la_form_datasheet_active").toBool()||
+            (property("la_form_datasheet_editable").toBool()&&
+             (!property("la_form_multi_delete_capable").toBool()||!linaccess::nativeFormMultiDeleteEventFree(layout_)))||
             recordSelected_||columnSelected||dirty_||dataTruncated_||currentRecordIndex_!=extend.value("row").toInt()+1)
             throw VbaRuntimeError(3251,"Unproven Extend selection");
         const auto text=linaccess::nativeGridClipboardText(*datasheet,[&](const QModelIndex& cell) {

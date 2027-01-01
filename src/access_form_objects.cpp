@@ -9,6 +9,7 @@
 #include "native_stored_form.hpp"
 #include "native_macro.hpp"
 #include "native_form_events.hpp"
+#include "native_form_multi_delete_scope.hpp"
 #include "native_printout_arguments.hpp"
 #include <QScopedValueRollback>
 #include "native_macro_runner.hpp"
@@ -2775,7 +2776,9 @@ public:
             const auto* focus=QApplication::focusWidget();
             if(!grid||!grid->isVisible()||!grid->model()||!grid->selectionModel()||
                 (focus!=grid&&focus!=grid->viewport())||preview.recordSelected_||grid->property("la_form_column_anchor").isValid()||
-                preview.property("la_form_datasheet_editable").toBool()||preview.dataTruncated_||preview.dirty_||
+                (preview.property("la_form_datasheet_editable").toBool()&&
+                 (!preview.property("la_form_multi_delete_capable").toBool()||!linaccess::nativeFormMultiDeleteEventFree(preview.layout_)))||
+                preview.dataTruncated_||preview.dirty_||
                 !extend.value("selected").toBool()||preview.currentRecordIndex_!=extend.value("row").toInt()+1)
                 throw linaccess::VbaRuntimeError(3251,"Changing arbitrary datasheet selection rectangles is unsupported");
             if(number<1)throw linaccess::VbaRuntimeError(5,"Invalid datasheet selection position or dimension");

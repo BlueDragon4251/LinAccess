@@ -1907,6 +1907,25 @@ End
     root->assign("AllowDeletions",VbaValue::logical(true));QApplication::processEvents();
     assert(root->member("SelHeight",{}).asNumber()==0&&!original.hasUnsavedChanges());
     grid->setCurrentIndex(grid->model()->index(0,0));QApplication::processEvents();
+    // Explicit F8 rectangle is independent of a column or record range.
+    QTest::keyClick(grid,Qt::Key_F8);QTest::keyClick(grid,Qt::Key_Right);QTest::keyClick(grid,Qt::Key_Down);QTest::keyClick(grid,Qt::Key_Down);
+    assert(root->member("CurrentRecord",{}).asNumber()==1&&root->member("SelWidth",{}).asNumber()==2&&root->member("SelHeight",{}).asNumber()==2);
+    assert(grid->selectionModel()->selectedIndexes().size()==4&&!grid->selectionModel()->isSelected(grid->model()->index(2,0))&&!original.hasUnsavedChanges());
+    const auto rendered=[&](int row,int column){return grid->model()->data(grid->model()->index(row,column),Qt::DisplayRole).toString();};
+    QTest::keyClick(grid,Qt::Key_C,Qt::ControlModifier);
+    assert(QApplication::clipboard()->text()==rendered(0,0)+"\t"+rendered(0,1)+"\r\n"+rendered(1,0)+"\t"+rendered(1,1));
+    assert(!QApplication::clipboard()->mimeData()->hasFormat(nativeRecordMime)&&!QApplication::clipboard()->mimeData()->hasFormat(nativeGridMime));
+    QTest::keyClick(grid,Qt::Key_F8,Qt::ShiftModifier);
+    assert(root->member("SelWidth",{}).asNumber()==2&&root->member("SelHeight",{}).asNumber()==1);
+    root->assign("SelTop",VbaValue::integer(2));root->assign("SelWidth",VbaValue::integer(1));root->assign("SelLeft",VbaValue::integer(2));
+    assert(root->member("SelTop",{}).asNumber()==2&&root->member("SelLeft",{}).asNumber()==2&&root->member("SelWidth",{}).asNumber()==1&&root->member("CurrentRecord",{}).asNumber()==1);
+    QTest::keyClick(grid,Qt::Key_C,Qt::ControlModifier);assert(QApplication::clipboard()->text()==rendered(1,1));
+    int invalidRange=0;try{root->assign("SelHeight",VbaValue::integer(2));}catch(const VbaRuntimeError& error){invalidRange=error.number;}
+    assert(invalidRange==5&&root->member("SelHeight",{}).asNumber()==1&&!original.hasUnsavedChanges());
+    root->assign("SelWidth",VbaValue::integer(0));assert(root->member("SelHeight",{}).asNumber()==0);
+    QTest::keyClick(grid,Qt::Key_F8);QTest::keyClick(grid,Qt::Key_Right);
+    root->assign("AllowDeletions",VbaValue::logical(false));QApplication::processEvents();assert(root->member("SelHeight",{}).asNumber()==0);
+    root->assign("AllowDeletions",VbaValue::logical(true));QApplication::processEvents();assert(root->member("SelHeight",{}).asNumber()==0&&!original.hasUnsavedChanges());
     QTest::keyClick(grid,Qt::Key_A,Qt::ControlModifier);assert(root->member("SelHeight",{}).asNumber()==2);
     QTest::keyClick(grid,Qt::Key_C,Qt::ControlModifier);
     const auto* mime=QApplication::clipboard()->mimeData();assert(mime&&mime->hasFormat(nativeGridMime)&&!mime->hasFormat(nativeRecordMime));

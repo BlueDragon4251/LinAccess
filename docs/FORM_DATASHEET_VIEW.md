@@ -337,22 +337,27 @@ units and Null versus zero-length text, including an expanded two-column
 selection. Escape or loss of the proved range context clears the
 selection without changing the current record or saving a draft. This
 scope covers selection and copy, not column deletion or range editing.
-In the complete read-only navigation lane, F8 also opens the Extend state (EXT indicator),
-plain arrow keys extend the actual visible cell rectangle, Shift+F8
+In both the complete read-only navigation lane and the bounded ordinary
+editable direct-table lane, F8 also opens the Extend state (EXT indicator),
+plain arrow keys extend the actual visible stored-cell rectangle, Shift+F8
 undoes the previous extension, and Esc or record navigation exits the
 mode. Ctrl+C copies the selected rectangle as cell text without treating
 it as a record selection. The actual original journal verifies a 2×2
 rectangle, exact four-cell copy, both undo steps, and exit/status
-restoration. A previously selected, focused read-only cell rectangle
+restoration. A previously selected, focused cell rectangle in either proved lane
 also accepts VBA SelTop, SelLeft, SelHeight and SelWidth changes within
 the actual stored and visible bounds. The native implementation leaves
 keyboard Extend mode while preserving the programmatic selection and
 current record. Out-of-bounds writes leave the previous rectangle intact;
 zero width/height clears it. Whole-column height and row-selector left
 restrictions remain enforced. The original journal verifies a moved 2×1
-rectangle and exact two-cell copy, plus the refusals. Unselected rectangle
-initialization, repeated F8 word/field/record/all escalation and editable
-cell-range actions remain separate. References:
+rectangle and exact two-cell copy, plus the refusals. In the editable
+direct-table test, the 2×2 rectangle excludes the new-record slot, copies
+displayed values without headings or typed record MIME, and supports a
+moved 1×1 rectangle, invalid dimension refusal and reset. Losing the
+proved range context clears the selection without editing rows.
+Unselected rectangle initialization, repeated F8 word/field/record/all
+escalation and writing to cell ranges remain separate. References:
 [Access 2003 keyboard help](https://documentation.help/MS-Office-Access-2003/AccessKeyboardShortcuts.htm),
 [SelHeight](https://learn.microsoft.com/en-us/previous-versions/office/developer/office-2003/aa196575(v=office.11)),
 [SelTop](https://learn.microsoft.com/en-us/previous-versions/office/developer/office-2003/aa196580(v=office.11))
