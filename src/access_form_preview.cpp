@@ -10551,8 +10551,11 @@ bool AccessFormPreview::canRunFormTextFilterCommand(int command,QLineEdit* edito
         // and physical identity are still current. Do not silently drop
         // unparsed imported VBA criteria, or bypass a bound Filter event.
         const auto saved=property("la_filter_by_form_state").toMap();
-        return layout_.events.value("onfilter").trimmed().isEmpty()&&layout_.events.value("onapplyfilter").trimmed().isEmpty()&&
-            (filter_.trimmed().isEmpty()||(saved.value("filter").toString()==filter_&&saved.value("source").toString()==layout_.recordSource&&saved.value("schema").toLongLong()==loadedPhysicalSchemaVersion_));
+        const auto binding=layout_.events.value("onfilter").trimmed();
+        const bool handler=!binding.isEmpty()&&eventProcedure(binding)&&!vba_.trimmed().isEmpty()&&
+            linaccess::validateVbaProcedure(vba_.toUtf8().toStdString(),"Form_Filter").status!=linaccess::VbaExecutionStatus::ProcedureMissing;
+        return (binding.isEmpty()||handler)&&(handler||filter_.trimmed().isEmpty()||
+            (saved.value("filter").toString()==filter_&&saved.value("source").toString()==layout_.recordSource&&saved.value("schema").toLongLong()==loadedPhysicalSchemaVersion_));
     }
     if(command==208||command==277)return !normalFormSelectionFilterCriterion(editor,command==277).isEmpty();
     if(command==144)return filterOn_||orderByOn_;
@@ -10617,10 +10620,34 @@ void AccessFormPreview::runFormTextFilterCommand(int command,QLineEdit* editor) 
     ++nativeExecutionDepth();const auto executing=qScopeGuard([]{--nativeExecutionDepth();disposeClosedForms();});
     if(command==207) {
         using linaccess::VbaRuntimeError;using linaccess::VbaValue;
-        const QPointer<QLineEdit> origin=editor;const auto initial=normalFormSearchContext(editor);
-        const auto* canvas=findChild<QWidget*>("access-form-canvas");
+        // Filter can legitimately hide or disable the focused control.
+        // Observe the actual source and current record independently of
+        // that presentation change, while retaining the clean overlay.
+        const auto capture=[this] {
+            if(closed_||closing_||openCancelled_||!directTable_||!dataSourceAvailable_||!layout_.allowFilters||linkedSubform_||!subforms_.isEmpty()||
+               dirty_||insertionStarted_||!pendingControls_.isEmpty()||!bufferedTextControls_.isEmpty()||!recordFieldEdits_.isEmpty())return QVariantMap{};
+            const auto rowId=currentRecordIndex_>0&&currentRecordIndex_<=rowIds_.size()?rowIds_[currentRecordIndex_-1]:QVariant{};
+            return QVariantMap{{"source",layout_.recordSource},{"table",physicalFormTable_},{"identity",recordIdentity_},{"schema",loadedPhysicalSchemaVersion_},{"record",currentRecordIndex_},{"rowId",rowId},{"filter",filter_},{"filter_on",filterOn_},{"order",orderBy_},{"order_on",orderByOn_}};
+        };
+        const auto initial=capture();const auto* canvas=findChild<QWidget*>("access-form-canvas");
         if(initial.isEmpty()||!canvas||canvas->width()>16384||canvas->height()>16384)throw VbaRuntimeError(3251,"Filter By Form surface unavailable");
-        struct CriterionField{QString key,field;QRect rect;QFont font;int type;};
+        auto initialFilter=filter_;
+        const auto filterBinding=layout_.events.value("onfilter").trimmed();
+        if(!filterBinding.isEmpty()) {
+            setProperty("la_user_filter_proposal",initialFilter);
+            const auto restore=qScopeGuard([this]{setProperty("la_user_filter_proposal",QVariant{});});
+            std::vector<VbaValue> args{VbaValue::integer(0),VbaValue::integer(0)};
+            const auto result=runBoundEvent(filterBinding,"Form_Filter",&args);eventResults_.insert("onfilter",result);
+            if(result.status!=linaccess::VbaExecutionStatus::Completed)throw VbaRuntimeError(result.errorNumber?result.errorNumber:3251,"Filter event failed");
+            if(args.front().kind==VbaValue::Kind::Null)throw VbaRuntimeError(94,"Invalid Filter cancellation");
+            if(result.cancelled||args.front().truthy())throw VbaRuntimeError(2501,"Filter event cancelled");
+            if(activePreviewDocument()!=this||capture()!=initial)throw VbaRuntimeError(3420,"Filter window source changed during Filter event");
+            initialFilter=property("la_user_filter_proposal").toString();
+        }
+        const auto priorCriteria=property("la_filter_by_form_state").toMap();
+        if(!initialFilter.trimmed().isEmpty()&&(initialFilter!=priorCriteria.value("filter").toString()||priorCriteria.value("source").toString()!=layout_.recordSource||priorCriteria.value("schema").toLongLong()!=loadedPhysicalSchemaVersion_))
+            throw VbaRuntimeError(3251,"Filter window cannot reconstruct this existing expression");
+        struct CriterionField{QString key,field;QRect rect;QFont font;int type;bool enabled;};
         struct CriterionLabel{QString text;QRect rect;QFont font;Qt::Alignment alignment;bool wrap;};
         QVector<CriterionField> fields;QVector<CriterionLabel> labels;QSet<QString> used;
         for(const auto& control:layout_.controls) {
@@ -10628,15 +10655,15 @@ void AccessFormPreview::runFormTextFilterCommand(int command,QLineEdit* editor) 
             const QRect rect(widget->mapTo(canvas,QPoint{}),widget->size());
             if(auto* label=qobject_cast<QLabel*>(widget);label&&control.type=="Label") {labels.append({label->text(),rect,label->font(),label->alignment(),label->wordWrap()});continue;}
             auto* line=qobject_cast<QLineEdit*>(widget);const int col=columnIndex(control.controlSource,dataColumns_);
-            if(control.type!="TextBox"||!line||!line->isEnabled()||line->echoMode()!=QLineEdit::Normal||!line->inputMask().isEmpty()||col<0)continue;
+            if(control.type!="TextBox"||!line||line->echoMode()!=QLineEdit::Normal||!line->inputMask().isEmpty()||col<0)continue;
             const auto field=dataColumns_[col];const auto key=control.name.toCaseFolded();const auto type=formCriteriaDaoType(formFindType(col,dataColumns_,dataTypes_,dataColumnTypes_,true).toUpper());
             if(!type||used.contains(field.toCaseFolded())||std::count_if(dataColumns_.cbegin(),dataColumns_.cend(),[&](const auto& name){return name.compare(field,Qt::CaseInsensitive)==0;})!=1)continue;
-            used.insert(field.toCaseFolded());fields.append({key,field,rect,line->font(),type});
+            used.insert(field.toCaseFolded());fields.append({key,field,rect,line->font(),type,line->isEnabled()});
         }
-        if(fields.isEmpty()||fields.size()>128)throw VbaRuntimeError(3251,"No supported fields for Filter By Form");
-        const auto saved=filter_.trimmed().isEmpty()?QVariantList{}:property("la_filter_by_form_state").toMap().value("rows").toList();
+        if(fields.isEmpty()||fields.size()>128||std::none_of(fields.cbegin(),fields.cend(),[](const auto& field){return field.enabled;}))throw VbaRuntimeError(3251,"No supported fields for Filter By Form");
+        const auto saved=initialFilter.trimmed().isEmpty()?QVariantList{}:priorCriteria.value("rows").toList();
         if(saved.size()>16)throw VbaRuntimeError(3251,"Filter By Form criteria limit exceeded");
-        for(const auto& entry:saved) {const auto values=entry.toMap();for(auto it=values.cbegin();it!=values.cend();++it)if(!it.value().toString().isEmpty()&&std::none_of(fields.cbegin(),fields.cend(),[&](const auto& field){return field.key==it.key();}))throw VbaRuntimeError(3420,"Saved filter field is unavailable");}
+        for(const auto& entry:saved) {const auto values=entry.toMap();for(auto it=values.cbegin();it!=values.cend();++it)if(!it.value().toString().isEmpty()&&std::none_of(fields.cbegin(),fields.cend(),[&](const auto& field){return field.key==it.key()&&field.enabled;}))throw VbaRuntimeError(3420,"Saved filter field is unavailable");}
         QDialog dialog(this);dialog.setObjectName("access-filter-by-form");dialog.setWindowTitle("Formularbasierter Filter - "+formName_);dialog.resize(qBound(420,canvas->width()+40,900),qBound(260,canvas->height()+100,700));
         auto* layout=new QVBoxLayout(&dialog);auto* tabs=new QTabWidget(&dialog);tabs->setObjectName("access-filter-by-form-tabs");layout->addWidget(tabs,1);
         auto* errorLabel=new QLabel(&dialog);errorLabel->setWordWrap(true);layout->addWidget(errorLabel);
@@ -10647,29 +10674,42 @@ void AccessFormPreview::runFormTextFilterCommand(int command,QLineEdit* editor) 
             auto* scroll=new QScrollArea(tabs);auto* surface=new QWidget;surface->setMinimumSize(canvas->size());surface->resize(canvas->size());scroll->setWidget(surface);tabs->addTab(scroll,index==0?"Suchen nach":"Oder");
             for(const auto& label:labels) {auto* copy=new QLabel(label.text,surface);copy->setGeometry(label.rect);copy->setFont(label.font);copy->setAlignment(label.alignment);copy->setWordWrap(label.wrap);}
             QMap<QString,QLineEdit*> editors;
-            for(const auto& field:fields) {auto* input=new QLineEdit(surface);input->setObjectName("access-filter-by-form-"+field.key);input->setAccessibleName(field.field);input->setGeometry(field.rect);input->setFont(field.font);input->setMaxLength(8192);input->setText(values.value(field.key).toString());editors.insert(field.key,input);}
+            for(const auto& field:fields) {auto* input=new QLineEdit(surface);input->setObjectName("access-filter-by-form-"+field.key);input->setAccessibleName(field.field);input->setGeometry(field.rect);input->setFont(field.font);input->setMaxLength(8192);input->setText(values.value(field.key).toString());input->setEnabled(field.enabled);editors.insert(field.key,input);}
             rows.append(editors);
             for(auto* input:editors)connect(input,&QLineEdit::textChanged,&dialog,[&,index](const QString& text){if(index==rows.size()-1&&!text.trimmed().isEmpty()&&rows.size()<16)addTab({});});
         };
         for(const auto& value:saved)addTab(value.toMap());if(rows.isEmpty())addTab({});if(rows.size()<16)addTab({});
         QString proposed;QVariantList accepted;
         connect(close,&QPushButton::clicked,&dialog,&QDialog::reject);
-        connect(apply,&QPushButton::clicked,&dialog,[&] {
-            try {
+        const auto compileCriteria=[&] {
                 QStringList alternatives;QVariantList criteria;
                 for(const auto& row:rows) {QStringList terms;QVariantMap values;
-                    for(const auto& field:fields) {const auto text=row.value(field.key)->text().trimmed();if(text.isEmpty())continue;
+                    for(const auto& field:fields) {if(!field.enabled)continue;const auto text=row.value(field.key)->text().trimmed();if(text.isEmpty())continue;
                         const auto term=QString::fromStdString(linaccess::nativeBuildCriteria({VbaValue::string(field.field.toStdString()),VbaValue::integer(field.type),VbaValue::string(text.toStdString())}).asText());terms.append("("+term+")");values.insert(field.key,text);}
                     if(!terms.isEmpty()){alternatives.append("("+terms.join(" AND ")+")");criteria.append(values);}
                 }
                 const auto filter=alternatives.join(" OR ");if(filter.size()>32768)throw VbaRuntimeError(3251,"Filter By Form criteria too large");
-                proposed=filter;accepted=criteria;dialog.accept();
-            }catch(const VbaRuntimeError& error){errorLabel->setText("Kriterium nicht unterstützt ("+QString::number(error.number)+").");}
+                proposed=filter;accepted=criteria;
+        };
+        connect(apply,&QPushButton::clicked,&dialog,[&] {
+            try{compileCriteria();dialog.accept();}catch(const VbaRuntimeError& error){errorLabel->setText("Kriterium nicht unterstützt ("+QString::number(error.number)+").");}
         });
-        if(dialog.exec()!=QDialog::Accepted)return;
-        if(!origin||activePreviewDocument()!=this||normalFormFilterColumn(origin)<0||normalFormSearchContext(origin)!=initial)throw VbaRuntimeError(3420,"Filter By Form source changed");
-        setFilterState(proposed,!proposed.isEmpty());setProperty("la_form_removed_filter_sort",QVariant{});
-        setProperty("la_filter_by_form_state",QVariantMap{{"filter",proposed},{"source",layout_.recordSource},{"schema",loadedPhysicalSchemaVersion_},{"rows",accepted}});
+        const bool applied=dialog.exec()==QDialog::Accepted;
+        if(activePreviewDocument()!=this||capture()!=initial)throw VbaRuntimeError(3420,"Filter By Form source changed");
+        const bool boundApply=!layout_.events.value("onapplyfilter").trimmed().isEmpty();
+        if(!applied) {
+            if(boundApply) {
+                // A user close has its own documented ApplyType; no
+                // filter reload or row mutation occurs in this lane.
+                try{compileCriteria();}catch(const VbaRuntimeError&){proposed=initialFilter;}
+                (void)prepareUserFilterEvent(proposed,2,capture);
+            }
+            return;
+        }
+        const auto actual=boundApply?prepareUserFilterEvent(proposed,proposed.isEmpty()?0:1,capture):proposed;
+        setFilterState(actual,!actual.isEmpty());setProperty("la_form_removed_filter_sort",QVariant{});
+        if(actual==proposed)setProperty("la_filter_by_form_state",QVariantMap{{"filter",proposed},{"source",layout_.recordSource},{"schema",loadedPhysicalSchemaVersion_},{"rows",accepted}});
+        else setProperty("la_filter_by_form_state",QVariant{});
         return;
     }
     if(!layout_.events.value("onapplyfilter").trimmed().isEmpty()) {

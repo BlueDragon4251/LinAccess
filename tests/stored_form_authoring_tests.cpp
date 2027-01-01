@@ -1888,7 +1888,34 @@ End
     byRefresh();assert(byAction->isEnabled());interact(false,false);byAction->trigger();assert(byCount()==2&&byRoot->member("FilterOn",{}).truthy());
     byRefresh();interact(false,true);byCommands->member("RunCommand",{VbaValue::integer(207)});assert(byCount()==1&&byRoot->item("ID").asNumber()==1);
     byCommands->member("ShowAllRecords",{});byRoot->assign("Filter",VbaValue::string("[Note]='Beta'"));byRefresh();assert(!byAction->isEnabled());
-    assert(byForm->close());disposeStoredFormEvents();assert(q.exec("SELECT COUNT(*),SUM(Amount) FROM normal_filter_by_form_probe")&&q.next()&&q.value(0).toInt()==5&&q.value(1).toLongLong()==950000);q.finish();assert(q.exec("DROP TABLE normal_filter_by_form_probe"));q.finish();
+    assert(byForm->close());disposeStoredFormEvents();
+    // Real Filter window events: a cancellation can prevent its creation;
+    // permitted callbacks can disable one actual field, and user close
+    // receives acCloseFilterWindow rather than applying the new criteria.
+    auto eventFormSource=byFormSource;eventFormSource.replace("RecordSource =", "OnFilter =\"[Event Procedure]\"\nOnApplyFilter =\"[Event Procedure]\"\nRecordSource =");
+    const QByteArray byEventCode=R"VBA(Sub Form_Filter(Cancel As Integer, FilterType As Integer)
+Me.Tag="F" & CStr(FilterType)
+If Me.Caption="deny-open" Then Cancel=True
+If Me.Caption="hide-amount" Then Me.Amount.Enabled=False
+If Me.Caption="clear" Then Me.Filter=""
+End Sub
+Sub Form_ApplyFilter(Cancel As Integer, ApplyType As Integer)
+Me.Tag=Me.Tag & "A" & CStr(ApplyType) & "|" & Me.Filter
+Me.Amount.Enabled=True
+If Me.Caption="deny-apply" Then Cancel=True
+End Sub
+)VBA";
+    auto* eventForm=AccessFormPreview::showDocument(AccessDocumentKind::Form,"Filter window events",eventFormSource,byEventCode,db,&window);assert(eventForm);eventForm->show();QApplication::setActiveWindow(eventForm);QApplication::processEvents();
+    auto eventRoot=makePreviewFormObject(*eventForm);auto* eventNote=eventForm->findChild<QLineEdit*>("access-control-Note");auto* eventAmount=eventForm->findChild<QLineEdit*>("access-control-Amount");assert(eventNote&&eventAmount);
+    const auto refreshEvent=[&]{QApplication::setActiveWindow(eventForm);eventNote->setFocus();QApplication::processEvents();assert(QMetaObject::invokeMethod(records,"aboutToShow",Qt::DirectConnection)&&byAction->isEnabled());};
+    const auto eventCount=[&]{return eventRoot->member("RecordsetClone",{}).object->member("RecordCount",{}).asNumber();};
+    const auto eventTag=[&]{return QString::fromStdString(eventRoot->member("Tag",{}).asText());};
+    eventRoot->assign("Caption",VbaValue::string("deny-open"));refreshEvent();byAction->trigger();assert(!QApplication::activeModalWidget()&&eventCount()==5&&eventTag()=="F0");
+    const auto editEvent=[&](bool disabled,const QString& entry,bool apply){QTimer::singleShot(0,&window,[&,disabled,entry,apply]{auto* dialog=qobject_cast<QDialog*>(QApplication::activeModalWidget());assert(dialog&&dialog->objectName()=="access-filter-by-form");auto* tabs=dialog->findChild<QTabWidget*>("access-filter-by-form-tabs");auto* note=tabs->widget(0)->findChild<QLineEdit*>("access-filter-by-form-note");auto* amount=tabs->widget(0)->findChild<QLineEdit*>("access-filter-by-form-amount");assert(note&&amount&&amount->isEnabled()!=disabled);note->setText(entry);if(apply)dialog->findChild<QPushButton*>("access-filter-by-form-apply")->click();else dialog->reject();});};
+    eventRoot->assign("Caption",VbaValue::string("deny-apply"));refreshEvent();editEvent(false,"Al*",true);byAction->trigger();assert(eventCount()==5&&!eventRoot->member("FilterOn",{}).truthy()&&eventTag().startsWith("F0A1|")&&eventTag().contains("LIKE 'Al*'"));
+    eventRoot->assign("Caption",VbaValue::string("hide-amount"));refreshEvent();editEvent(true,"Al*",true);byAction->trigger();assert(eventCount()==2&&eventAmount->isEnabled()&&eventTag().startsWith("F0A1|")&&eventRoot->member("FilterOn",{}).truthy());
+    eventRoot->assign("Caption",VbaValue::string("clear"));refreshEvent();editEvent(false,"Beta",false);byAction->trigger();assert(eventCount()==2&&eventRoot->member("FilterOn",{}).truthy()&&eventTag().startsWith("F0A2|")&&eventTag().contains("Beta"));
+    assert(eventForm->close());disposeStoredFormEvents();assert(q.exec("SELECT COUNT(*),SUM(Amount) FROM normal_filter_by_form_probe")&&q.next()&&q.value(0).toInt()==5&&q.value(1).toLongLong()==950000);q.finish();assert(q.exec("DROP TABLE normal_filter_by_form_probe"));q.finish();
 
 }
 
@@ -2556,7 +2583,7 @@ End Sub
     for(auto* item:explorer->findItems(name,Qt::MatchExactly|Qt::MatchRecursive,0))if(item->data(0,Qt::UserRole).toString()=="form")entry=item;
     assert(entry);explorer->setCurrentItem(entry);auto* view=window.findChild<QMenu*>("native-view-menu");auto* edit=window.findChild<QAction*>("native-form-edit");assert(view&&edit&&QMetaObject::invokeMethod(view,"aboutToShow",Qt::DirectConnection)&&edit->isEnabled());
     QTimer::singleShot(0,&window,[&]{auto* designer=qobject_cast<QDialog*>(QApplication::activeModalWidget());assert(designer&&designer->objectName()=="native-form-designer");
-        QTimer::singleShot(0,designer,[&]{auto* dialog=qobject_cast<QDialog*>(QApplication::activeModalWidget());assert(dialog&&dialog->objectName()=="native-form-event-editor");auto* event=dialog->findChild<QComboBox*>("native-form-event-event");auto* mode=dialog->findChild<QComboBox*>("native-form-event-mode");event->setCurrentText("OnApplyFilter");assert(mode->currentIndex()==3);mode->setCurrentIndex(4);dialog->findChild<QDialogButtonBox*>()->button(QDialogButtonBox::Ok)->click();});
+        QTimer::singleShot(0,designer,[&]{auto* dialog=qobject_cast<QDialog*>(QApplication::activeModalWidget());assert(dialog&&dialog->objectName()=="native-form-event-editor");auto* event=dialog->findChild<QComboBox*>("native-form-event-event");auto* mode=dialog->findChild<QComboBox*>("native-form-event-mode");assert(event->findText("OnFilter")>=0);event->setCurrentText("OnApplyFilter");assert(mode->currentIndex()==3);mode->setCurrentIndex(4);dialog->findChild<QDialogButtonBox*>()->button(QDialogButtonBox::Ok)->click();});
         designer->findChild<QPushButton*>("native-form-event-bindings")->click();designer->findChild<QPushButton*>("native-form-save")->click();designer->reject();
     });edit->trigger();
     const auto disabled=definition();assert(disabled.value("events").toObject().contains("OnApplyFilter")&&disabled.value("events").toObject().value("OnApplyFilter").toString().isEmpty());
