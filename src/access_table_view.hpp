@@ -56,6 +56,7 @@ public:
     }
     void setRecordNavigationGuard(std::function<bool()> guard) { recordNavigationGuard_=std::move(guard); }
     void setRecordNavigationHandler(std::function<bool(RecordMove,int)> handler) { recordNavigationHandler_=std::move(handler); }
+    void setContextMenuExtension(std::function<void(QMenu&)> handler) { contextMenuExtension_=std::move(handler); }
     bool openReplaceDialog() { return openFindDialog(true); }
     bool openFindDialog(bool replace=false) {
         QPointer<AccessTableView> self=this;
@@ -764,6 +765,8 @@ protected:
         auto* row=add("select-row","&Datensatz markieren\tUmschalt+Leertaste",currentIndex().isValid());
         auto* column=add("select-column","&Spalte markieren\tStrg+Leertaste",currentIndex().isValid());
         auto* all=add("select-all","&Alles markieren\tStrg+A",model()->rowCount()>0 && model()->columnCount()>0);
+        if(const auto extend=contextMenuExtension_)extend(menu);
+        if(!self)return;
         const auto position=event->reason()==QContextMenuEvent::Keyboard && currentIndex().isValid()
             ? viewport()->mapToGlobal(visualRect(currentIndex()).center()) : event->globalPos();
         auto* chosen=menu.exec(position);
@@ -1009,6 +1012,7 @@ private:
     }
     std::function<bool()> recordNavigationGuard_;
     std::function<bool(RecordMove,int)> recordNavigationHandler_;
+    std::function<void(QMenu&)> contextMenuExtension_;
     QPointer<QDialog> findDialog_,replaceDialog_;
     NativeTableFindArguments findArguments_;
     QString findMessage_;

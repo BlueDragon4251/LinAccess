@@ -38,6 +38,8 @@
 #include "native_physical_table_filter.hpp"
 #include "native_selection_filter.hpp"
 #include "native_filter_criteria_window.hpp"
+#include "native_filter_for_input.hpp"
+#include <QWidgetAction>
 #include "native_input_box.hpp"
 #include "native_index_designer.hpp"
 #include "native_field_designer.hpp"
@@ -3642,6 +3644,48 @@ int MainWindow::showTable(const QString& name,bool readOnly,bool interactive,con
         if(!result.value("handled").toBool()) return model->rejectEdit(2046,"Datensatzwechsel ist nicht verfügbar.");
         if(const int error=result.value("error").toInt()) return model->rejectEdit(error,result.value("description").toString());
         return true;
+    });
+    table->setContextMenuExtension([self=QPointer<MainWindow>(this),page=QPointer<QWidget>(page),table=QPointer<linaccess::AccessTableView>(table),model=QPointer<linaccess::AccessTableModel>(model)](QMenu& menu) {
+        using namespace linaccess;
+        if(!self||!page||!table||!model||page->property("la_project_object_kind").toString()!="table"||!nativeDataFilterReady(page)||nativeDataSelectionFilter(page,false).isEmpty())return;
+        const auto cell=table->currentIndex();const auto field=model->record(cell.row()).fieldName(cell.column());const auto daoType=nativeCriteriaDaoType(model->fieldSqlType(cell.column()).toUpper());if(!daoType)return;
+        const auto name=model->tableName(),database=self->db_.databaseName(),connection=self->db_.connectionName();const auto generation=self->property("la_project_generation");
+        const auto schema=[self,name]()->QVariantMap{if(!self||!self->db_.isOpen())return {};try{QSqlQuery q(self->db_);if(!q.exec("PRAGMA main.schema_version")||!q.next())return {};return {{"schema",editableSourceSchema(self->db_,name)},{"version",q.value(0)}};}catch(const std::exception&){return {};}};
+        const auto initialSchema=schema();if(initialSchema.isEmpty())return;
+        const auto snapshot=[self,page,table,model,name,database,connection,generation,schema,initialSchema,field]() -> QVariantMap {
+            if(!self||!page||!table||!model||self->activeDataPage_!=page||self->tabs_->currentWidget()!=page||table->model()!=model||activePreviewDocument()||!AccessFormPreview::databaseWindowActive(self)||
+               !self->db_.isOpen()||self->db_.databaseName()!=database||self->db_.connectionName()!=connection||self->property("la_project_generation")!=generation||model->tableName()!=name||
+               !nativeDataFilterReady(page)||schema()!=initialSchema||nativeDataSelectionFilter(page,false).isEmpty())return {};
+            const auto cell=table->currentIndex();const auto record=model->record(cell.row());if(record.fieldName(cell.column())!=field)return {};
+            QVariantList raw;for(int i=0;i<record.count();++i)raw.append(model->QSqlTableModel::data(model->index(cell.row(),i),Qt::EditRole));
+            return {{"row",cell.row()},{"column",cell.column()},{"values",raw},{"filter",page->property("la_datasheet_filter")}};
+        };
+        auto recorded=std::make_shared<QVariantMap>(snapshot());if(recorded->isEmpty())return;
+        auto anchor=std::make_shared<QPersistentModelIndex>(cell);const QPointer<QMenu> popup=&menu;
+        const auto valid=[snapshot,recorded,anchor,table]{return table&&anchor->isValid()&&table->currentIndex()==*anchor&&snapshot()==*recorded;};
+        menu.addSeparator();
+        for(const auto& item:QVector<QPair<int,QString>>{{208,"Auswahlbasierter Filter"},{277,"Auswahlausschließender Filter"},{144,"Filter/Sortierung entfernen"}}) {
+            auto* action=menu.addAction(item.second);action->setObjectName("datasheet-context-filter-"+QString::number(item.first));action->setEnabled(canRunNativeDataFilterCommand(page,item.first));
+            QObject::connect(action,&QAction::triggered,&menu,[self,valid,code=item.first]{if(self&&valid()){const auto r=self->dispatchTableCommand(code);if(r.value("error").toInt())self->statusBar()->showMessage(r.value("description").toString(),10000);}});
+        }
+        auto* entry=new QWidgetAction(&menu);auto* row=new QWidget(&menu);auto* layout=new QHBoxLayout(row);layout->setContentsMargins(8,3,8,3);auto* label=new QLabel("Filtern nach:",row);auto* input=new NativeFilterForInput(row);input->setObjectName("native-table-filter-for-input");input->setAccessibleName("Filtern nach");input->setMaxLength(8192);label->setBuddy(input);layout->addWidget(label);layout->addWidget(input);entry->setDefaultWidget(row);menu.addAction(entry);
+        const QPointer<NativeFilterForInput> expression=input;
+        input->submit=[self,page,table,model,valid,snapshot,recorded,anchor,popup,expression,field,daoType](bool close) {
+            if(!self||!popup||!expression)return;if(!valid()){popup->close();return;}
+            try {
+                const auto term=QString::fromStdString(nativeBuildCriteria({VbaValue::string(field.toStdString()),VbaValue::integer(daoType),VbaValue::string(expression->text().toStdString())}).asText());
+                const auto prior=recorded->value("filter").toString();const auto proposed=prior.trimmed().isEmpty()?term:"("+prior+") AND ("+term+")";
+                if(proposed.size()>32768)throw VbaRuntimeError(3251,"Filter criteria too large");
+                const int column=recorded->value("column").toInt();const auto result=self->filterDatasheetInternal(proposed,false,{});
+                if(!self||!popup||!expression||!model||!table||!page)return;
+                if(const auto error=result.value("error").toInt())throw VbaRuntimeError(error,result.value("description").toString().toStdString());
+                if(table->currentIndex().isValid()&&column>=0&&column<model->columnCount()&&!table->isColumnHidden(column))table->setCurrentIndex(model->index(table->currentIndex().row(),column));
+                if(close){popup->close();return;}
+                *anchor=QPersistentModelIndex(table->currentIndex());*recorded=snapshot();if(recorded->isEmpty()||!anchor->isValid()){popup->close();return;}
+                expression->clear();expression->setFocus();
+            }catch(const VbaRuntimeError& error){if(self)self->statusBar()->showMessage("Filter nicht angewendet ("+QString::number(error.number)+").",10000);}
+            catch(const std::exception&){if(self)self->statusBar()->showMessage("Filter nicht angewendet.",10000);}
+        };
     });
     table->setRecordNavigationGuard([self=QPointer<MainWindow>(this),page=QPointer<QWidget>(page),table=QPointer<linaccess::AccessTableView>(table),model=QPointer<linaccess::AccessTableModel>(model)] {
         if(!self || !page || !table || !model) return false;

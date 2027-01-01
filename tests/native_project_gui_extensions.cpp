@@ -28,6 +28,7 @@
 #include <QApplication>
 #include <QDialog>
 #include <QEvent>
+#include <QContextMenuEvent>
 #include <QLineEdit>
 #include <QMessageBox>
 #include <QMenu>
@@ -265,6 +266,18 @@ void testNativeSelectionValueKinds(MainWindow& window,QSqlDatabase db) {
         select(3,col);refresh();exclude->trigger();QApplication::processEvents();assert(view->model()->rowCount()==2);
         commands->member("RunCommand",{VbaValue::integer(144)});assert(view->model()->rowCount()==3);
     }
+    // True native table context menu, not a synthetic command route.
+    // Tab applies and retains the input; Enter closes with an additional
+    // exact Currency predicate; a stale selected cell must not be used.
+    const auto contextPopup=[&](bool stale){QTimer::singleShot(0,&window,[&,stale]{auto* menu=qobject_cast<QMenu*>(QApplication::activePopupWidget());assert(menu&&menu->objectName()=="native-datasheet-context-menu");
+        QPointer<QLineEdit> input=menu->findChild<QLineEdit*>("native-table-filter-for-input");assert(input&&input->isVisible());QTest::mouseClick(input,Qt::LeftButton);QApplication::processEvents();assert(input->hasFocus());
+        if(stale){input->setText("1.2345");view->setCurrentIndex(view->model()->index(1,2));QApplication::processEvents();if(input&&menu->isVisible())QTest::keyClick(input,Qt::Key_Return);return;}
+        input->setText(">=1.2345");QTest::keyClick(input,Qt::Key_Tab);QApplication::processEvents();assert(menu->isVisible()&&input&&input->hasFocus()&&view->model()->rowCount()==2&&view->currentIndex().column()==5);
+        input->setText(">1.2345");QTest::keyClick(input,Qt::Key_Return);
+    });const auto pos=view->visualRect(view->currentIndex()).center();QContextMenuEvent e(QContextMenuEvent::Mouse,pos,view->viewport()->mapToGlobal(pos));QApplication::sendEvent(view->viewport(),&e);QApplication::processEvents();};
+    select(1,5);contextPopup(false);assert(view->model()->rowCount()==1&&view->model()->index(0,0).data().toInt()==2&&view->currentIndex().column()==5&&digest()==before);
+    commands->member("RunCommand",{VbaValue::integer(144)});assert(view->model()->rowCount()==3);
+    select(1,5);contextPopup(true);assert(view->model()->rowCount()==3&&page->property("la_datasheet_filter").toString().isEmpty()&&digest()==before);
     // A real physical table also supports the shared Filter By Form row
     // layout, typed predicates across fields and native saved criteria.
     auto* byForm=records->findChild<QAction*>("native-filter-by-form");assert(byForm);select(1,5);refresh();assert(byForm->isEnabled());

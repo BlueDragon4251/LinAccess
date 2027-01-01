@@ -61,6 +61,7 @@
 #include "native_selection_filter.hpp"
 #include "native_build_criteria.hpp"
 #include "native_filter_criteria_window.hpp"
+#include "native_filter_for_input.hpp"
 #include <QContextMenuEvent>
 #include <QMenu>
 #include <QWidgetAction>
@@ -791,22 +792,6 @@ public:
         return QRegularExpressionValidator::validate(text,position);
     }
 private:QLineEdit* editor_;
-};
-class AccessFilterForInput final : public QLineEdit {
-public:
-    using QLineEdit::QLineEdit;
-    std::function<void(bool)> submit;
-protected:
-    bool event(QEvent* event) override {
-        if(event->type()==QEvent::KeyPress) {
-            auto* key=static_cast<QKeyEvent*>(event);
-            const auto mods=key->modifiers()&~Qt::KeypadModifier;
-            if(mods==Qt::NoModifier&&(key->key()==Qt::Key_Tab||key->key()==Qt::Key_Return||key->key()==Qt::Key_Enter)) {
-                const bool close=key->key()!=Qt::Key_Tab;const auto apply=submit;event->accept();if(apply)apply(close);return true;
-            }
-        }
-        return QLineEdit::event(event);
-    }
 };
 class AccessTextBox : public QLineEdit {
 public:
@@ -10974,8 +10959,8 @@ bool AccessFormPreview::eventFilter(QObject* watched,QEvent* event) {
                     });
                 }
                 auto* entry=new QWidgetAction(menu);auto* row=new QWidget(menu);auto* layout=new QHBoxLayout(row);layout->setContentsMargins(8,3,8,3);
-                auto* label=new QLabel("Filtern nach:",row);auto* input=new AccessFilterForInput(row);input->setObjectName("access-form-filter-for-input");input->setAccessibleName("Filtern nach");input->setMaxLength(8192);label->setBuddy(input);layout->addWidget(label);layout->addWidget(input);entry->setDefaultWidget(row);menu->addAction(entry);
-                const QPointer<AccessFilterForInput> expression=input;
+                auto* label=new QLabel("Filtern nach:",row);auto* input=new linaccess::NativeFilterForInput(row);input->setObjectName("access-form-filter-for-input");input->setAccessibleName("Filtern nach");input->setMaxLength(8192);label->setBuddy(input);layout->addWidget(label);layout->addWidget(input);entry->setDefaultWidget(row);menu->addAction(entry);
+                const QPointer<linaccess::NativeFilterForInput> expression=input;
                 input->submit=[this,valid,target,grid,document,popup,expression,recorded,capture,daoType](bool close) {
                     if(!document||!popup||!expression)return;
                     if(!valid()){popup->close();return;}
