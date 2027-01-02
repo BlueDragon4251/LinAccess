@@ -864,6 +864,7 @@ void testNativeMoveSize(MainWindow& window,QSqlDatabase database) {
     window.focusDatabaseWindow();
     const auto projectGeometry=window.geometry();
     assert(errorFrom([&] {run(commands,"ResizeProjectForm");})==2046);
+    assert(errorFrom([&] {commands->member("MoveSize",{VbaValue::integer(210)});})==2046);
     assert(window.geometry()==projectGeometry);
 
     QSqlQuery sql(database);
@@ -882,7 +883,11 @@ Height =300
 End
 End
 End)FORM";
-    AccessFormPreview form("NativeMoveSizeForm",source,{},database,&window);
+    const QByteArray code=R"VBA(Sub ResizeFromForm()
+DoCmd.MoveSize Height:=6300, Right:=300
+End Sub
+)VBA";
+    AccessFormPreview form("NativeMoveSizeForm",source,code,database,&window);
     form.show();
     QApplication::processEvents();
     QApplication::setActiveWindow(&form);
@@ -900,8 +905,16 @@ End)FORM";
     run(formCommands,"ResizeFormHeight");
     const QRect expected(origin+QPoint(14,26),QSize(500,400));
     assert(form.geometry()==expected && window.geometry()==projectGeometry);
+    const auto standardResize=linaccess::executeVbaProcedure("Sub ResizeFromStandard()\nDoCmd.MoveSize , 450, 7800\nEnd Sub","ResizeFromStandard",host);
+    assert(standardResize.status==linaccess::VbaExecutionStatus::Completed);
+    assert(form.geometry()==QRect(origin+QPoint(14,30),QSize(520,400)));
+    std::vector<VbaValue> resizeArgs;
+    assert(form.executeProcedure("ResizeFromForm",resizeArgs).status==linaccess::VbaExecutionStatus::Completed);
+    assert(form.geometry()==QRect(origin+QPoint(20,30),QSize(520,420)));
+    run(commands,"ResizeProjectForm");run(formCommands,"ResizeFormHeight");assert(form.geometry()==expected);
     form.setMinimumWidth(90);
     assert(errorFrom([&] {run(formCommands,"ResizeFormTooSmall");})==5 && form.geometry()==expected);
+    assert(errorFrom([&] {formCommands->member("MoveSize",{VbaValue::missing(),VbaValue::missing(),VbaValue::integer(30)});})==5&&form.geometry()==expected);
     assert(formObject->member("Dirty",{}).boolean);
     assert(formObject->objectItem("Value").object->scalarValue().number==71);
     assert(sql.exec("SELECT n FROM native_move_size_rows") && sql.next() && sql.value(0).toInt()==10);
@@ -911,6 +924,7 @@ End)FORM";
     QApplication::processEvents();
     const auto maximized=form.geometry();
     assert(errorFrom([&] {run(formCommands,"ResizeFormHeight");})==2046);
+    assert(errorFrom([&] {formCommands->member("MoveSize",{VbaValue::integer(210)});})==2046);
     assert(form.isMaximized() && form.geometry()==maximized);
     form.showNormal();
     formObject->member("Undo",{});

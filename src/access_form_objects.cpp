@@ -3388,6 +3388,7 @@ public:
         if(key=="close") return Signature{{"ObjectType","ObjectName","Save"},0};
         if(key=="save") return Signature{{"ObjectType","ObjectName"},0};
         if(key=="repaintobject") return Signature{{"ObjectType","ObjectName"},0};
+        if(key=="movesize") return Signature{{"Right","Down","Width","Height"},0};
         if(key=="applyfilter") return Signature{{"FilterName","WhereCondition"},0};
         if(key=="showallrecords") return Signature{{},0};
         if(key=="gotorecord") return Signature{{"ObjectType","ObjectName","Record","Offset"},0};
@@ -3437,6 +3438,10 @@ public:
         if(key=="outputto"){std::vector<linaccess::VbaValue> values;for(const auto& argument:args){values.push_back(linaccess::scalarVbaValue(argument));(void)checked();}(void)linaccess::nativeOutputTo(preview.db_,values);(void)checked();return {};}
         if(key=="applyfilter" || key=="showallrecords") {std::vector<linaccess::VbaValue> values;for(const auto& argument:args) {values.push_back(linaccess::scalarVbaValue(argument));(void)checked();}return nativeProjectApplyFilter(preview.db_,&preview,values,key=="showallrecords",&preview);}
         if(key=="repaintobject") {std::vector<linaccess::VbaValue> values;for(const auto& argument:args) {values.push_back(linaccess::scalarVbaValue(argument));(void)checked();}return nativeProjectRepaintObject(preview.db_,&preview,values,&preview);}
+        if(key=="movesize") {
+            std::vector<linaccess::VbaValue> values;for(const auto& argument:args){values.push_back(linaccess::scalarVbaValue(argument));(void)checked();}
+            nativeProjectMoveSize(preview.db_,&preview,values);(void)checked();return {};
+        }
         if(key=="runmacro") {
             enterNativeUiExecution();const auto leave=qScopeGuard([] {leaveNativeUiExecution();});
             linaccess::runNativeMacro(preview.db_,args,[&] {(void)checked();},

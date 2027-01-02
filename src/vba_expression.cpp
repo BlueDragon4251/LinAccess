@@ -1054,7 +1054,7 @@ private:
             if (member.type != Token::Type::Word && member.type != Token::Type::Bracket)
                 throw error("Objektmitglied erwartet");
             const auto memberKey=lower(member.value);
-            const bool missingDefaults=memberKey=="add" || memberKey=="openrecordset" || memberKey=="opentable" || memberKey=="openquery" || memberKey=="rename" || memberKey=="copyobject" || memberKey=="deleteobject" || memberKey=="findrecord" || memberKey=="raise";
+            const bool missingDefaults=memberKey=="add" || memberKey=="openrecordset" || memberKey=="opentable" || memberKey=="openquery" || memberKey=="rename" || memberKey=="copyobject" || memberKey=="deleteobject" || memberKey=="findrecord" || memberKey=="movesize" || memberKey=="raise";
             std::vector<VbaValue> args;
             std::vector<std::string> argumentNames;
             std::vector<bool> omittedArguments;
