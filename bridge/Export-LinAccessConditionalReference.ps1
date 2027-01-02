@@ -306,7 +306,11 @@ try {
             foreach ($controlName in $target.controls) {
                 $control=$null;$controlCollection=$null
                 try {
-                    $controlCollection=$obj.Controls
+                    # The PowerShell COM adapter can mis-resolve the Controls
+                    # property on some Access 11 reports. Use the actual IDispatch
+                    # property getter. This keeps design-only reads and exact
+                    # control-name checks unchanged.
+                    $controlCollection=[System.__ComObject].InvokeMember('Controls',[Reflection.BindingFlags]::GetProperty,$null,$obj,$null)
                     $control=Find-ExactDesignControl $controlCollection $controlName
                     $controls.Add((Read-ConditionalControl $control $controlName))
                 } catch {

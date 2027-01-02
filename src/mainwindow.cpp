@@ -3589,7 +3589,8 @@ void MainWindow::inspectConditionalReference() {
             "Nur geprüfte, passende Regelmetadaten ergänzen? Originalquellen und Datensätze bleiben unverändert. Die Darstellung der Originalregeln ist noch nicht vollständig unterstützt.",
             QMessageBox::Yes|QMessageBox::No,QMessageBox::No)!=QMessageBox::Yes)return;
         check();const auto result=linaccess::nativeImportConditionalReference(db_,evidence);refreshExplorer();
-        statusBar()->showMessage(result.inserted?QString("%1 Objekte, %2 gelesene Regelgruppen als Metadaten ergänzt.").arg(result.objects).arg(result.observedControls):
+        statusBar()->showMessage(result.supplemented?QString("%1 Objekte, %2 gelesene Regelgruppen. Die vorige Referenz wurde erhalten.").arg(result.objects).arg(result.observedControls):
+            result.inserted?QString("%1 Objekte, %2 gelesene Regelgruppen als Metadaten ergänzt.").arg(result.objects).arg(result.observedControls):
             QString("Identische Formatierungsreferenz ist bereits vorhanden."),10000);
     }catch(const std::exception& error){messageError(this,QString("Formatierungsreferenz nicht übernommen: ")+QString::fromUtf8(error.what()));}
 }

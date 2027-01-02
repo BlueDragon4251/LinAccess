@@ -168,12 +168,18 @@ or reports. Genuine Access 11 output remains required.
 The same reader supports a checked, metadata-only SQLite sidecar operation
 for an existing imported project. Every referenced original object must
 already exist unambiguously with the exact source hash/bytes and origin;
-a savepoint preserves an enclosing transaction. One immutable packet is
-stored per source origin, repeat imports of the exact bytes are idempotent,
-and a different packet is refused rather than silently replacing observed
-evidence. The synthetic SQL regression verifies rollback, the original
-source bytes, idempotency, conflicting evidence refusal and matching
-readback. The File menu exposes a guarded Access-formatting-reference JSON import,
+a savepoint preserves an enclosing transaction. One current packet is
+stored per exact source origin and repeat imports of the exact bytes are
+idempotent. A retry may add only previously unavailable observations,
+with the same handoff, object source hashes, control names and every
+previously read rule unchanged. That strict supplement archives the
+previous packet byte-for-byte before inserting the new active packet.
+Conflicting observations, different handoff identities and downgrades
+remain refused. The synthetic SQL regression verifies rollback, the
+original source bytes, archived prior metadata, idempotency, conflicts
+and matching readback. The design-only exporter reads the Controls COM
+property via its explicit property getter to avoid PowerShell adapter
+ambiguities observed on Access 11 reports. The File menu exposes a guarded Access-formatting-reference JSON import,
 with explicit confirmation and current-project identity recheck. The
 metadata is retained locally in the project; runtime attachment remains
 separate.

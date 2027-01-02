@@ -4668,12 +4668,24 @@ End
     assert(db.transaction());auto imported=nativeImportConditionalReference(db,bytes);
     assert(imported.inserted&&imported.objects==1&&imported.observedControls==2&&count()==2);
     assert(db.rollback()&&count()==1&&!nativeConditionalReferenceFromProject(db,source,"form","Synthetic"));
-    imported=nativeImportConditionalReference(db,bytes);assert(imported.inserted&&count()==2);
-    result=nativeConditionalReferenceFromProject(db,source,"form","Synthetic");assert(result&&result->complete());
-    imported=nativeImportConditionalReference(db,bytes);assert(!imported.inserted&&count()==2);
+    const auto previousBytes=QJsonDocument(packet(QJsonArray{numeric,unavailable})).toJson();
+    imported=nativeImportConditionalReference(db,previousBytes);assert(imported.inserted&&!imported.supplemented&&count()==2);
+    result=nativeConditionalReferenceFromProject(db,source,"form","Synthetic");assert(result&&!result->complete()&&result->supported.size()==1);
     auto conflictingRule=baseRule;conflictingRule["fore_color"]=123;auto conflicting=numeric;conflicting["rules"]=QJsonArray{conflictingRule};
     bool rejected=false;try{(void)nativeImportConditionalReference(db,QJsonDocument(packet(QJsonArray{conflicting,text})).toJson());}catch(const std::exception&){rejected=true;}
     assert(rejected&&count()==2);
+    auto wrongArchive=full;wrongArchive["handoff_sha256"]=QString(64,'c');
+    rejected=false;try{(void)nativeImportConditionalReference(db,QJsonDocument(wrongArchive).toJson());}catch(const std::exception&){rejected=true;}assert(rejected&&count()==2);
+    assert(db.transaction());imported=nativeImportConditionalReference(db,bytes);assert(imported.inserted&&imported.supplemented&&imported.observedControls==2&&count()==3);
+    result=nativeConditionalReferenceFromProject(db,source,"form","Synthetic");assert(result&&result->complete());
+    assert(db.rollback()&&count()==2);result=nativeConditionalReferenceFromProject(db,source,"form","Synthetic");assert(result&&!result->complete());
+    imported=nativeImportConditionalReference(db,bytes);assert(imported.inserted&&imported.supplemented&&count()==3);
+    assert(q.exec("SELECT source_bytes FROM _la_access_artifacts WHERE kind='conditional_reference_history'")&&q.next()&&q.value(0).toByteArray()==previousBytes&&!q.next());q.finish();
+    result=nativeConditionalReferenceFromProject(db,source,"form","Synthetic");assert(result&&result->complete());
+    imported=nativeImportConditionalReference(db,bytes);assert(!imported.inserted&&!imported.supplemented&&count()==3);
+    rejected=false;try{(void)nativeImportConditionalReference(db,previousBytes);}catch(const std::exception&){rejected=true;}assert(rejected&&count()==3);
+    rejected=false;try{(void)nativeImportConditionalReference(db,QJsonDocument(packet(QJsonArray{conflicting,text})).toJson());}catch(const std::exception&){rejected=true;}
+    assert(rejected&&count()==3);
     result=nativeConditionalReferenceFromProject(db,source,"form","Synthetic");assert(result&&result->complete()&&result->supported["amount"].front().style.foreColor==255);
     assert(!nativeConditionalReferenceFromProject(db,source+"\n","form","Synthetic")&&!nativeConditionalReferenceFromProject(db,source,"report","Synthetic"));
     assert(q.exec("SELECT source_bytes FROM _la_access_artifacts WHERE kind='form'")&&q.next()&&q.value(0).toByteArray()==source&&!q.next());q.finish();

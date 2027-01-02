@@ -173,12 +173,57 @@ inline std::optional<NativeConditionalEvidence> nativeConditionalReferenceForObj
     } catch(const std::exception&){return {};}
 }
 
-// Store one immutable, design-only packet against existing exact source
-// artifacts. A savepoint protects an enclosing DAO/SQLite transaction.
-// No form/report source, data rows, or base catalog entries are replaced.
+// A retry can add previously unread observations, but cannot reinterpret
+// an already read rule or replace the source/object/control identity.
+inline bool nativeConditionalReferenceStrictSupplement(const QJsonObject& prior,const QJsonObject& next) {
+    for(const auto* key:{"format","source_sha256","handoff_sha256","access_version","view","records_read","vba_requested"})
+        if(prior.value(key)!=next.value(key))return false;
+    const auto indexObjects=[](const QJsonObject& packet){
+        QMap<QString,QJsonObject> result;
+        for(const auto& item:packet.value("objects").toArray()){
+            const auto o=item.toObject();const auto key=o.value("kind").toString()+QChar(0)+o.value("name").toString();
+            if(result.contains(key)||o.value("status").toString()!="inspected")return QMap<QString,QJsonObject>{};
+            result.insert(key,o);
+        }
+        return result;
+    };
+    const auto indexControls=[](const QJsonObject& object){
+        QMap<QString,QJsonObject> result;
+        for(const auto& item:object.value("controls").toArray()){
+            const auto c=item.toObject();const auto name=c.value("control").toString();
+            if(name.isEmpty()||result.contains(name))return QMap<QString,QJsonObject>{};
+            result.insert(name,c);
+        }
+        return result;
+    };
+    const auto previous=indexObjects(prior),incoming=indexObjects(next);
+    if(previous.isEmpty()||previous.keys()!=incoming.keys())return false;
+    bool added=false;
+    for(auto at=previous.cbegin();at!=previous.cend();++at){
+        const auto candidate=incoming.value(at.key());
+        if(at->value("source_sha256")!=candidate.value("source_sha256"))return false;
+        const auto old=indexControls(*at),fresh=indexControls(candidate);
+        if(old.isEmpty()||old.keys()!=fresh.keys())return false;
+        for(auto c=old.cbegin();c!=old.cend();++c){
+            const auto observed=fresh.value(c.key());const auto before=c->value("status").toString(),after=observed.value("status").toString();
+            if(before=="read"||before=="read_empty"){
+                if(before!=after||c->value("count")!=observed.value("count")||c->value("rules")!=observed.value("rules"))return false;
+            }else if(before=="unavailable"){
+                if(after=="read"||after=="read_empty")added=true;
+                else if(after!="unavailable")return false;
+            }else return false;
+        }
+    }
+    return added;
+}
+
+// Store one current, exact design-only packet against existing source
+// artifacts. A strict superset may archive the former packet atomically.
+// A savepoint protects an enclosing DAO/SQLite transaction; no form/report
+// source, data rows, or base catalog entries are replaced.
 struct NativeConditionalImport {
     int objects{},observedControls{};
-    bool inserted{};
+    bool inserted{},supplemented{};
 };
 inline NativeConditionalImport nativeImportConditionalReference(QSqlDatabase db,const QByteArray& evidence) {
     using namespace conditionalReference;
@@ -192,6 +237,7 @@ inline NativeConditionalImport nativeImportConditionalReference(QSqlDatabase db,
     if(!command.exec("SAVEPOINT "+savepoint))throw std::runtime_error("Could not begin conditional reference import");
     try{
         NativeConditionalImport result;QString filename;
+        QMap<QString,QByteArray> exactSources;
         for(const auto& item:objects){
             require(item.isObject());const auto obj=item.toObject();
             const auto kind=string(obj.value("kind"),16),name=string(obj.value("name"),1024);
@@ -204,7 +250,8 @@ inline NativeConditionalImport nativeImportConditionalReference(QSqlDatabase db,
             const auto sourceFilename=source.value(0).toString();const auto bytes=source.value(1).toByteArray();
             require(!source.next()&&!source.lastError().isValid()&&!sourceFilename.isEmpty());
             if(filename.isEmpty())filename=sourceFilename;else require(filename==sourceFilename);
-            require(nativeConditionalReferenceForObject(evidence,bytes,origin,kind,name).has_value());++result.objects;
+            require(nativeConditionalReferenceForObject(evidence,bytes,origin,kind,name).has_value());
+            const auto key=kind+QChar(0)+name;require(!exactSources.contains(key));exactSources.insert(key,bytes);++result.objects;
             if(obj.value("status").toString()=="inspected")for(const auto& control:obj.value("controls").toArray())
                 if(control.toObject().value("status").toString()=="read")++result.observedControls;
         }
@@ -213,11 +260,28 @@ inline NativeConditionalImport nativeImportConditionalReference(QSqlDatabase db,
         require(existing.prepare("SELECT status,format,source_bytes FROM main._la_access_artifacts "
             "WHERE source_sha256=? COLLATE NOCASE AND kind='conditional_reference' AND name='Access 11 conditional formats' LIMIT 2"));
         existing.addBindValue(origin);require(existing.exec());
+        bool insertCurrent=true;
         if(existing.next()){
-            require(existing.value(0).toString()=="metadata_only"&&existing.value(1).toString()=="access-conditional-design-metadata"&&existing.value(2).toByteArray()==evidence);
+            require(existing.value(0).toString()=="metadata_only"&&existing.value(1).toString()=="access-conditional-design-metadata");
+            const auto priorBytes=existing.value(2).toByteArray();
             require(!existing.next()&&!existing.lastError().isValid());existing.finish();
-        }else{
-            require(!existing.lastError().isValid());existing.finish();
+            if(priorBytes==evidence)insertCurrent=false;
+            else{
+                QJsonParseError oldError;const auto oldJson=QJsonDocument::fromJson(priorBytes,&oldError);
+                require(oldError.error==QJsonParseError::NoError&&oldJson.isObject());
+                const auto oldPayload=oldJson.object();require(nativeConditionalReferenceStrictSupplement(oldPayload,payload));
+                for(const auto& item:oldPayload.value("objects").toArray()){
+                    const auto prior=item.toObject();const auto kind=prior.value("kind").toString(),name=prior.value("name").toString();
+                    require(nativeConditionalReferenceForObject(priorBytes,exactSources.value(kind+QChar(0)+name),origin,kind,name).has_value());
+                }
+                const auto priorDigest=QString::fromLatin1(QCryptographicHash::hash(priorBytes,QCryptographicHash::Sha256).toHex());
+                QSqlQuery archive(db);require(archive.prepare("UPDATE main._la_access_artifacts SET kind='conditional_reference_history',name=? "
+                    "WHERE source_sha256=? COLLATE NOCASE AND kind='conditional_reference' AND name='Access 11 conditional formats' AND source_bytes=?"));
+                archive.addBindValue("Access 11 conditional formats ("+priorDigest+")");archive.addBindValue(origin);archive.addBindValue(priorBytes);
+                require(archive.exec()&&archive.numRowsAffected()==1);result.supplemented=true;
+            }
+        }else{require(!existing.lastError().isValid());existing.finish();}
+        if(insertCurrent){
             QSqlQuery insert(db);require(insert.prepare("INSERT INTO main._la_access_artifacts "
                 "(source_sha256,source_filename,kind,name,status,format,detail,source_bytes) VALUES "
                 "(?,?,'conditional_reference','Access 11 conditional formats','metadata_only','access-conditional-design-metadata','Verified exact design-only reference',?)"));
