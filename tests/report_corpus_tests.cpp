@@ -1715,6 +1715,15 @@ void verifyOriginalDirectFormParameter(QSqlDatabase db,AccessFormPreview* liveFo
         control->assign("Value",VbaValue::string(value.toStdString()));
         assert(control->member("Value",{}).asText()==value.toStdString());
     };
+    const auto compareRecoveredLive=[&](const std::string& sql,int expectedCount){
+        if(!liveForm)return;
+        const auto source=QString::fromStdString(sql);const auto visual=nativeQueryDesignFromSql(db,source);assert(visual);
+        const auto original=executeAccessQueryPlan(db,compileAccessQuery(source),{}),recovered=executeAccessQueryPlan(db,compileAccessQuery(visual->sql),{});
+        assert(expectedCount>0&&original.rows.size()==expectedCount&&original.columns==recovered.columns&&original.columnTypes==recovered.columnTypes&&original.rows.size()==recovered.rows.size());
+        const auto digest=[](const auto& rows){QList<QByteArray> values;for(const auto& row:rows){QByteArray bytes;QDataStream stream(&bytes,QIODevice::WriteOnly);stream<<row;values.append(QCryptographicHash::hash(bytes,QCryptographicHash::Sha256));}std::sort(values.begin(),values.end());return values;};
+        assert(digest(original.rows)==digest(recovered.rows));
+        std::cout<<"Original live form query recovered: "<<expectedCount<<" exact typed rows matched\n";
+    };
     auto database=makeDaoDatabase(db);
     auto def=database->member("QueryDefs",{VbaValue::string("qry tblArtikel fuer Kassa")}).object;
     const auto originalSql=def->member("SQL",{}).asText();
@@ -1737,6 +1746,7 @@ void verifyOriginalDirectFormParameter(QSqlDatabase db,AccessFormPreview* liveFo
         q.bindValue(":v",value);assert(q.exec());while(q.next())expected.insert(q.value(0).toLongLong(),q.value(1).toInt());q.finish();
         assert(!expected.isEmpty());
         supply(parameter,"Andere",value);
+        compareRecoveredLive(originalSql,expected.size());
         auto rs=def->member("OpenRecordset",{VbaValue::integer(4)}).object;
         while(!rs->member("EOF",{}).truthy()) {
             const auto key=static_cast<qlonglong>(rs->item("ArtikelNr").asNumber());
@@ -1790,6 +1800,7 @@ void verifyOriginalDirectFormParameter(QSqlDatabase db,AccessFormPreview* liveFo
         q.finish();assert(!physical.isEmpty());
         for(const auto& pair:std::array<std::pair<std::shared_ptr<VbaObject>,std::shared_ptr<VbaObject>>,2>{{{button,buttonParam},{buttonChild,buttonChildParam}}}) {
             supply(pair.second,"SFGF",value);
+            if(pair.first==button)compareRecoveredLive(buttonSql,physical.size());
             auto rs=pair.first->member("OpenRecordset",{VbaValue::integer(4)}).object;
             auto fields=rs->member("Fields",{}).object;assert(fields->member("Count",{}).asNumber()==buttonFields.size());
             for(int i=0;i<buttonFields.size();++i)assert(fields->member("Item",{VbaValue::integer(i)}).object->member("Name",{}).asText()==buttonFields[i].toStdString());

@@ -1,3 +1,4 @@
+#include "jet_sql_functions.hpp"
 #include <QScopeGuard>
 #include <cmath>
 #include <QTemporaryDir>
@@ -3657,7 +3658,7 @@ void testNativeQueryCalculatedReverse(MainWindow& window,QSqlDatabase db) {
         "SELECT reverse_calc_join.id, Rückgabe.Betrag*2 AS Wert FROM Rückgabe RIGHT JOIN reverse_calc_join ON Rückgabe.id=reverse_calc_join.id",
         "SELECT Betrag*2 FROM Rückgabe",
         "SELECT id,Now() AS Uhr FROM Rückgabe",
-        "SELECT id,[Forms]![Any]![Value] AS Feld FROM Rückgabe",
+        "SELECT id,[Forms]![Any]![Value].Tag AS Feld FROM Rückgabe",
         "SELECT id, (SELECT Betrag FROM Rückgabe) AS Wert FROM Rückgabe",
         "SELECT Kategorie, Betrag*2 AS Wert FROM Rückgabe GROUP BY Kategorie,Betrag",
         "SELECT Betrag*2 AS Wert FROM Rückgabe ORDER BY Wert",
@@ -4073,7 +4074,7 @@ void testNativeQueryCalendarDateReverse(MainWindow& window,QSqlDatabase db) {
     if(dateBefore==dateAfter)assert(before.rows==after.rows);
     for(const auto& rows:{before.rows,after.rows}){assert(rows[0][1].toString()=="A"&&rows[0][2].toDouble()==30&&rows[1][2].toDouble()==5);for(const auto& row:rows){const auto date=QDate::fromString(row[0].toString().left(10),Qt::ISODate);assert(date==dateBefore||date==dateAfter);}}
     assert(accessVisualQueryScalarExpression("Date()")=="Date()");
-    for(const auto* expression:{"Date(1)","Now()","Time()","Timer()","Rnd()","FileLen('x')","[Forms]![Any]![Value]"}){
+    for(const auto* expression:{"Date(1)","Now()","Time()","Timer()","Rnd()","FileLen('x')","[Forms]![Any]![Value].Tag"}){
         bool refused=false;try{(void)accessVisualQueryScalarExpression(expression);}catch(const VbaRuntimeError&){refused=true;}assert(refused);
     }
     bool unchangedDefault=false;try{(void)accessScalarDomainExpression("Date()",true);}catch(const VbaRuntimeError&){unchangedDefault=true;}assert(unchangedDefault);
@@ -4196,6 +4197,37 @@ void testNativeQueryNestedRightReverse(MainWindow& window,QSqlDatabase db) {
     assert(window.deleteDatabaseObject(1,name).value("error").toInt()==0);assert(sql.exec("DROP TABLE reverse_outer_a"));assert(sql.exec("DROP TABLE reverse_outer_b"));assert(sql.exec("DROP TABLE reverse_outer_c"));assert(sql.exec("DROP TABLE reverse_outer_d"));
 }
 
+void testNativeQueryDirectFormValuesReverse(MainWindow& window,QSqlDatabase db) {
+    using namespace linaccess;
+    QSqlQuery sql(db);assert(sql.exec("CREATE TABLE reverse_live(id INTEGER PRIMARY KEY,alt INTEGER,amount INTEGER)"));
+    assert(sql.exec("INSERT INTO reverse_live VALUES(1,10,5),(2,20,7),(3,2,9)"));sql.finish();
+    int calls=0;setJetSqlObjectResolver(db,[&](std::string_view collection,std::string_view form,std::string_view field){
+        assert(collection=="forms"&&form=="ReverseInput"&&field=="Choice");++calls;return VbaValue::integer(2);
+    });
+    const QString original="SELECT id,IIf([Formulare]![ReverseInput]![Choice]=id,1,0) AS matched FROM reverse_live WHERE (id=[Formulare]![ReverseInput]![Choice]) OR (alt=[Formulare]![ReverseInput]![Choice]) ORDER BY id;";
+    const auto recovered=nativeQueryDesignFromSql(db,original);assert(recovered&&calls==0);
+    const auto fields=recovered->state.value("fields").toArray();assert(fields.size()==3&&fields[1].toObject().value("expression").toString()=="IIf([Formulare]![ReverseInput]![Choice]=id,1,0)");
+    assert(fields[0].toObject().value("criteria").toString()=="= [Formulare]![ReverseInput]![Choice]"&&fields[2].toObject().value("or_criteria").toArray()[0].toString()=="= [Formulare]![ReverseInput]![Choice]");
+    const auto before=executeAccessQueryPlan(db,compileAccessQuery(original),{}),after=executeAccessQueryPlan(db,compileAccessQuery(recovered->sql),{});
+    assert(calls>0&&before.columns==after.columns&&before.columnTypes==after.columnTypes&&before.rows==after.rows&&after.rows.size()==2);
+    assert(after.rows[0][0].toInt()==2&&after.rows[0][1].toInt()==1&&after.rows[1][0].toInt()==3&&after.rows[1][1].toInt()==0);
+    for(const auto* expression:{"[Forms]![Any]![Value].Tag","[Forms]![Any]![Value]![Nested]","[Reports]![Any]![Value]","[Application].Name"}){
+        bool refused=false;try{(void)accessVisualQueryScalarExpression(expression);}catch(const VbaRuntimeError&){refused=true;}assert(refused);
+    }
+    bool unchangedDefault=false;try{(void)accessScalarDomainExpression("[Forms]![Any]![Value]",true);}catch(const VbaRuntimeError&){unchangedDefault=true;}assert(unchangedDefault);
+    const int reads=calls;
+    QTimer::singleShot(0,&window,[&]{
+        auto* dialog=qobject_cast<QDialog*>(QApplication::activeModalWidget());assert(dialog&&dialog->objectName()=="native-query-builder");
+        auto* grid=dialog->findChild<QTableWidget*>("native-query-builder-fields");assert(grid&&grid->rowCount()==4&&grid->columnCount()==6);
+        assert(grid->item(0,4)->text()=="= [Formulare]![ReverseInput]![Choice]"&&grid->item(2,5)->text()=="= [Formulare]![ReverseInput]![Choice]");
+        grid->item(0,4)->setText(">= [Formulare]![ReverseInput]![Choice]");
+        auto* apply=dialog->findChild<QPushButton*>("native-query-builder-apply");assert(apply&&apply->isEnabled()&&calls==reads);apply->click();
+    });
+    const auto edited=editNativeQueryDesign(&window,db,recovered->state,[]{},true,true,original);assert(edited&&edited->sql!=original&&calls==reads);
+    const auto changed=executeAccessQueryPlan(db,compileAccessQuery(edited->sql),{});assert(calls>reads&&changed.rows.size()==2&&changed.rows[0][0].toInt()==2&&changed.rows[1][0].toInt()==3);
+    setJetSqlObjectResolver(db,{});assert(sql.exec("DROP TABLE reverse_live"));
+}
+
 void testNativeProjectGuiExtensions(MainWindow& window,QSqlDatabase db,const std::function<void(const char*)>& phase) {
     testNativeFocusedRequery(window,db);
     testNativeDataFieldFocus(window,db);
@@ -4222,6 +4254,7 @@ void testNativeProjectGuiExtensions(MainWindow& window,QSqlDatabase db,const std
     testNativeQueryCalendarDateReverse(window,db);phase("native calendar date expression reverse");
     testNativeQueryCalculatedCriterionReverse(window,db);phase("native calculated field criteria reverse");
     testNativeQueryNestedRightReverse(window,db);phase("native nested right orientation reverse");
+    testNativeQueryDirectFormValuesReverse(window,db);phase("native direct form control SQL reverse");
     testNativePhysicalDefaultKeys(window,db);
     testNativeActivePhysicalDefaultKeys(window,db);
     testNativeJoinedQueryDatasheet(window,db);phase("native joined query editable datasheet");

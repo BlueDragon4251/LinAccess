@@ -338,9 +338,9 @@ private:
         const auto start=tokens_[scalarFirst].start,end=tokens_[scalarLast].end;
         const auto scalar=sql_.mid(start,end-start).trimmed();
         if(scalar.isEmpty()||scalar.size()>4096)throw ReverseReject{};
-        // Identical documented expression validator used by manually
-        // authored calculated grid rows; no live objects or external values
-        // or nested aggregate expressions.
+        // The same validator as manually authored calculated rows: bounded
+        // scalar functions, Date() and direct form control values only.
+        // No arbitrary object access, external values or nested aggregates.
         (void)accessVisualQueryScalarExpression(scalar);
         return {{},mode,scalar};
     }
@@ -368,8 +368,16 @@ private:
         catch(const ReverseReject&){pos_=before;}
         scanScalar(end);if(pos_==before||!end())throw ReverseReject{};return scalarSpan(before,true);
     }
-    QString literal(){
+    QString literal(bool allowDirectForm=false){
         int depth=0;while(symbol("("))if(++depth>8)throw ReverseReject{};
+        const auto before=pos_;
+        if(allowDirectForm&&before<tokens_.size()&&(tokens_[before].kind==ReverseToken::Word||tokens_[before].kind==ReverseToken::Identifier)&&
+           QSet<QString>{"forms","formulare"}.contains(tokens_[before].text.toCaseFolded())){
+            ++pos_;requireSymbol("!");(void)identifier();requireSymbol("!");(void)identifier();
+            if(atSymbol(".")||atSymbol("!")||atSymbol("("))throw ReverseReject{};
+            const auto start=tokens_[before].start,end=tokens_[pos_-1].end;while(depth--)requireSymbol(")");
+            return sql_.mid(start,end-start);
+        }
         const auto token=take();
         if(token.kind!=ReverseToken::Number&&token.kind!=ReverseToken::Literal&&(token.kind!=ReverseToken::Word||(token.text.compare("True",Qt::CaseInsensitive)!=0&&token.text.compare("False",Qt::CaseInsensitive)!=0)))throw ReverseReject{};
         while(depth--)requireSymbol(")");return token.raw;
@@ -404,7 +412,7 @@ private:
             // not a Boolean negation of the field before the comparison.
             const auto op=take();const QMap<QString,QString> complement{{"=","<>"},{"<>","="},{"<",">="},{">","<="},{"<=",">"},{">=","<"}};
             if(op.kind!=ReverseToken::Symbol||!complement.contains(op.text))throw ReverseReject{};
-            criterion.tail=complement.value(op.text)+' '+literal();return criterion;
+            criterion.tail=complement.value(op.text)+' '+literal(true);return criterion;
         }
         if(word("IS")){const bool negated=word("NOT");requireWord("NULL");criterion.tail=negated?"IS NOT NULL":"IS NULL";return criterion;}
         if(word("BETWEEN")){const auto low=literal();requireWord("AND");criterion.tail="BETWEEN "+low+" AND "+literal();return criterion;}
@@ -417,7 +425,7 @@ private:
         if(negative){requireWord("LIKE");criterion.tail="NOT LIKE ";}
         else if(word("LIKE"))criterion.tail="LIKE ";
         else{const auto op=take();if(op.kind!=ReverseToken::Symbol||!QSet<QString>{"=","<>","<",">","<=",">="}.contains(op.text))throw ReverseReject{};criterion.tail=op.text+' ';}
-        criterion.tail+=literal();return criterion;
+        criterion.tail+=literal(true);return criterion;
     }
     ReverseGroups term(int depth,bool allowAggregate){
         if(depth>8)throw ReverseReject{};

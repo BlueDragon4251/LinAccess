@@ -5264,7 +5264,7 @@ QString accessPhysicalTableWhereClause(QSqlDatabase db,const QString& table,
     return checkedFilterPredicate(compileCurrencyQuery("SELECT 1 FROM [__la_filter_source] WHERE ("+value+")",fields));
 }
 
-static QString validatedScalarDomainExpression(const QString& expression,bool deterministicOnly,bool allowLocalDate) {
+static QString validatedScalarDomainExpression(const QString& expression,bool deterministicOnly,bool allowVisualContext) {
     const auto value=expression.trimmed();if(value.isEmpty()) throw VbaRuntimeError(5,"Empty domain expression");
     (void)accessWhereClause(value);
     const auto tokens=tokenize(value);int depth=0;
@@ -5273,10 +5273,18 @@ static QString validatedScalarDomainExpression(const QString& expression,bool de
     const QSet<QString> aggregates{"sum","count","avg","min","max","first","last","var","stdev","varp","stdevp"};
     for(qsizetype i=0;i<tokens.size();++i) {
         const auto& token=tokens[i];
-        // The visual query design may use the actual calendar date, but only
-        // the intrinsic zero-argument Date() call. Other clock/random/file
-        // values and live object references retain their existing restrictions.
-        const bool localDate=allowLocalDate&&token.kind==Token::Word&&token.value.compare("date",Qt::CaseInsensitive)==0&&
+        const auto name=[](const Token& value){return value.kind==Token::Word||value.kind==Token::Identifier;};
+        // Only a direct form control value is an allowed visual SQL
+        // context reference. No properties, nested objects, methods,
+        // reports, application/screen objects or implicit evaluation.
+        if(allowVisualContext&&name(token)&&QSet<QString>{"forms","formulare"}.contains(token.value.toCaseFolded())&&
+           i+4<tokens.size()&&symbol(tokens[i+1],"!")&&name(tokens[i+2])&&symbol(tokens[i+3],"!")&&name(tokens[i+4])){
+            if((i>0&&(symbol(tokens[i-1],".")||symbol(tokens[i-1],"!")))||
+               (i+5<tokens.size()&&(symbol(tokens[i+5],".")||symbol(tokens[i+5],"!")||symbol(tokens[i+5],"("))))throw VbaRuntimeError(3251,"Only direct form control values are supported in visual calculated fields");
+            i+=4;continue;
+        }
+        // Date() remains the only visual clock function.
+        const bool localDate=allowVisualContext&&token.kind==Token::Word&&token.value.compare("date",Qt::CaseInsensitive)==0&&
             i+2<tokens.size()&&symbol(tokens[i+1],"(")&&symbol(tokens[i+2],")");
         if(deterministicOnly) {
             const auto name=token.value.toCaseFolded();

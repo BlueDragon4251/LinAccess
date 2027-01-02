@@ -726,3 +726,34 @@ typed serialized row digest for original versus reconstructed SQL. The
 original park/restore and source-row rollback assertions remain intact.
 This comparison is now retained in the existing exact Kassa corpus test,
 not a new mock or new test catalogue entry.
+
+### Direct Forms control values
+
+Access 2003 query expressions can use actual form control values, distinct
+from declared prompt parameters. This visual path now preserves exactly
+Forms!form!control or Formulare!form!control in calculated scalar fields and
+comparison criteria. Nested object access, property/method calls, report
+objects and external/runtime callbacks remain rejected by this bounded
+validator. Other domain-expression consumers retain their prior restrictions.
+Preparation and visual Apply do not read form controls; execution uses
+the existing native form object value resolver.
+
+A real native design test uses a counted, isolated resolver to verify zero
+design-time reads, then executes original, reconstructed and edited SQL.
+More importantly, the exact original Kassa corpus checks two actual EAN
+values and two actual cash-flow button values assigned through the original
+open form's controls. The original and reconstructed qry tblArtikel fuer Kassa
+and tblSchaltflaecheGeldflussBuchung return identical columns, typed row
+multisets and independently checked result counts for all four live inputs
+(5,597 total rows across those four comparisons). The exact original form
+and source rows remain unchanged; this permanent check is in the existing
+original Kassa suite.
+
+The initial read-only comparison with no form open now accepts 75 of 98
+original query artifacts: 69 identical typed row multisets (222,179 rows),
+six matching unavailable parameter/context errors (3061), no accepted
+mismatches. The three newly recoverable definitions are
+qry tblArtikel fuer Kassa, tblSchaltflaecheGeldflussBuchung, and
+qryReNrSearchPrint. The last receipt-search query has not received a
+successful live-form result comparison here; printing and actual daily
+closure remain separate acceptance dependencies.
