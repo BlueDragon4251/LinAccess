@@ -3857,6 +3857,25 @@ void verifyOriginalQualifiedLogonProjection(QSqlDatabase db) {
     std::cout<<"Original qualified logon parent and child: two exact typed rows and independently matched projected columns verified\n";
 }
 
+void verifyOriginalJoinedUpdateDesign(QSqlDatabase db) {
+    using namespace linaccess;
+    // The pinned physical source has ambiguous timestamp matches. This
+    // compares the existing native guard for original and reconstructed
+    // SQL on a disposable copy, not a claimed Access 2003 conflict oracle.
+    const auto before=cashRowDigest(db);QSqlQuery proof(db);
+    assert(proof.exec("SELECT count(*) FROM (SELECT d.rowid FROM tblRechnungenDetails d JOIN tblRechnungskopf h ON d.Datum=h.Datum GROUP BY d.rowid HAVING count(DISTINCT h.ReNr)>1)")&&proof.next());
+    const auto conflicts=proof.value(0).toInt();proof.finish();assert(conflicts==76);
+    const auto source=accessQuerySource(db,"ReKopfReNrAKTUALReDetReNr");const auto visual=nativeQueryDesignFromSql(db,source);assert(visual&&cashRowDigest(db)==before);
+    const auto test=[&](const QString& sql){
+        assert(db.transaction());int error=0;std::string explanation;
+        try{makeDaoDatabase(db)->member("Execute",{VbaValue::string(sql.toStdString()),VbaValue::integer(128)});}catch(const VbaRuntimeError& e){error=e.number;explanation=e.what();}
+        assert(cashRowDigest(db)==before&&db.rollback()&&cashRowDigest(db)==before);
+        return std::make_pair(error,explanation);
+    };
+    const auto a=test(source),b=test(visual->sql);assert(a==b&&a.first==3251&&a.second=="Joined UPDATE has conflicting source values for one target");
+    std::cout<<"Original joined update reconstruction: "<<conflicts<<" conflicting targets independently counted; both native refusals and unchanged rows verified\n";
+}
+
 void testCashFloatOnly(const QDir& directory,const QJsonArray& objects,const QString& mdb) {
     // Exact user-selected Access 11 handoff. Keep this independent of the
     // historical corpus's snapshot-specific state and expected row counts.
@@ -3876,7 +3895,7 @@ void testCashFloatOnly(const QDir& directory,const QJsonArray& objects,const QSt
         assert(query.prepare("INSERT INTO _la_access_artifacts(kind,name,source_bytes,status,format,source_sha256) VALUES(?,?,?,?,?,?)"));query.addBindValue(kind);query.addBindValue(name);query.addBindValue(bytes);query.addBindValue(artifact["status"].toString());query.addBindValue(artifact["format"].toString());query.addBindValue(QString::fromLatin1(expected));assert(query.exec());query.finish();
     }
     assert(!definition.isEmpty()&&!code.isEmpty()&&linaccess::installAccessQueryViews(db)>0);
-    const auto original=cashRowDigest(db);verifyOriginalQualifiedLogonProjection(db);assert(cashRowDigest(db)==original);verifyOriginalJournalFocus(db,directory,objects);assert(cashRowDigest(db)==original);verifyOriginalEmbeddedJournalFocus(db,directory,objects);assert(cashRowDigest(db)==original);verifyOriginalQualifiedMissingProjection(db);verifyOriginalMissingSavedProjection(db);verifyOriginalCompoundMissingProjection(db);verifyOriginalDirectFormParameter(db);assert(cashRowDigest(db)==original);assert(db.transaction());
+    const auto original=cashRowDigest(db);verifyOriginalJoinedUpdateDesign(db);assert(cashRowDigest(db)==original);verifyOriginalQualifiedLogonProjection(db);assert(cashRowDigest(db)==original);verifyOriginalJournalFocus(db,directory,objects);assert(cashRowDigest(db)==original);verifyOriginalEmbeddedJournalFocus(db,directory,objects);assert(cashRowDigest(db)==original);verifyOriginalQualifiedMissingProjection(db);verifyOriginalMissingSavedProjection(db);verifyOriginalCompoundMissingProjection(db);verifyOriginalDirectFormParameter(db);assert(cashRowDigest(db)==original);assert(db.transaction());
     {
         QMainWindow window;auto* toolbar=window.addToolBar("Project");toolbar->addAction("Test command");toolbar->setEnabled(false);auto* menu=window.menuBar();menu->addMenu("Project")->addAction(toolbar->actions().first());menu->setEnabled(false);
         AccessFormPreview form(formName,definition,code,db,&window);form.show();QApplication::setActiveWindow(&form);QApplication::processEvents();

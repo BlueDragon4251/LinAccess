@@ -3,6 +3,7 @@
 #include "native_query_action.hpp"
 #include <QSqlQuery>
 #include <QSqlError>
+#include <QSqlRecord>
 #include <QSpinBox>
 #include <limits>
 #include <algorithm>
@@ -99,6 +100,65 @@ bool groupedScalar(const QString& expression,const QSet<QString>& previousAliase
         }
     }
     return !expression.trimmed().isEmpty();
+}
+struct JoinedUpdateContext {QString target,source,targetKey,sourceKey;};
+std::optional<JoinedUpdateContext> joinedUpdateContext(QSqlDatabase db,const QJsonObject& design){
+    if(design.value("totals").toBool()||design.value("distinct").toBool()||design.value("distinctRow").toBool()||design.value("top").toInt()!=0||design.value("topPercent").toBool()||!design.value("parameters").toArray().isEmpty())return {};
+    const auto joins=design.value("joins").toArray();if(joins.size()!=1)return {};
+    const auto join=joins.first().toObject();if(join.value("kind").toString()!="INNER"||!join.value("alias").toString().isEmpty())return {};
+    const auto conditions=join.value("conditions").toArray();if(conditions.size()!=1)return {};
+    const auto condition=conditions.first().toObject();const auto target=design.value("table").toString(),source=join.value("table").toString();
+    if(target.isEmpty()||source.isEmpty()||target.compare(source,Qt::CaseInsensitive)==0||condition.value("left_table").toString()!=target||condition.value("operator").toString()!="=")return {};
+    for(const auto& row:design.value("fields").toArray()){
+        const auto item=row.toObject();if(item.value("sort").toInt()!=0||!item.value("criteria").toString().trimmed().isEmpty())return {};
+        for(const auto& alt:item.value("or_criteria").toArray())if(!alt.toString().trimmed().isEmpty())return {};
+    }
+    const auto physical=[&](const QString& name){
+        QSqlQuery q(db);q.prepare("SELECT sql FROM main.sqlite_schema WHERE type='table' AND name=? COLLATE NOCASE AND NOT EXISTS(SELECT 1 FROM temp.sqlite_schema WHERE name=? COLLATE NOCASE)");
+        q.addBindValue(name);q.addBindValue(name);return q.exec()&&q.next()&&!q.value(0).toString().trimmed().startsWith("CREATE VIRTUAL",Qt::CaseInsensitive);
+    };
+    if(!physical(target)||!physical(source))return {};
+    const auto targetKey=condition.value("left_field").toString(),sourceKey=condition.value("right_field").toString();
+    return JoinedUpdateContext{target,source,targetKey,sourceKey};
+}
+QString joinedUpdateDirectType(QSqlDatabase db,const QString& table,const QString& field){
+    const auto physical=db.record(table);int matches=0;for(int i=0;i<physical.count();++i)if(physical.fieldName(i).compare(field,Qt::CaseInsensitive)==0)++matches;
+    if(matches!=1)throw VbaRuntimeError(3251,"Direktes physisches Aktualisierungsfeld fehlt.");
+    QVector<QString> types;const auto columns=accessQueryColumns(db,compileAccessQuery("SELECT "+quoted(table)+'.'+quoted(field)+" FROM "+quoted(table)),&types);
+    if(columns.size()!=1||types.size()!=1)throw VbaRuntimeError(3251,"Direktes Aktualisierungsfeld nicht nachweisbar.");
+    return types[0];
+}
+QString joinedUpdateSql(QSqlDatabase db,const JoinedUpdateContext& context,const QJsonObject& action){
+    const auto assignment=action.value("updates").toObject();if(assignment.size()!=1)throw VbaRuntimeError(3251,"Verknüpfte Aktualisierung benötigt genau ein direktes Zielfeld.");
+    const auto targetField=assignment.constBegin().key(),expression=assignment.constBegin().value().toString().trimmed();
+    // Exactly one qualified physical source field, no arbitrary expression
+    // or operator. The existing DAO joined-update path remains responsible
+    // for the actual atomic write and conflicting source values.
+    static const QRegularExpression direct(R"field(^\s*(\[(?:[^\]]|\]\])+\]|[\p{L}_][\p{L}\p{M}\p{N}_]*)\s*\.\s*(\[(?:[^\]]|\]\])+\]|[\p{L}_][\p{L}\p{M}\p{N}_]*)\s*$)field");
+    const auto match=direct.match(expression);if(!match.hasMatch())throw VbaRuntimeError(3251,"Verknüpfte Aktualisierung benötigt ein direktes Quellenfeld.");
+    const auto unquote=[](QString text){return text.startsWith('[')?text.mid(1,text.size()-2).replace("]]","]"):text;};
+    if(unquote(match.captured(1)).compare(context.source,Qt::CaseInsensitive)!=0)throw VbaRuntimeError(3251,"Aktualisierungsfeld muss aus der verknüpften Tabelle stammen.");
+    const auto sourceField=unquote(match.captured(2));
+    const auto targetKeyType=joinedUpdateDirectType(db,context.target,context.targetKey),sourceKeyType=joinedUpdateDirectType(db,context.source,context.sourceKey);
+    static const QSet<QString> keys{"INTEGER","INT","INTEGER1","INTEGER2","INTEGER4","DATETIME"};
+    if(!keys.contains(targetKeyType)||targetKeyType!=sourceKeyType)throw VbaRuntimeError(3251,"Verknüpfte Aktualisierung benötigt gleichartige Ganzzahl- oder Datumsvergleiche.");
+    const auto targetType=joinedUpdateDirectType(db,context.target,targetField),sourceType=joinedUpdateDirectType(db,context.source,sourceField);
+    if(!keys.contains(targetType)||targetType!=sourceType)throw VbaRuntimeError(3251,"Beide direkten Aktualisierungsfelder benötigen denselben unterstützten Datentyp.");
+    const auto result="UPDATE "+quoted(context.target)+" INNER JOIN "+quoted(context.source)+" ON "+quoted(context.target)+'.'+quoted(context.targetKey)+" = "+quoted(context.source)+'.'+quoted(context.sourceKey)+" SET "+quoted(context.target)+'.'+quoted(targetField)+" = "+quoted(context.source)+'.'+quoted(sourceField);
+    const auto plan=compileAccessQuery(result);
+    if(plan.daoQueryType!=48||plan.updateTarget!=context.target||plan.updateSource.isEmpty()||plan.updateIdentity.isEmpty()||!plan.parameters.isEmpty())throw VbaRuntimeError(3251,"Verknüpfte Aktualisierung konnte nicht exakt vorbereitet werden.");
+    // The compiled action uses a symbolic row identity until execution.
+    // Prove the actual target table has a usable physical row identity,
+    // prepare only the corresponding SELECT, and never step an action.
+    const auto record=db.record(context.target);QString identity;
+    for(const auto* candidate:{"rowid","_rowid_","oid"}){
+        bool shadowed=false;for(int i=0;i<record.count();++i)shadowed|=record.fieldName(i).compare(candidate,Qt::CaseInsensitive)==0;
+        if(!shadowed){QSqlQuery probe(db);if(probe.prepare("SELECT "+quoted(context.target)+'.'+quoted(candidate)+" FROM "+quoted(context.target)+" LIMIT 0")){identity=candidate;break;}}
+    }
+    if(identity.isEmpty())throw VbaRuntimeError(3251,"Zeilenidentität der Zieltabelle fehlt.");
+    auto selection=plan.updateSource;const auto marker='"'+plan.updateIdentity+'"';if(!selection.contains(marker))throw VbaRuntimeError(3251,"Zeilenidentität der Aktualisierung fehlt.");
+    selection.replace(marker,'"'+identity+'"');QSqlQuery readOnly(db);if(!readOnly.prepare(selection))throw VbaRuntimeError(3251,"Leseprüfung der verknüpften Aktualisierung fehlgeschlagen.");
+    return result;
 }
 QString designSql(QSqlDatabase db,const QJsonObject& design) {
     const auto top=design.value("top").toInt();if(design.contains("top") && (!design.value("top").isDouble() || design.value("top").toDouble()!=top || top<0))throw VbaRuntimeError(5,"TOP benötigt eine nichtnegative ganze Zahl;0 bedeutet alle Datensätze.");
@@ -200,6 +260,10 @@ QString designSql(QSqlDatabase db,const QJsonObject& design) {
 
     if(design.contains("action") && !design.value("action").isObject())throw VbaRuntimeError(5,"Ungültige Aktionsmetadaten.");const auto action=design.value("action").toObject();const auto type=action.value("type").toString("select");QString into;
     if(type=="make_table")into=prefix+" INTO "+quoted(action.value("target").toString().trimmed())+sql.mid(prefix.size());
+    if(type=="update"&&!design.value("joins").toArray().isEmpty()){
+        const auto context=joinedUpdateContext(db,design);if(!context)throw VbaRuntimeError(3251,"Verknüpfte Aktualisierung benötigt eine einfache innere Ganzzahl- oder Datumsverknüpfung ohne Kriterien.");
+        return joinedUpdateSql(db,*context,action);
+    }
     const auto physicalSource=design.value("joins").toArray().isEmpty() && !totals && !distinct && !distinctRow && top==0 && sort.isEmpty() && db.tables(QSql::Tables).contains(table) ? table : QString{};const auto result=nativeQueryActionSql(db,action,header,sql,into,physicalSource,predicate);if(type!="select"){const auto plan=compileAccessQuery(result);if((type=="make_table" && plan.daoQueryType!=80) || (type=="append" && plan.daoQueryType!=64) || (type=="update" && plan.daoQueryType!=48) || (type=="delete" && plan.daoQueryType!=32))throw VbaRuntimeError(3251,"Aktionsabfrage konnte nicht als gewünschter Typ übersetzt werden.");QSqlQuery metadata(db);if(!metadata.prepare(plan.sql))throw VbaRuntimeError(3251,("Aktionsabfrage konnte nicht vorbereitet werden: "+metadata.lastError().databaseText()).toUtf8().toStdString());}
     return result;
 }
@@ -260,6 +324,13 @@ public:
         }
         (void)symbol(";");if(pos_!=tokens_.size())throw ReverseReject{};
     }
+    void parseJoinedUpdate(){
+        requireWord("UPDATE");if(pos_>=tokens_.size())throw ReverseReject{};const auto begin=tokens_[pos_].start;
+        sourceExpression(0);if(pos_>=tokens_.size())throw ReverseReject{};const auto end=tokens_[pos_].start;
+        updateFrom=sql_.mid(begin,end-begin).trimmed();requireWord("SET");updateField=reference(false);requireSymbol("=");updateValue=reference(false);
+        (void)symbol(";");if(pos_!=tokens_.size()||joins.size()!=1||joins.first().kind!="INNER"||!joins.first().alias.isEmpty()||updateField.table.compare(table,Qt::CaseInsensitive)!=0||updateValue.table.compare(joins.first().table,Qt::CaseInsensitive)!=0||!updateField.nestedLeaf.isEmpty()||!updateValue.nestedLeaf.isEmpty())throw ReverseReject{};
+    }
+    QString updateFrom;ReverseRef updateField,updateValue;
     QString table;QList<ReverseJoin> joins;QList<ReverseProjection> projection;ReverseGroups criteria,having;QList<ReverseExpression> grouping;QList<ReverseOrder> order;
     bool distinct{},distinctRow{},topPercent{},reordered{},outerReversed{};int top{};
     static bool fullyWrapped(const QList<ReverseToken>& tokens,qsizetype first,qsizetype last){
@@ -877,7 +948,20 @@ std::optional<NativeQueryDesign> reverseSelection(QSqlDatabase database,const QS
     catch(const std::exception&){return {};}
 }
  }
-std::optional<NativeQueryDesign> nativeQueryDesignFromSql(QSqlDatabase database,const QString& sql){return reverseSelection(database,sql);}
+std::optional<NativeQueryDesign> nativeQueryDesignFromSql(QSqlDatabase database,const QString& sql){
+    if(const auto select=reverseSelection(database,sql))return select;
+    try{
+        SimpleQueryReverse parsed(sql);parsed.parseJoinedUpdate();
+        const auto original=compileAccessQuery(sql);if(original.daoQueryType!=48||original.updateTarget.isEmpty()||!original.parameters.isEmpty())return {};
+        const auto selection=reverseSelection(database,"SELECT "+quoted(parsed.table)+'.'+quoted(parsed.updateField.field)+" FROM "+parsed.updateFrom);
+        if(!selection)return {};auto state=selection->state;const auto rows=state.value("fields").toArray();
+        if(rows.size()!=1)return {};
+        state.insert("action",QJsonObject{{"type","update"},{"updates",QJsonObject{{rows.first().toObject().value("name").toString(),quoted(parsed.updateValue.table)+'.'+quoted(parsed.updateValue.field)}}}});
+        const auto generated=designSql(database,state);const auto rebuilt=compileAccessQuery(generated);
+        if(rebuilt.daoQueryType!=48||rebuilt.updateTarget.compare(original.updateTarget,Qt::CaseInsensitive)!=0||!rebuilt.parameters.isEmpty())return {};
+        return NativeQueryDesign{generated,state};
+    }catch(const ReverseReject&){return {};}catch(const std::exception&){return {};}
+}
 std::optional<NativeQueryDesign> editNativeQueryDesign(QWidget* parent,QSqlDatabase database,const QJsonObject& initial,const std::function<void()>& checkProject,bool allowParameters,bool allowActions,const QString& originalSql) {
     checkProject();if(installAccessQueryViews(database)<0)throw VbaRuntimeError(3251,"Gespeicherte Abfragequellen sind momentan nicht verfügbar.");if(initial.contains("action") && !initial.value("action").isObject())throw VbaRuntimeError(5,"Ungültige Aktionsmetadaten.");const auto initialAction=initial.value("action").toObject();if(!allowActions && initialAction.value("type").toString("select")!="select")throw VbaRuntimeError(3251,"Formular-/Berichtsquellen müssen Auswahlabfragen bleiben.");const auto initialParameters=initial.value("parameters").toArray();(void)parameterHeader(initialParameters);if(!allowParameters && !initialParameters.isEmpty())throw VbaRuntimeError(3251,"Diese Datenquelle unterstützt keine Abfrageparameter.");QDialog dialog(parent);dialog.setObjectName("native-query-builder");dialog.setWindowTitle("Abfrageentwurf");dialog.resize(900,650);auto* layout=new QVBoxLayout(&dialog);
     if(!originalSql.trimmed().isEmpty()&&initial.isEmpty()){
@@ -938,7 +1022,7 @@ std::optional<NativeQueryDesign> editNativeQueryDesign(QWidget* parent,QSqlDatab
     QObject::connect(params,&QPushButton::clicked,&connections,[&]{try{checkProject();const auto edited=editParameters(&dialog,parameters,checkProject);if(edited)parameters=*edited;refresh();}catch(const std::exception& error){status->setText(QString::fromUtf8(error.what()));apply->setEnabled(false);}});
     QObject::connect(totalsButton,&QPushButton::clicked,&connections,[&]{try{checkProject();const auto edited=editTotals(&dialog,capture(),checkProject);if(edited){loading=true;totals=edited->enabled;for(int row=0;row<grid->rowCount();++row){auto* name=grid->item(row,1);name->setData(Qt::UserRole+1,edited->modes[row]);name->setToolTip(edited->modes[row]);}}loading=false;refresh();}catch(const std::exception& error){loading=false;status->setText(QString::fromUtf8(error.what()));apply->setEnabled(false);}});
     QObject::connect(joinsButton,&QPushButton::clicked,&connections,[&]{try{checkProject();auto state=capture();const auto edited=editNativeQueryJoins(&dialog,database,source->currentText(),joins,checkProject);if(!edited)return;state.insert("joins",*edited);const auto resolved=nativeQuerySources(database,source->currentText(),*edited);QJsonArray retained;for(const auto& value:state.value("fields").toArray()){const auto field=value.toObject();if(field.contains("expression") || resolved.fields.contains(field.value("table").toString(source->currentText())))retained.append(field);}state.insert("fields",retained);populate(state,true);}catch(const std::exception& error){status->setText(QString::fromUtf8(error.what()));apply->setEnabled(false);}});
-    QObject::connect(actionButton,&QPushButton::clicked,&connections,[&]{try{checkProject();auto selection=capture();selection.insert("action",QJsonObject{{"type","select"}});const auto sql=designSql(database,selection);const auto outputs=accessQueryColumns(database,compileAccessQuery(sql));bool eligible=joins.isEmpty() && topRows->value()==0 && !totals && !distinct->isChecked() && !distinctRow->isChecked() && database.tables(QSql::Tables).contains(source->currentText());for(const auto& value:selection.value("fields").toArray())if(value.toObject().value("sort").toInt()!=0)eligible=false;const auto edited=editNativeQueryAction(&dialog,database,outputs,eligible ? source->currentText() : QString{},action,checkProject);if(edited)action=*edited;refresh();}catch(const std::exception& error){status->setText(QString::fromUtf8(error.what()));apply->setEnabled(false);}});
+    QObject::connect(actionButton,&QPushButton::clicked,&connections,[&]{try{checkProject();auto selection=capture();selection.insert("action",QJsonObject{{"type","select"}});const auto sql=designSql(database,selection);const auto outputs=accessQueryColumns(database,compileAccessQuery(sql));bool eligible=joins.isEmpty() && topRows->value()==0 && !totals && !distinct->isChecked() && !distinctRow->isChecked() && database.tables(QSql::Tables).contains(source->currentText());for(const auto& value:selection.value("fields").toArray())if(value.toObject().value("sort").toInt()!=0)eligible=false;const auto joined=joinedUpdateContext(database,selection);const auto edited=editNativeQueryAction(&dialog,database,outputs,eligible||joined ? source->currentText() : QString{},action,checkProject,joined.has_value());if(edited)action=*edited;refresh();}catch(const std::exception& error){status->setText(QString::fromUtf8(error.what()));apply->setEnabled(false);}});
     const auto move=[&](int delta){const int row=grid->currentRow(),target=row+delta;if(row<0 || target<0 || target>=grid->rowCount())return;auto fields=capture().value("fields").toArray();const QJsonValue first=fields[row];fields[row]=fields[target];fields[target]=first;loading=true;grid->setRowCount(0);for(const auto& field:fields)append(field.toObject());grid->setCurrentCell(target,2);loading=false;refresh();};QObject::connect(up,&QPushButton::clicked,&connections,[&]{move(-1);});QObject::connect(down,&QPushButton::clicked,&connections,[&]{move(1);});
     QObject::connect(buttons,&QDialogButtonBox::rejected,&connections,[&]{dialog.reject();});QObject::connect(buttons,&QDialogButtonBox::accepted,&connections,[&]{apply->setFocus();try{checkProject();auto state=capture();auto sql=designSql(database,state);checkProject();result=NativeQueryDesign{!originalSql.isEmpty()&&!initialCanonical.isEmpty()&&sql==initialCanonical?originalSql:sql,state};dialog.accept();}catch(const std::exception& error){status->setText(QString::fromUtf8(error.what()));apply->setEnabled(false);}});
     if((initial.value("version").toInt()==1 || initial.value("version").toInt()==2 || initial.value("version").toInt()==3 || initial.value("version").toInt()==4) && source->findText(initial.value("table").toString())>=0) {const QSignalBlocker blocked(source);source->setCurrentIndex(source->findText(initial.value("table").toString()));populate(initial,true);if(apply->isEnabled())initialCanonical=preview->toPlainText();}else refresh();

@@ -892,3 +892,36 @@ The separate exact original corpus test compares both one-row results and
 all actual prepared column names, types and serialized row digests. It
 also independently matches the child's five columns to the correct
 qualified parent columns and verifies the unchanged original row digest.
+
+## Direct joined UPDATE designs
+
+A limited joined UPDATE can now be recovered and authored in the existing
+query designer: a single unaliased physical INNER equijoin, identical
+supported integer/date key types, exactly one direct field assignment to
+the first physical table from the other table, and no criteria, totals,
+sort, parameters or DISTINCT. The SQL action compiler and DAO write path
+remain responsible for execution; design validation checks physical fields,
+the row identity and prepares only the read-only source selection. The
+existing single-table updates/deletes and appended or make-table designs
+remain separate. Joined DELETE, outer joins and arbitrary update expressions
+are outside this visual scope.
+
+The actual dialog test opens the original joined action without modifying
+data, changes its source field, verifies the design remains read-only,
+then runs the action on the isolated synthetic test database. Both original
+and reconstructed SQL separately update the same single test row and roll
+back; the altered design updates the intended field. The pinned original
+Kassa action ReKopfReNrAKTUALReDetReNr is now representable. Independent
+physical grouping identifies 76 targets with conflicting source values.
+The original SQL and visual SQL both raise the existing native 3251
+conflict refusal on a disposable actual source copy, and all rows remain
+unchanged. This is a verified native boundary, not an Access 2003 oracle
+for ambiguous writes. The other original action's missing table was not
+synthesized. Keep the 81/98 selection-recovery count separate from this
+joined action; it does not yield a successful result set.
+The normal native differential audit accepts 82 of 98 definitions when
+this action is included. The 73 selection result multisets and 236,313 rows
+are unchanged; eight selection definitions still need context (3061),
+and the action is equally non-row-returning (3065) in the result-only
+audit. The separate permanent action test above verifies the real native
+conflict behavior rather than interpreting 3065 as execution success.

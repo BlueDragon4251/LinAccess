@@ -4482,6 +4482,57 @@ void testNativeQualifiedDuplicateProjectionReverse(MainWindow& window,QSqlDataba
     assert(window.deleteDatabaseObject(1,name).value("error").toInt()==0);assert(installAccessQueryViews(db)>=0);assert(sql.exec("DROP TABLE reverse_dup_a"));assert(sql.exec("DROP TABLE reverse_dup_b"));
 }
 
+void testNativeJoinedUpdateReverse(MainWindow& window,QSqlDatabase db) {
+    using namespace linaccess;
+    QSqlQuery sql(db);
+    assert(sql.exec("CREATE TABLE reverse_update_d(id INTEGER PRIMARY KEY,stamp DATETIME,seq INTEGER4)"));
+    assert(sql.exec("CREATE TABLE reverse_update_s(stamp DATETIME,seq INTEGER4,alt INTEGER4)"));
+    assert(sql.exec("INSERT INTO reverse_update_d VALUES(1,'2026-01-01 00:00:00',11),(2,'2026-01-02 00:00:00',12)"));
+    assert(sql.exec("INSERT INTO reverse_update_s VALUES('2026-01-01 00:00:00',22,33)"));sql.finish();
+    const QString name="Native direct joined update";
+    const QString original="UPDATE reverse_update_d INNER JOIN reverse_update_s ON reverse_update_d.stamp=reverse_update_s.stamp SET reverse_update_d.seq=[reverse_update_s].[seq];";
+    const auto recovered=nativeQueryDesignFromSql(db,original);assert(recovered);
+    assert(recovered->state.value("action").toObject().value("type").toString()=="update"&&recovered->state.value("action").toObject().value("updates").toObject().value("seq").toString()=="[reverse_update_s].[seq]");
+    const auto values=[&]{QList<int> values;assert(sql.exec("SELECT seq FROM reverse_update_d ORDER BY id"));while(sql.next())values.append(sql.value(0).toInt());sql.finish();return values;};
+    const QList<int> initial{11,12},first{22,12},edited{33,12};assert(values()==initial);
+    // Preparing and restoring the design has not executed a single write.
+    for(const auto& text:QStringList{original,recovered->sql}){
+        assert(db.transaction());auto dao=makeDaoDatabase(db);dao->member("Execute",{VbaValue::string(text.toStdString()),VbaValue::integer(128)});
+        assert(dao->member("RecordsAffected",{}).asNumber()==1&&values()==first);assert(db.rollback());assert(values()==initial);
+    }
+    for(const auto* unsupported:{
+        "UPDATE reverse_update_d INNER JOIN reverse_update_s ON reverse_update_d.stamp=reverse_update_s.stamp SET reverse_update_d.seq=reverse_update_s.seq+1",
+        "UPDATE reverse_update_d INNER JOIN reverse_update_s ON reverse_update_d.stamp=reverse_update_s.stamp SET reverse_update_d.seq=reverse_update_s.seq WHERE reverse_update_d.id=1",
+        "UPDATE reverse_update_d LEFT JOIN reverse_update_s ON reverse_update_d.stamp=reverse_update_s.stamp SET reverse_update_d.seq=reverse_update_s.seq",
+        "UPDATE reverse_update_d INNER JOIN reverse_update_s ON reverse_update_d.stamp=reverse_update_s.stamp SET reverse_update_d.seq=reverse_update_s.stamp"
+    })assert(!nativeQueryDesignFromSql(db,unsupported));
+    QTimer::singleShot(0,&window,[&]{
+        auto* editor=qobject_cast<QDialog*>(QApplication::activeModalWidget());assert(editor&&editor->objectName()=="native-query-designer");
+        editor->findChild<QLineEdit*>("native-query-name")->setText(name);auto* source=editor->findChild<QPlainTextEdit*>("native-query-sql");source->setPlainText(original);
+        const auto open=[&](bool modify){
+            QTimer::singleShot(0,editor,[&,modify]{
+                auto* dialog=qobject_cast<QDialog*>(QApplication::activeModalWidget());assert(dialog&&dialog->objectName()=="native-query-builder");
+                QTimer::singleShot(0,dialog,[&,modify]{
+                    auto* actionDialog=qobject_cast<QDialog*>(QApplication::activeModalWidget());assert(actionDialog&&actionDialog->objectName()=="native-query-action");
+                    auto* type=actionDialog->findChild<QComboBox*>("native-query-action-type");assert(type&&type->currentData().toString()=="update"&&!(type->model()->flags(type->model()->index(type->findData("delete"),0))&Qt::ItemIsEnabled));
+                    auto* updates=actionDialog->findChild<QTableWidget*>("native-query-action-updates");assert(updates&&updates->rowCount()==3);int row=-1;
+                    for(int i=0;i<updates->rowCount();++i)if(updates->item(i,0)->text()=="seq")row=i;
+                    assert(row>=0&&updates->item(row,0)->checkState()==Qt::Checked);auto* edit=qobject_cast<QLineEdit*>(updates->cellWidget(row,1));assert(edit&&edit->text()=="[reverse_update_s].[seq]");
+                    if(modify)edit->setText("[reverse_update_s].[alt]");
+                    actionDialog->findChild<QPushButton*>("native-query-action-apply")->click();
+                });dialog->findChild<QPushButton*>("native-query-builder-action")->click();assert(values()==initial);
+                auto* apply=dialog->findChild<QPushButton*>("native-query-builder-apply");assert(apply&&apply->isEnabled());apply->click();
+            });editor->findChild<QPushButton*>("native-query-design")->click();
+        };
+        open(false);assert(source->toPlainText()==original&&values()==initial);open(true);assert(source->toPlainText()!=original&&values()==initial);
+        assert(compileAccessQuery(source->toPlainText()).daoQueryType==48);
+        editor->findChild<QPushButton*>("native-query-run")->click();assert(values()==edited);
+        editor->findChild<QPushButton*>("native-query-save")->click();
+    });action(window,"+ Abfrage")->trigger();
+    const auto revision=findNativeDocument(db,"query",name);assert(revision&&QJsonDocument::fromJson(revision->definition.toUtf8()).object().value("visual_query").toObject().value("design").toObject().value("action").toObject().value("updates").toObject().value("seq").toString()=="[reverse_update_s].[alt]");
+    assert(window.deleteDatabaseObject(1,name).value("error").toInt()==0);assert(sql.exec("DROP TABLE reverse_update_d"));assert(sql.exec("DROP TABLE reverse_update_s"));
+}
+
 void testNativeProjectGuiExtensions(MainWindow& window,QSqlDatabase db,const std::function<void(const char*)>& phase) {
     testNativeFocusedRequery(window,db);
     testNativeDataFieldFocus(window,db);
@@ -4514,6 +4565,7 @@ void testNativeProjectGuiExtensions(MainWindow& window,QSqlDatabase db,const std
     testNativeCalculatedNestedRightRootReverse(window,db);phase("native calculated nested right root reverse");
     testNativeRankedNestedInnerGroupsReverse(window,db);phase("native ranked nested inner groups reverse");
     testNativeQualifiedDuplicateProjectionReverse(window,db);phase("native qualified duplicate projection reverse");
+    testNativeJoinedUpdateReverse(window,db);phase("native joined update reverse");
     testNativePhysicalDefaultKeys(window,db);
     testNativeActivePhysicalDefaultKeys(window,db);
     testNativeJoinedQueryDatasheet(window,db);phase("native joined query editable datasheet");
