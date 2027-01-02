@@ -277,3 +277,19 @@ and the twelve matching source-file entries before Access COM is started.
 Access, in addition to the pure metadata reader tests. CI runs the pinned
 synthetic handoff check in Windows PowerShell 5.1. This is separate from
 actual Access 11 COM property observation.
+
+## Native authored form condition definitions
+
+A saved native single-form design can now retain its own bounded
+conditional-format definition (up to three rules per standalone
+textbox) separately from imported Access evidence. The generated
+internal layout carries a revision digest, not a fictional Access
+ConditionalFormat stream. The runtime verifies the exact catalog
+definition, generated layout and code before installing the rules;
+nonmatching or alternate-view sources are refused. Conditions live
+in the real form, use the same checked value/expression/style engine,
+and ordinary runtime Add/Modify/Delete remain session-local.
+Reopening restores the saved authoring definition. This core native
+metadata path is tested with actual stored revisions; the graphical
+condition editor is a separate step, and no imported source is
+modified or inferred from it.

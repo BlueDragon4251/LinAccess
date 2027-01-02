@@ -4208,6 +4208,75 @@ End Sub
     std::cout<<"Native field-value text conditions: quoted literals, case-insensitive equality, Null/empty, VBA Modify and Undo verified\n";
 }
 
+
+void testNativeStoredConditionalDesign() {
+    using namespace linaccess;
+    auto db=QSqlDatabase::addDatabase("QSQLITE","native-stored-conditional-design");db.setDatabaseName(":memory:");assert(db.open());
+    QSqlQuery query(db);
+    assert(query.exec("CREATE TABLE NativeConditionRows(ID INTEGER4 PRIMARY KEY, Amount INTEGER4, City TEXT)"));
+    assert(query.exec("INSERT INTO NativeConditionRows VALUES(1,90,'Seattle'),(2,110,'seattle'),(3,120,'Portland')"));
+    assert(query.exec("CREATE TABLE _la_objects(kind TEXT NOT NULL,name TEXT NOT NULL,definition TEXT NOT NULL,PRIMARY KEY(kind,name))"));
+    assert(query.exec("CREATE TABLE _la_access_artifacts(id INTEGER PRIMARY KEY,kind TEXT,name TEXT,source_bytes BLOB,source_sha256 TEXT,status TEXT,format TEXT)"));query.finish();
+    const QJsonObject high{{"type",0},{"operator",4},{"expression1","100"},{"font_bold",true},{"font_italic",false},{"font_underline",false},{"fore_color",0},{"back_color",65535}};
+    auto numeric=high;numeric["type"]=1;numeric.remove("operator");numeric["expression1"]="[Amount] <= 100";numeric["back_color"]=16711680;numeric["fore_color"]=16777215;
+    auto text=high;text["operator"]=2;text["expression1"]=R"EXPR("Seattle")EXPR";text["fore_color"]=255;text["back_color"]=16777215;
+    const QJsonObject authored{{"Amount",QJsonArray{high}},{"City",QJsonArray{numeric,text}}};
+    QJsonObject definition{{"table","NativeConditionRows"},{"fields",QJsonArray{"ID","Amount","City"}},{"caption","Stored conditions"},{"conditional_formats",authored}};
+    const auto name=QString("Stored conditions");
+    const auto initial=nativeStoredForm(name,definition,db);
+    const auto marker=QByteArray(nativeConditionalDesignMarker)+char(34)+nativeConditionalDesignRevision(authored)+char(34);
+    assert(initial.layout.contains(marker));
+    const auto layout=parseAccessFormLayout(QString::fromUtf8(initial.layout));
+    assert(std::none_of(layout.controls.cbegin(),layout.controls.cend(),[](const auto& c){return c.conditionalFormatSeen;})); // not fabricated Access binary
+    const auto reject=[&](QJsonObject bad){int error=0;try{(void)nativeStoredForm(name,bad,db);}catch(const VbaRuntimeError& e){error=e.number;}assert(error!=0);};
+    auto bad=definition;bad["conditional_formats"]=QJsonObject{{"Missing",QJsonArray{high}}};reject(bad);
+    bad=definition;bad["conditional_formats"]=QJsonObject{{"amount",QJsonArray{high}}};reject(bad);
+    bad=definition;bad["conditional_formats"]=QJsonObject{{"Amount",QJsonArray{high,high,high,high}}};reject(bad);
+    auto unsafe=numeric;unsafe["expression1"]="DangerousFunction()";bad=definition;bad["conditional_formats"]=QJsonObject{{"City",QJsonArray{unsafe}}};reject(bad);
+    auto missing=numeric;missing["expression1"]="[Missing] > 4";bad=definition;bad["conditional_formats"]=QJsonObject{{"City",QJsonArray{missing}}};reject(bad);
+    auto unknown=high;unknown["Unexpected"]="bad";bad=definition;bad["conditional_formats"]=QJsonObject{{"Amount",QJsonArray{unknown}}};reject(bad);
+    bad=definition;bad["form_options"]=QJsonObject{{"default_view",2}};reject(bad);
+    const auto revision=storeNativeDesign(db,"form",name,definition,{});
+    const auto saved=loadNativeStoredForm(db,name);assert(saved&&saved->layout==initial.layout&&saved->code==initial.code);
+    {
+        AccessFormPreview preview(name,saved->layout,saved->code,db);preview.show();QApplication::processEvents();assert(preview.hasDataSource());
+        auto root=makePreviewFormObject(preview);
+        auto* amount=preview.findChild<QLineEdit*>("access-control-Amount");auto* city=preview.findChild<QLineEdit*>("access-control-City");auto* selector=preview.findChild<QComboBox*>("access-record-selector");
+        assert(amount&&city&&selector&&amount->property("la_conditional_design_live").toBool()&&city->property("la_conditional_design_live").toBool());
+        auto rules=root->objectMember("Amount",{}).object->objectMember("FormatConditions",{}).object;
+        auto cityRules=root->objectMember("City",{}).object->objectMember("FormatConditions",{}).object;
+        assert(rules->member("Count",{}).asNumber()==1&&cityRules->member("Count",{}).asNumber()==2);
+        const auto state=[&](bool large,bool blue,bool red){
+            assert(amount->palette().color(QPalette::Active,QPalette::Base)==(large?QColor(Qt::yellow):QColor(Qt::white)));
+            assert(city->palette().color(QPalette::Active,QPalette::Base)==(blue?QColor(Qt::blue):QColor(Qt::white)));
+            assert(city->palette().color(QPalette::Active,QPalette::Text)==(blue?QColor(Qt::white):red?QColor(Qt::red):QColor(Qt::black)));
+        };
+        state(false,true,false);selector->setCurrentIndex(2);QApplication::processEvents();assert(root->item("ID").asNumber()==2);state(true,false,true);
+        selector->setCurrentIndex(3);QApplication::processEvents();state(true,false,false);
+        root->assignItem("Amount",VbaValue::integer(80));state(false,true,false);assert(preview.hasUnsavedChanges());
+        root->member("Undo",{});state(true,false,false);assert(!preview.hasUnsavedChanges());
+        rules->member("Delete",{});state(false,false,false);
+        assert(rules->member("Count",{}).asNumber()==0&&preview.close());
+    }
+    {
+        AccessFormPreview reopened(name,saved->layout,saved->code,db);
+        const auto collection=makePreviewFormObject(reopened)->objectMember("Amount",{}).object->objectMember("FormatConditions",{}).object;
+        assert(collection->member("Count",{}).asNumber()==1&&reopened.close());
+    }
+    int error=0;try{AccessFormPreview grid(name,saved->layout,saved->code,db,nullptr,false,{}, {},0,-1,{}, {},{}, {},{},3);}catch(const VbaRuntimeError& e){error=e.number;}assert(error==3251);
+    auto changed=high;changed["expression1"]="200";auto next=definition;next["conditional_formats"]=QJsonObject{{"Amount",QJsonArray{changed}},{"City",QJsonArray{numeric,text}}};
+    const auto nextStored=nativeStoredForm(name,next,db);assert(nextStored.layout!=initial.layout&&nextStored.code==initial.code);
+    (void)storeNativeDesign(db,"form",name,next,revision);
+    error=0;try{AccessFormPreview stale(name,saved->layout,saved->code,db);}catch(const VbaRuntimeError& e){error=e.number;}assert(error==3420);
+    {
+        AccessFormPreview updated(name,nextStored.layout,nextStored.code,db);
+        auto rules=makePreviewFormObject(updated)->objectMember("Amount",{}).object->objectMember("FormatConditions",{}).object;
+        assert(rules->member("Item",{VbaValue::integer(0)}).object->member("Expression1",{}).asText()=="200"&&updated.close());
+    }
+    assert(query.exec("SELECT Amount FROM NativeConditionRows ORDER BY ID")&&query.next()&&query.value(0).toInt()==90&&query.next()&&query.value(0).toInt()==110&&query.next()&&query.value(0).toInt()==120&&!query.next());query.finish();
+    db.close();std::cout<<"Native stored conditional design: strict rule validation, persisted revision, actual styles, runtime-only deletion and stale-source refusal verified\n";
+}
+
 void testNativeConditionalReferenceEvidence() {
     using namespace linaccess;
     // Synthetic fixture, not an Access 11 observation of the original Kassa.
@@ -4582,6 +4651,7 @@ void testFormObjects() {
     testNativeConditionalTextReferences();
     testNativeConditionalCalculatedNumbers();
     testNativeConditionalFieldText();
+    testNativeStoredConditionalDesign();
     testNativeConditionalReferenceEvidence();
     testNativeWindowChrome();
     testNativeNullControlFormat();

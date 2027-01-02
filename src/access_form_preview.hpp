@@ -141,6 +141,8 @@ private:
     void refreshTextAlignments(bool completedCalculation);
     linaccess::NativeConditionalStore* conditionalStore(bool create) const;
     void recoverNativeConditionalFormats(const QByteArray& source);
+    void recoverAuthoredConditionalFormats();
+    std::shared_ptr<linaccess::NativeConditionalCollection> makeConditionalCollection(const QString& key,const std::vector<linaccess::NativeConditionalRule>& rules) const;
     std::shared_ptr<linaccess::NativeConditionalCollection> nativeConditionalCollection(const QString& name);
     void refreshConditionalFormats();
     void refreshConditionalFormats(bool allowCalculated);

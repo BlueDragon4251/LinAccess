@@ -1,0 +1,87 @@
+#pragma once
+#include "access_form_import.hpp"
+#include "native_conditional_format.hpp"
+#include <QCryptographicHash>
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QJsonObject>
+#include <QMap>
+#include <QSet>
+#include <algorithm>
+#include <cmath>
+
+namespace linaccess {
+// Native authoring metadata, deliberately distinct from an imported
+// Access ConditionalFormat binary or an Access 11 reference observation.
+using NativeConditionalDesign=QMap<QString,std::vector<NativeConditionalRule>>;
+inline constexpr char nativeConditionalDesignMarker[]="\n    LinAccessNativeConditionalDesign = ";
+
+inline NativeConditionalDesign nativeConditionalDesign(const QJsonValue& value,const AccessFormLayout& layout) {
+    if(value.isUndefined())return {};
+    if(!value.isObject()||value.toObject().size()>255)throw VbaRuntimeError(5,"Invalid native conditional-format design");
+    const auto body=value.toObject();
+    if(body.isEmpty())return {};
+    if(layout.kind!=AccessDocumentKind::Form||layout.defaultView!=0||layout.viewsAllowed==2)
+        throw VbaRuntimeError(3251,"Native conditional design requires single Form View");
+    const auto control=[&](const QString& name)->const AccessVisualControl*{
+        const AccessVisualControl* found=nullptr;
+        for(const auto& item:layout.controls)if(item.name.compare(name,Qt::CaseInsensitive)==0){
+            if(found)throw VbaRuntimeError(5,"Ambiguous conditional design control");
+            found=&item;
+        }
+        if(!found||found->type!="TextBox"||found->section!="Section"||found->tabPageIndex>=0||found->optionGroupIndex>=0)
+            throw VbaRuntimeError(3251,"Conditional design requires a supported standalone textbox");
+        return found;
+    };
+    const auto integer=[](const QJsonValue& input,int lower,int upper){
+        const auto n=input.toDouble(-1);
+        if(!input.isDouble()||!std::isfinite(n)||std::trunc(n)!=n||n<lower||n>upper)
+            throw VbaRuntimeError(5,"Invalid conditional design numeric property");
+        return static_cast<int>(n);
+    };
+    const auto boolean=[](const QJsonValue& input){
+        if(!input.isBool())throw VbaRuntimeError(13,"Conditional design style requires Boolean");
+        return input.toBool();
+    };
+    const auto expression=[](const QJsonValue& input){
+        const auto text=input.toString();
+        if(!input.isString()||text.isEmpty()||text.size()>512||!text.isValidUtf16()||text.contains(QChar(0))||text.contains('\n')||text.contains('\r'))
+            throw VbaRuntimeError(5,"Invalid conditional design expression text");
+        return VbaValue::string(text.toUtf8().toStdString());
+    };
+    static const QSet<QString> keys{"type","operator","expression1","expression2","font_bold","font_italic","font_underline","fore_color","back_color"};
+    NativeConditionalDesign result;
+    for(auto at=body.begin();at!=body.end();++at){
+        const auto target=control(at.key());
+        if(target->name!=at.key()||target->backStyle!=1||target->conditionalFormatSeen||!at.value().isArray()||at.value().toArray().isEmpty()||at.value().toArray().size()>3)
+            throw VbaRuntimeError(3251,"Invalid conditional design target or rule count");
+        const auto key=target->name.toCaseFolded();if(result.contains(key))throw VbaRuntimeError(5,"Duplicate conditional design target");
+        std::vector<NativeConditionalRule> rules;
+        for(const auto& entry:at.value().toArray()){
+            if(!entry.isObject())throw VbaRuntimeError(5,"Conditional design rule requires object");
+            const auto rule=entry.toObject();
+            for(auto p=rule.begin();p!=rule.end();++p)if(!keys.contains(p.key()))throw VbaRuntimeError(3251,"Unsupported conditional design property");
+            const auto type=integer(rule.value("type"),0,1);
+            const NativeConditionalStyle style{boolean(rule.value("font_bold")),boolean(rule.value("font_italic")),boolean(rule.value("font_underline")),
+                integer(rule.value("fore_color"),0,0xffffff),integer(rule.value("back_color"),0,0xffffff)};
+            const auto first=expression(rule.value("expression1"));
+            NativeConditionalRule parsed;
+            if(type==1){
+                if(rule.contains("operator")||rule.contains("expression2"))throw VbaRuntimeError(5,"Expression condition does not use a comparison operator");
+                parsed=nativeConditionalExpression(first,style);
+                (void)control(QString::fromUtf8(parsed.expressionControl));
+            }else{
+                const auto op=integer(rule.value("operator"),0,7);const bool two=op==0||op==1;
+                if(two!=rule.contains("expression2"))throw VbaRuntimeError(450,"Conditional design comparison argument count");
+                parsed=nativeConditionalRule(op,first,two?std::optional<VbaValue>(expression(rule.value("expression2"))):std::nullopt,style);
+            }
+            rules.push_back(std::move(parsed));
+        }
+        result.insert(key,std::move(rules));
+    }
+    return result;
+}
+inline QByteArray nativeConditionalDesignRevision(const QJsonObject& value) {
+    return QCryptographicHash::hash(QJsonDocument(value).toJson(QJsonDocument::Compact),QCryptographicHash::Sha256).toHex();
+}
+}

@@ -3312,6 +3312,22 @@ AccessFormPreview::AccessFormPreview(QString formName, const QByteArray& source,
         throw linaccess::VbaRuntimeError(3251,"Unsupported runtime form opening view");
     openingFormView_=requestedFormView<0?layout_.defaultView:requestedFormView==3?2:layout_.defaultView==1?1:0;
     explicitDatasheetView_=requestedFormView==3;
+    if(source.contains(linaccess::nativeConditionalDesignMarker)){
+        // A native marker carries no executable rules by itself. Only
+        // the exact saved native catalog revision can supply these rules.
+        if(embedded||recordSourceOverride||linkedSubform_||layout_.kind!=linaccess::AccessDocumentKind::Form||openingFormView_!=0)
+            throw linaccess::VbaRuntimeError(3251,"Native conditional design requires a standalone Form View");
+        const auto revision=linaccess::findNativeDocument(db_,"form",formName_);
+        if(!revision||revision->name!=formName_)throw linaccess::VbaRuntimeError(3420,"Native conditional design revision unavailable");
+        const auto decoded=QJsonDocument::fromJson(revision->definition.toUtf8());
+        if(!decoded.isObject())throw linaccess::VbaRuntimeError(3251,"Invalid native conditional design revision");
+        const auto definition=decoded.object();
+        const auto stored=linaccess::nativeStoredForm(revision->name,definition,db_);
+        if(stored.layout!=source||stored.code!=vbaSource||linaccess::nativeConditionalDesign(definition.value("conditional_formats"),layout_).isEmpty())
+            throw linaccess::VbaRuntimeError(3420,"Native conditional design revision changed");
+        setProperty("la_native_conditional_rules",QJsonDocument(definition.value("conditional_formats").toObject()).toJson(QJsonDocument::Compact));
+    }
+
     // A runtime layout may be saved only back to the exact native design
     // used to open this standalone, non-eventful, physical-table form.
     // Imported sources and other previews have no such save capability.
@@ -3603,6 +3619,7 @@ AccessFormPreview::AccessFormPreview(QString formName, const QByteArray& source,
     if (!report) {
         loadRecords();
         if(property("la_conditional_reference_matched").toBool())recoverNativeConditionalFormats(source);
+        if(property("la_native_conditional_rules").isValid())recoverAuthoredConditionalFormats();
         // An explicitly requested unsupported datasheet must not silently
         // open a normal form or execute its Open event in the wrong view.
         if(explicitDatasheetView_&&!property("la_form_datasheet_active").toBool())
@@ -4063,6 +4080,41 @@ linaccess::NativeConditionalStyle AccessFormPreview::nativeConditionalBaseStyle(
         found->foreColor.value_or(prior?prior->original.foreColor:rgb(widget->palette().color(QPalette::Active,QPalette::Text))),
         found->backColor.value_or(prior?prior->original.backColor:rgb(widget->palette().color(QPalette::Active,QPalette::Base)))};
 }
+std::shared_ptr<linaccess::NativeConditionalCollection> AccessFormPreview::makeConditionalCollection(
+    const QString& key,const std::vector<linaccess::NativeConditionalRule>& rules) const {
+    using namespace linaccess;
+    auto collection=std::make_shared<NativeConditionalCollection>();
+    collection->original=nativeConditionalBaseStyle(key);
+    (void)resolveOleColor(collection->original.foreColor);(void)resolveOleColor(collection->original.backColor);
+    // Each caller independently proves the list's source. Never skip
+    // an unsupported rule to obtain a different first-match order.
+    for(const auto& rule:rules){
+        const auto reference=rule.type==1?QString::fromUtf8(rule.expressionControl).toCaseFolded():key;
+        auto* operandWidget=controls_.value(reference).data();
+        const auto operand=std::find_if(layout_.controls.cbegin(),layout_.controls.cend(),[&](const auto& c){return c.name.toCaseFolded()==reference;});
+        if(!operandWidget||operand==layout_.controls.cend()||operand->type!="TextBox"||!qobject_cast<QLineEdit*>(operandWidget))
+            throw VbaRuntimeError(3251,"Conditional reference requires a supported textbox");
+        (void)resolveOleColor(rule.style.foreColor);(void)resolveOleColor(rule.style.backColor);
+        collection->rules.push_back(std::make_shared<NativeConditionalRule>(rule));
+    }
+    return collection;
+}
+void AccessFormPreview::recoverAuthoredConditionalFormats() {
+    using namespace linaccess;
+    if(!dataSourceAvailable_||openingFormView_!=0)throw VbaRuntimeError(3251,"Native conditional design source unavailable");
+    const auto decoded=QJsonDocument::fromJson(property("la_native_conditional_rules").toByteArray());
+    if(!decoded.isObject())throw VbaRuntimeError(3251,"Invalid authored conditional rules");
+    const auto design=nativeConditionalDesign(decoded.object(),layout_);
+    if(design.isEmpty())throw VbaRuntimeError(3251,"Native conditional design unavailable");
+    for(auto at=design.cbegin();at!=design.cend();++at){
+        auto* widget=controls_.value(at.key()).data();
+        if(!widget||!qobject_cast<QLineEdit*>(widget))throw VbaRuntimeError(3251,"Native conditional design textbox unavailable");
+        conditionalStore(true)->collections.insert(at.key(),makeConditionalCollection(at.key(),at.value()));
+        widget->setProperty("la_conditional_design_live",true);
+    }
+    refreshConditionalFormats();
+}
+
 void AccessFormPreview::recoverNativeConditionalFormats(const QByteArray& source) {
     using namespace linaccess;
     // Only the supported real single-form renderer may make a design
@@ -4079,22 +4131,7 @@ void AccessFormPreview::recoverNativeConditionalFormats(const QByteArray& source
         const auto rules=evidence->supported.constFind(key);
         if(rules==evidence->supported.cend()||rules->empty())continue;
         try {
-            auto collection=std::make_shared<NativeConditionalCollection>();
-            collection->original=nativeConditionalBaseStyle(key);
-            (void)resolveOleColor(collection->original.foreColor);(void)resolveOleColor(collection->original.backColor);
-            // Reject incomplete/unsupported control lists, never skip a
-            // rule to get a different precedence. Actual values are read
-            // by the ordinary bounded style pass, not during import.
-            for(const auto& rule:*rules){
-                const auto reference=rule.type==1?QString::fromUtf8(rule.expressionControl).toCaseFolded():key;
-                auto* operandWidget=controls_.value(reference).data();
-                const auto operand=std::find_if(layout_.controls.cbegin(),layout_.controls.cend(),[&](const auto& c){return c.name.toCaseFolded()==reference;});
-                if(!operandWidget||operand==layout_.controls.cend()||operand->type!="TextBox"||!qobject_cast<QLineEdit*>(operandWidget))
-                    throw VbaRuntimeError(3251,"Conditional reference requires a supported textbox");
-                (void)resolveOleColor(rule.style.foreColor);(void)resolveOleColor(rule.style.backColor);
-                collection->rules.push_back(std::make_shared<NativeConditionalRule>(rule));
-            }
-            conditionalStore(true)->collections.insert(key,std::move(collection));
+            conditionalStore(true)->collections.insert(key,makeConditionalCollection(key,*rules));
             widget->setProperty("la_conditional_reference_live",true);
         }catch(const VbaRuntimeError& error){widget->setProperty("la_conditional_error",error.number);}
     }
@@ -6129,7 +6166,7 @@ bool AccessFormPreview::canSwitchFormView(int view) const {
        dataTruncated_||formRecordsetEditor_||formRecordsetDeletedOrdinal_||!recordFieldEdits_.isEmpty()||
        dirty_||insertionStarted_||!pendingControls_.isEmpty()||!bufferedTextControls_.isEmpty()) return false;
     // The alternate grid does not implement these referenced rules yet.
-    if(view==2&&property("la_conditional_reference_matched").toBool())return false;
+    if(view==2&&(property("la_conditional_reference_matched").toBool()||property("la_native_conditional_rules").isValid()))return false;
     const bool datasheet=property("la_form_datasheet_active").toBool();
     if(datasheet==(view==2)||(view==0&&layout_.viewsAllowed==2)||(view==2&&layout_.viewsAllowed==1))return false;
     if(auto* grid=findChild<QTableView*>("access-form-datasheet",Qt::FindDirectChildrenOnly))

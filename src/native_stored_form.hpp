@@ -3,6 +3,7 @@
 #include "vba_conditional.hpp"
 #include "native_form_events.hpp"
 #include "native_form_controls.hpp"
+#include "native_conditional_design.hpp"
 #include "native_row_source_type.hpp"
 #include "access_query.hpp"
 #include "native_joined_query.hpp"
@@ -707,7 +708,19 @@ inline NativeStoredForm nativeStoredForm(QString name,const QJsonObject& definit
     }
     button("btnAktion","Aktion",3640,{});
     lines<<"    End"<<"End";
-    return {std::move(name),lines.join('\n').toUtf8(),code.toUtf8(),parameterized,nativeFormHasAuthoredActions(definition),nativeFormLinkedCurrentOnly(definition)};
+    auto layout=lines.join('\n').toUtf8();
+    if(definition.contains("conditional_formats")){
+        const auto value=definition.value("conditional_formats");
+        const auto design=nativeConditionalDesign(value,parseAccessFormLayout(QString::fromUtf8(layout)));
+        if(!design.isEmpty()){
+            // The marker is native-only revision identity, not a made-up
+            // Access SaveAsText ConditionalFormat stream. It binds the
+            // exact generated source to the stored rule definition.
+            const auto end=layout.indexOf('\n');
+            layout.insert(end,QByteArray(nativeConditionalDesignMarker)+char(34)+nativeConditionalDesignRevision(value.toObject())+char(34));
+        }
+    }
+    return {std::move(name),layout,code.toUtf8(),parameterized,nativeFormHasAuthoredActions(definition),nativeFormLinkedCurrentOnly(definition)};
 }
 
 inline std::optional<NativeStoredForm> loadNativeStoredForm(QSqlDatabase database,const QString& name) {
