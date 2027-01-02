@@ -311,7 +311,7 @@ mixed group with unchanged prior output.
 The native form designer's **Bedingte Formatierung…** dialog offers eligible
 standalone detail textboxes, up to three ordered conditions, the supported
 field-value comparison operators or expression predicates, and explicit
-font/color styles. Rules can be removed by reducing the count to zero.
+font/color styles. The Add and Delete actions expose the Access 2003 three-rule limit and permit deleting any subset while preserving the order of the remaining conditions. Adding after deletion creates a fresh draft rule.
 Switching between targets edits the same unsaved draft; Cancel leaves that
 draft unchanged. The native designer's Undo, Redo and saved-revision revert
 include these rule edits. The complete generated layout and current design

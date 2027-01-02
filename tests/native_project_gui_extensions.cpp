@@ -4600,7 +4600,7 @@ void testNativeConditionalDesigner(MainWindow& window,QSqlDatabase db) {
             QTimer::singleShot(0,designer,[&,text,accept]{
                 auto* modal=qobject_cast<QDialog*>(QApplication::activeModalWidget());assert(modal&&modal->objectName()=="native-conditional-designer");
                 auto* target=modal->findChild<QComboBox*>("conditional-target");assert(target&&target->findData("amount")>=0);target->setCurrentIndex(target->findData("amount"));
-                modal->findChild<QSpinBox*>("conditional-count")->setValue(1);
+                if(modal->findChild<QLabel*>("conditional-count")->text().contains("0 / 3"))modal->findChild<QPushButton*>("conditional-add")->click();
                 modal->findChild<QComboBox*>("conditional-operator-1")->setCurrentIndex(5);
                 modal->findChild<QLineEdit*>("conditional-first-1")->setText(text);
                 modal->findChild<QCheckBox*>("conditional-bold-1")->setChecked(true);
@@ -4609,10 +4609,24 @@ void testNativeConditionalDesigner(MainWindow& window,QSqlDatabase db) {
         };
         edit("20",true);edit("5",false);
         auto* undo=designer->findChild<QPushButton*>("native-designer-undo");auto* redo=designer->findChild<QPushButton*>("native-designer-redo");assert(undo&&redo&&undo->isEnabled());undo->click();
-        QTimer::singleShot(0,designer,[&]{auto* modal=qobject_cast<QDialog*>(QApplication::activeModalWidget());assert(modal&&modal->objectName()=="native-conditional-designer");auto* target=modal->findChild<QComboBox*>("conditional-target");target->setCurrentIndex(target->findData("amount"));assert(modal->findChild<QSpinBox*>("conditional-count")->value()==0);modal->findChild<QDialogButtonBox*>("conditional-buttons")->button(QDialogButtonBox::Cancel)->click();});
+        QTimer::singleShot(0,designer,[&]{auto* modal=qobject_cast<QDialog*>(QApplication::activeModalWidget());assert(modal&&modal->objectName()=="native-conditional-designer");auto* target=modal->findChild<QComboBox*>("conditional-target");target->setCurrentIndex(target->findData("amount"));assert(modal->findChild<QLabel*>("conditional-count")->text().contains("0 / 3"));modal->findChild<QDialogButtonBox*>("conditional-buttons")->button(QDialogButtonBox::Cancel)->click();});
         launch->click();assert(redo->isEnabled());redo->click();
-        QTimer::singleShot(0,designer,[&]{auto* modal=qobject_cast<QDialog*>(QApplication::activeModalWidget());assert(modal&&modal->objectName()=="native-conditional-designer");auto* target=modal->findChild<QComboBox*>("conditional-target");assert(target->findData("id")>=0);target->setCurrentIndex(target->findData("id"));modal->findChild<QSpinBox*>("conditional-count")->setValue(1);modal->findChild<QComboBox*>("conditional-type-1")->setCurrentIndex(2);assert(!modal->findChild<QLineEdit*>("conditional-first-1")->isEnabled());modal->findChild<QCheckBox*>("conditional-italic-1")->setChecked(true);modal->findChild<QDialogButtonBox*>("conditional-buttons")->button(QDialogButtonBox::Ok)->click();});
+        QTimer::singleShot(0,designer,[&]{auto* modal=qobject_cast<QDialog*>(QApplication::activeModalWidget());assert(modal&&modal->objectName()=="native-conditional-designer");auto* target=modal->findChild<QComboBox*>("conditional-target");assert(target->findData("id")>=0);target->setCurrentIndex(target->findData("id"));modal->findChild<QPushButton*>("conditional-add")->click();modal->findChild<QComboBox*>("conditional-type-1")->setCurrentIndex(2);assert(!modal->findChild<QLineEdit*>("conditional-first-1")->isEnabled());modal->findChild<QCheckBox*>("conditional-italic-1")->setChecked(true);modal->findChild<QDialogButtonBox*>("conditional-buttons")->button(QDialogButtonBox::Ok)->click();});
         launch->click();
+        QTimer::singleShot(0,designer,[&]{
+            auto* modal=qobject_cast<QDialog*>(QApplication::activeModalWidget());assert(modal&&modal->objectName()=="native-conditional-designer");
+            auto* target=modal->findChild<QComboBox*>("conditional-target");target->setCurrentIndex(target->findData("amount"));assert(modal->findChild<QLabel*>("conditional-count")->text().contains("1 / 3"));
+            auto* add=modal->findChild<QPushButton*>("conditional-add");add->click();add->click();assert(!add->isEnabled());
+            modal->findChild<QComboBox*>("conditional-operator-2")->setCurrentIndex(5);modal->findChild<QLineEdit*>("conditional-first-2")->setText("30");
+            modal->findChild<QComboBox*>("conditional-operator-3")->setCurrentIndex(4);modal->findChild<QLineEdit*>("conditional-first-3")->setText("100");
+            auto* remove=modal->findChild<QPushButton*>("conditional-delete");
+            QTimer::singleShot(0,modal,[&]{auto* deletion=qobject_cast<QDialog*>(QApplication::activeModalWidget());assert(deletion&&deletion->objectName()=="conditional-delete-dialog");deletion->findChild<QCheckBox*>("conditional-delete-2")->setChecked(true);deletion->findChild<QDialogButtonBox*>("conditional-delete-buttons")->button(QDialogButtonBox::Ok)->click();});remove->click();
+            assert(add->isEnabled()&&modal->findChild<QLineEdit*>("conditional-first-2")->text()=="100");
+            QTimer::singleShot(0,modal,[&]{auto* deletion=qobject_cast<QDialog*>(QApplication::activeModalWidget());assert(deletion&&deletion->objectName()=="conditional-delete-dialog");deletion->findChild<QCheckBox*>("conditional-delete-2")->setChecked(true);deletion->findChild<QDialogButtonBox*>("conditional-delete-buttons")->button(QDialogButtonBox::Ok)->click();});remove->click();
+            add->click();assert(modal->findChild<QLineEdit*>("conditional-first-2")->text().isEmpty());
+            QTimer::singleShot(0,modal,[&]{auto* deletion=qobject_cast<QDialog*>(QApplication::activeModalWidget());assert(deletion&&deletion->objectName()=="conditional-delete-dialog");deletion->findChild<QCheckBox*>("conditional-delete-2")->setChecked(true);deletion->findChild<QDialogButtonBox*>("conditional-delete-buttons")->button(QDialogButtonBox::Ok)->click();});remove->click();
+            modal->findChild<QDialogButtonBox*>("conditional-buttons")->button(QDialogButtonBox::Ok)->click();
+        });launch->click();
         auto* title=designer->findChild<QLineEdit*>("native-form-caption");
         QApplication::setActiveWindow(designer);designer->activateWindow();title->setFocus();QTest::keyClick(title,Qt::Key_S,Qt::ControlModifier);QApplication::processEvents();
         const auto revision=findNativeDocument(db,"form",name);assert(revision);

@@ -4657,6 +4657,7 @@ void MainWindow::editForm(const QString& existingName) {
     QJsonObject formEvents,priorFieldOptions;QMap<QString,QMap<QString,QString>> priorFieldEvents;int formTimerInterval=0;
     QPointer<linaccess::NativeDesignerHistory> history;
     QJsonArray extraControls=old.value("controls").toArray();
+    if(old.contains("conditional_formats")&&!old.value("conditional_formats").isObject()){messageError(this,"Ungültiger Katalog für bedingte Formatierung.");return;}
     QJsonObject conditionalDraft=old.value("conditional_formats").toObject();
     if(old.contains("controls") && !old.value("controls").isArray()) {messageError(this,"Ungültiger Steuerelementkatalog.");return;}
     try {
