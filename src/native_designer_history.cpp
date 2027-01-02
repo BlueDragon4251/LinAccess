@@ -9,8 +9,8 @@
 #include <QScopedValueRollback>
 #include <exception>
 namespace linaccess {
-NativeDesignerHistory::NativeDesignerHistory(QDialog& dialog,QBoxLayout& buttons,Capture capture,Restore restore)
-    :QObject(&dialog),dialog_(&dialog),capture_(std::move(capture)),restore_(std::move(restore)),fresh_(dialog.property("la_designer_new").toBool()) {
+NativeDesignerHistory::NativeDesignerHistory(QDialog& dialog,QBoxLayout& buttons,Capture capture,Restore restore,qsizetype maximumUndoSteps)
+    :QObject(&dialog),dialog_(&dialog),capture_(std::move(capture)),restore_(std::move(restore)),maximumUndoSteps_(qBound(qsizetype(1),maximumUndoSteps,qsizetype(64))),fresh_(dialog.property("la_designer_new").toBool()) {
     undo_=new QPushButton("Rückgängig",&dialog);undo_->setObjectName("native-designer-undo");buttons.addWidget(undo_);
     redo_=new QPushButton("Wiederholen",&dialog);redo_->setObjectName("native-designer-redo");buttons.addWidget(redo_);
     status_=new QLabel(&dialog);status_->setObjectName("native-designer-history-status");buttons.addWidget(status_);buttons.addStretch();
@@ -51,7 +51,7 @@ void NativeDesignerHistory::flush() {
         if(state!=states_[cursor_]) {
             while(states_.size()>cursor_+1) {bytes_-=states_.back().size();states_.pop_back();}
             bytes_+=state.size();states_.push_back(std::move(state));++cursor_;
-            while(states_.size()>65 || bytes_>32*1024*1024) {bytes_-=states_.front().size();states_.removeFirst();--cursor_;}
+            while(states_.size()>maximumUndoSteps_+1 || bytes_>32*1024*1024) {bytes_-=states_.front().size();states_.removeFirst();--cursor_;}
         }
         update();
     } catch(const std::exception&) {disable();}
@@ -66,9 +66,22 @@ void NativeDesignerHistory::move(int direction) {
     } catch(const std::exception&) {disable();if(dialog_) dialog_->setWindowModified(true);return;}
     update();
 }
-void NativeDesignerHistory::markSaved() {
+void NativeDesignerHistory::markSaved(bool replaceCurrent) {
     if(!available_ || !dialog_) return;
-    flush();if(!available_) return;
+    if(replaceCurrent){
+        // The caller checkpointed the user draft before save. A canonical
+        // saved base is an internal state update, not a second Undo step.
+        timer_.stop();
+        try {
+            auto state=QJsonDocument(capture_()).toJson(QJsonDocument::Compact);
+            if(state.size()>8*1024*1024){disable();return;}
+            bytes_+=state.size()-states_[cursor_].size();states_[cursor_]=std::move(state);
+            while(bytes_>32*1024*1024&&states_.size()>1){
+                if(cursor_>0){bytes_-=states_.front().size();states_.removeFirst();--cursor_;}
+                else{bytes_-=states_.back().size();states_.pop_back();}
+            }
+        }catch(const std::exception&){disable();return;}
+    }else{flush();if(!available_)return;}
     saved_=states_[cursor_];fresh_=false;update();
 }
 }

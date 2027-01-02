@@ -3207,6 +3207,94 @@ void testNativeLayoutAlignment(MainWindow& window,QSqlDatabase db) {
     assert(sql.exec("DROP TABLE native_alignment_rows"));sql.finish();
 }
 
+void testNativeReportDesignerHistory(MainWindow& window,QSqlDatabase db) {
+    using namespace linaccess;
+    QSqlQuery query(db);
+    assert(query.exec("CREATE TABLE history_report_a(id INTEGER PRIMARY KEY, label TEXT, qty INTEGER)"));
+    assert(query.exec("CREATE TABLE history_report_b(id INTEGER PRIMARY KEY, label TEXT, qty INTEGER)"));
+    assert(query.exec("INSERT INTO history_report_a VALUES(1,'HISTORY_A',10)"));
+    assert(query.exec("INSERT INTO history_report_b VALUES(1,'HISTORY_B',20)"));query.finish();
+    const QString name="Native report history",sourceA="SELECT label,qty FROM history_report_a",sourceB="SELECT label,qty FROM history_report_b";
+    const auto persisted=[&]{const auto revision=findNativeDocument(db,"report",name);assert(revision);return QJsonDocument::fromJson(revision->definition.toUtf8()).object();};
+    QJsonObject baseline;
+    QTimer::singleShot(0,&window,[&]{
+        auto* designer=qobject_cast<QDialog*>(QApplication::activeModalWidget());assert(designer&&designer->objectName()=="native-report-designer");
+        auto* title=designer->findChild<QLineEdit*>("native-report-title");auto* source=designer->findChild<QPlainTextEdit*>("native-report-sql");
+        auto* undo=designer->findChild<QPushButton*>("native-designer-undo");auto* redo=designer->findChild<QPushButton*>("native-designer-redo");assert(title&&source&&undo&&redo);
+        designer->findChild<QLineEdit*>("native-report-name")->setText(name);title->setText("History title");source->setPlainText(sourceA);
+        QTimer::singleShot(0,designer,[&]{
+            auto* dialog=qobject_cast<QDialog*>(QApplication::activeModalWidget());assert(dialog&&dialog->objectName()=="native-document-field-dialog");
+            auto* grid=dialog->findChild<QTableWidget*>("native-document-fields-grid");int row=-1;
+            for(int i=0;i<grid->rowCount();++i)if(grid->item(i,0)->text()=="label")row=i;
+            assert(row>=0);grid->item(row,2)->setText("Original history caption");
+            dialog->findChild<QDialogButtonBox*>("native-document-field-buttons")->button(QDialogButtonBox::Ok)->click();
+        });designer->findChild<QPushButton*>("native-report-field-properties")->click();
+        // Both actual captured source-specific geometry and a separate
+        // modal group edit must survive/cancel independently.
+        const auto layout=[&](int expectedTop,int delta,bool accept){
+            QTimer::singleShot(0,designer,[&,expectedTop,delta,accept]{
+                auto* dialog=qobject_cast<QDialog*>(QApplication::activeModalWidget());assert(dialog&&dialog->objectName()=="native-form-layout-designer");
+                auto* view=dialog->findChild<QGraphicsView*>("native-form-layout-canvas");assert(view);QApplication::processEvents();
+                layout_designer::LayoutBox* item=nullptr;for(auto* child:view->scene()->items())if(child->data(0).toString()=="label")item=dynamic_cast<layout_designer::LayoutBox*>(child);
+                assert(item&&item->geometry().top()==expectedTop);
+                if(delta){
+                    const auto from=item->pos()+QPointF(600,105),to=from+QPointF(0,delta);
+                    const auto start=view->mapFromScene(from),end=view->mapFromScene(to);auto* viewport=view->viewport();
+                    assert(viewport->rect().contains(start)&&viewport->rect().contains(end));
+                    QTest::mousePress(viewport,Qt::LeftButton,Qt::NoModifier,start);QMouseEvent move(QEvent::MouseMove,QPointF(end),QPointF(viewport->mapToGlobal(end)),Qt::NoButton,Qt::LeftButton,Qt::NoModifier);
+                    QApplication::sendEvent(viewport,&move);QTest::mouseRelease(viewport,Qt::LeftButton,Qt::NoModifier,end);assert(item->geometry().top()==expectedTop+delta);
+                }
+                dialog->findChild<QDialogButtonBox*>("native-form-layout-buttons")->button(accept?QDialogButtonBox::Ok:QDialogButtonBox::Cancel)->click();
+            });designer->findChild<QPushButton*>("native-report-visual-layout")->click();
+        };
+        layout(30,300,true);
+        const auto save=[&]{QApplication::setActiveWindow(designer);designer->activateWindow();title->setFocus();QTest::keyClick(title,Qt::Key_S,Qt::ControlModifier);QApplication::processEvents();assert(designer->isVisible()&&!designer->isWindowModified());};
+        save();baseline=persisted();
+        assert(baseline.value("sql").toString()==sourceA&&baseline.value("field_captions").toObject().value("label").toString()=="Original history caption");
+        assert(baseline.value("field_layout").toObject().value("label").toObject().value("top").toInt()==330);
+        layout(330,150,true);assert(designer->isWindowModified()&&persisted()==baseline);undo->click();assert(!designer->isWindowModified());layout(330,0,false);
+        redo->click();assert(designer->isWindowModified());layout(480,0,false);undo->click();assert(!designer->isWindowModified());
+        const auto group=[&](int count,bool add){
+            QTimer::singleShot(0,designer,[&,count,add]{
+                auto* modal=qobject_cast<QDialog*>(QApplication::activeModalWidget());assert(modal&&modal->objectName()=="native-report-group-designer");
+                auto* grid=modal->findChild<QTableWidget*>("native-report-groups-list");assert(grid&&grid->rowCount()==count);
+                if(add){modal->findChild<QPushButton*>("native-report-group-add")->click();qobject_cast<QComboBox*>(grid->cellWidget(0,0))->setCurrentText("label");}
+                modal->findChild<QDialogButtonBox*>("native-report-group-buttons")->button(add?QDialogButtonBox::Ok:QDialogButtonBox::Cancel)->click();
+            });designer->findChild<QPushButton*>("native-report-group-design")->click();
+        };
+        group(0,true);assert(designer->isWindowModified()&&persisted()==baseline);undo->click();assert(!designer->isWindowModified());group(0,false);
+        redo->click();assert(designer->isWindowModified());group(1,false);undo->click();assert(!designer->isWindowModified());
+        // History captures raw text, never tries to compile incomplete SQL.
+        source->setPlainText("SELECT FROM");undo->click();assert(source->toPlainText()==sourceA&&!designer->isWindowModified());
+        redo->click();assert(source->toPlainText()=="SELECT FROM"&&designer->isWindowModified()&&persisted()==baseline);undo->click();assert(source->toPlainText()==sourceA);
+        source->setPlainText(sourceB);assert(designer->isWindowModified());save();assert(!redo->isEnabled());
+        const auto savedB=persisted();assert(savedB.value("sql").toString()==sourceB&&!savedB.contains("field_layout"));
+        undo->click();assert(source->toPlainText()==sourceA&&designer->isWindowModified()&&persisted()==savedB);layout(330,0,false);
+        redo->click();assert(source->toPlainText()==sourceB&&!designer->isWindowModified()&&persisted()==savedB);
+        undo->click();assert(source->toPlainText()==sourceA);save();const auto restored=persisted();
+        assert(restored.value("sql").toString()==sourceA&&restored.value("field_layout")==baseline.value("field_layout")&&restored.value("field_captions")==baseline.value("field_captions"));
+        // The original Access 2003 undo list holds the last 20 actions.
+        for(int i=1;i<=22;++i){title->setText(QString("History step %1").arg(i));QTest::qWait(270);}
+        for(int i=22;i>2;--i){assert(undo->isEnabled());undo->click();assert(title->text()==QString("History step %1").arg(i-1));}
+        assert(!undo->isEnabled()&&redo->isEnabled()&&persisted()==restored);
+        for(int i=3;i<=22;++i){assert(redo->isEnabled());redo->click();assert(title->text()==QString("History step %1").arg(i));}
+        assert(!redo->isEnabled());title->setText("History title");save();
+        assert(persisted().value("title").toString()=="History title");
+        designer->reject();
+    });action(window,"+ Bericht")->trigger();
+    NativeStandardModuleHost host(&window,db,[]{});auto commands=host.applicationObject()->member("DoCmd",{}).object;assert(commands);
+    commands->member("OpenReport",{VbaValue::string(name.toStdString()),VbaValue::integer(2)});
+    AccessFormPreview* report=nullptr;for(const auto& document:AccessFormPreview::projectDocuments(db))if(document&&document->documentName()==name)report=document;
+    assert(report&&report->hasDataSource());QTemporaryDir output;assert(output.isValid());const auto pdf=output.filePath("history.pdf");assert(report->exportReportPdf(pdf));
+    const auto textTool=QStandardPaths::findExecutable("pdftotext");if(!textTool.isEmpty()){
+        QProcess reader;reader.start(textTool,{"-layout",pdf,"-"});assert(reader.waitForFinished(5000)&&reader.exitCode()==0);const auto text=reader.readAllStandardOutput();
+        assert(text.contains("Original history caption")&&text.contains("HISTORY_A")&&!text.contains("HISTORY_B"));
+    }
+    commands->member("Close",{VbaValue::integer(3),VbaValue::string(name.toStdString()),VbaValue::integer(2)});
+    assert(window.deleteDatabaseObject(3,name).value("error").toInt()==0);
+    for(const auto* table:{"history_report_a","history_report_b"}){assert(query.exec(QString("SELECT count(*) FROM ")+table)&&query.next()&&query.value(0).toInt()==1);query.finish();assert(query.exec(QString("DROP TABLE ")+table));query.finish();}
+}
+
 void testNativeProjectGuiExtensions(MainWindow& window,QSqlDatabase db,const std::function<void(const char*)>& phase) {
     testNativeFocusedRequery(window,db);
     testNativeDataFieldFocus(window,db);
@@ -3215,6 +3303,7 @@ void testNativeProjectGuiExtensions(MainWindow& window,QSqlDatabase db,const std
     testLongNativeTableAndQueryEditors(window,db);
     testNativeGeneratedEnterBehavior(window,db);
     testNativeLayoutAlignment(window,db);phase("native visual form alignment and sizing");
+    testNativeReportDesignerHistory(window,db);phase("native report designer undo/redo");
     testNativePhysicalDefaultKeys(window,db);
     testNativeActivePhysicalDefaultKeys(window,db);
     testNativeJoinedQueryDatasheet(window,db);phase("native joined query editable datasheet");

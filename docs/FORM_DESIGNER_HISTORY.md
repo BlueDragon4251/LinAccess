@@ -61,3 +61,29 @@ eight commands, atomic bounds/overlap refusal and Cancel. They verify saved
 form coordinates, one-step Undo/Redo, reopened bound controls, saved report
 geometry and actual PDF text from a reopened report. The source rows remain
 unchanged. F080/F148 remain broad open requirements.
+
+## Native report designer draft history
+
+The report designer now uses the same bounded history mechanism, limited to
+20 recent design actions, following the original Access 2003
+[Undo changes](https://documentation.help/MS-Office-Access-2003/achowCorrectMistakesWhenAddingEditingRecordsUndoCoS.htm)
+help. It captures raw (even incomplete) SQL and VBA, title, source-specific
+field captions/formats/geometry, grouping, start view, page band choices and
+running-sum/footer options. Undo/Redo does not compile SQL or write the database.
+Modal field, group, source and visual layout edits are individual history steps.
+An accepted group-only edit now marks the report draft modified.
+
+The saved revision used for compare-and-swap is not an undo history variable.
+The history retains the earlier draft metadata needed to restore an earlier source
+after another source was saved. Successful Save replaces the internal canonical
+base of that history step instead of adding a second user action. External
+saved page setup remains outside this history and is preserved by the existing
+report page-setup merge. No change to source rows, original artifacts or printer
+settings is introduced by Undo/Redo.
+
+The native UI test checks layout and group-only edits, incomplete SQL, saved
+baseline dirty state, the 20-step boundary and redo, source switching with Save
+and Undo back to the earlier source's exact explicit layout/caption, then actual
+PDF output from the restored saved source. The Access drop-down history list,
+Revert command, subreport-specific history and full Access 2003 event oracle
+remain open.

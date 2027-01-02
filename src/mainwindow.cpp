@@ -5095,6 +5095,11 @@ void MainWindow::editReport(const QString& existingName) {
         const auto decoded=QJsonDocument::fromJson(current->definition.toUtf8());if(!decoded.isObject()) throw linaccess::VbaRuntimeError(3251,"Ungültiger Berichtsentwurf.");old=decoded.object();
     }catch(const std::exception& error) {if(owner) messageError(this,QString::fromUtf8(error.what()));return;}
     auto visual=std::make_shared<QJsonObject>(old.value("visual_query").toObject());
+    // Draft metadata belongs to the design state, not the current saved
+    // revision used for compare-and-swap. Page setup is external to this
+    // designer and always follows the latest saved revision.
+    auto draftBase=std::make_shared<QJsonObject>(old);draftBase->remove("page_setup");
+    QPointer<linaccess::NativeDesignerHistory> history;
     const auto hash=[](const QString& value){return QString::fromLatin1(QCryptographicHash::hash(value.toUtf8(),QCryptographicHash::Sha256).toHex());};
     NativeDesignerDialog dialog(this); dialog.setObjectName("native-report-designer");
     dialog.setWindowTitle("Berichtsentwurf"); tagProjectObject(&dialog,this,db_,"report",canonical); dialog.resize(930,720);
@@ -5103,11 +5108,13 @@ void MainWindow::editReport(const QString& existingName) {
     auto* title=new QLineEdit(old.value("title").toString(),&dialog); title->setObjectName("native-report-title"); title->setPlaceholderText("Überschrift"); outer->addWidget(title);
     auto* sql=new QPlainTextEdit(&dialog); sql->setObjectName("native-report-sql"); sql->setPlaceholderText("SQL-Datenquelle des Berichts"); sql->setPlainText(old.value("sql").toString()); outer->addWidget(sql,1);
     auto* design=new QPushButton("Datenquelle entwerfen…",&dialog);design->setObjectName("native-report-source-design");outer->addWidget(design);
-    connect(design,&QPushButton::clicked,&dialog,[this,sql,visual,checkProject,hash,&dialog]{
-        try{checkProject();const auto initial=visual->value("sql_sha256").toString()==hash(sql->toPlainText()) ? visual->value("design").toObject() : QJsonObject{};
+    connect(design,&QPushButton::clicked,&dialog,[this,sql,visual,checkProject,hash,&dialog,&history]{
+        try{checkProject();if(history)history->checkpoint();const auto initial=visual->value("sql_sha256").toString()==hash(sql->toPlainText()) ? visual->value("design").toObject() : QJsonObject{};
             const auto edited=linaccess::editNativeQueryDesign(&dialog,db_,initial,checkProject,false,false);checkProject();if(!edited)return;
-            auto cursor=sql->textCursor();cursor.beginEditBlock();cursor.select(QTextCursor::Document);cursor.insertText(edited->sql);cursor.endEditBlock();
-            *visual=QJsonObject{{"sql_sha256",hash(edited->sql)},{"design",edited->state}};
+            const QJsonObject metadata{{"sql_sha256",hash(edited->sql)},{"design",edited->state}};
+            if(*visual==metadata&&sql->toPlainText()==edited->sql)return;
+            *visual=metadata;auto cursor=sql->textCursor();cursor.beginEditBlock();cursor.select(QTextCursor::Document);cursor.insertText(edited->sql);cursor.endEditBlock();
+            dialog.setWindowModified(true);if(history)history->checkpoint();
         }catch(const std::exception& error){messageError(&dialog,QString::fromUtf8(error.what()));}
     });
     if(old.contains("groups") && !old.value("groups").isArray()) {messageError(this,"Die gespeicherte Gruppierung ist ungültig.");return;}
@@ -5123,14 +5130,14 @@ void MainWindow::editReport(const QString& existingName) {
     auto* fieldEditor=new QPushButton("Feldeigenschaften…",&dialog);fieldEditor->setObjectName("native-report-field-properties");
     auto* reportLayout=new QPushButton("Visueller Detailentwurf…",&dialog);reportLayout->setObjectName("native-report-visual-layout");
     auto* displayButtons=new QHBoxLayout;displayButtons->addWidget(sourceViewButton);displayButtons->addWidget(fieldEditor);displayButtons->addWidget(reportLayout);outer->addLayout(displayButtons);
-    connect(sourceViewButton,&QPushButton::clicked,&dialog,[this,&dialog,sql,startView,checkProject] {
-        try {checkProject();const auto captured=sql->toPlainText();const auto result=editSourceView(&dialog,*startView,[&](const auto& settings){checkProject();if(sql->toPlainText()!=captured) throw linaccess::VbaRuntimeError(3420,"Datenquelle wurde geändert.");linaccess::validateNativeSourceView(db_,captured,settings);});checkProject();if(result && *result!=*startView) {*startView=*result;dialog.setWindowModified(true);}}
+    connect(sourceViewButton,&QPushButton::clicked,&dialog,[this,&dialog,sql,startView,checkProject,&history] {
+        try {checkProject();if(history)history->checkpoint();const auto captured=sql->toPlainText();const auto result=editSourceView(&dialog,*startView,[&](const auto& settings){checkProject();if(sql->toPlainText()!=captured) throw linaccess::VbaRuntimeError(3420,"Datenquelle wurde geändert.");linaccess::validateNativeSourceView(db_,captured,settings);});checkProject();if(result && *result!=*startView) {*startView=*result;dialog.setWindowModified(true);if(history)history->checkpoint();}}
         catch(const std::exception& error){messageError(&dialog,QString::fromUtf8(error.what()));}
     });
     auto groups=std::make_shared<QJsonArray>(old.value("groups").toArray());
     auto* groupButton=new QPushButton("Gruppieren und sortieren…",&dialog);groupButton->setObjectName("native-report-group-design");outer->addWidget(groupButton);
-    connect(groupButton,&QPushButton::clicked,&dialog,[this,&dialog,sql,groups,checkProject,dateGrouping] {
-        try {checkProject();const int mode=dateGrouping->currentData().toInt();const auto edited=linaccess::editNativeReportGroups(&dialog,db_,sql->toPlainText(),*groups,checkProject,mode>=0 ? std::optional<int>(mode) : std::nullopt);checkProject();if(edited) *groups=*edited;}
+    connect(groupButton,&QPushButton::clicked,&dialog,[this,&dialog,sql,groups,checkProject,dateGrouping,&history] {
+        try {checkProject();if(history)history->checkpoint();const int mode=dateGrouping->currentData().toInt();const auto edited=linaccess::editNativeReportGroups(&dialog,db_,sql->toPlainText(),*groups,checkProject,mode>=0 ? std::optional<int>(mode) : std::nullopt);checkProject();if(edited&&*groups!=*edited){*groups=*edited;dialog.setWindowModified(true);if(history)history->checkpoint();}}
         catch(const std::exception& error) {messageError(&dialog,QString::fromUtf8(error.what()));}
     });
     auto* canGrow=new QCheckBox("Text vertikal erweitern (CanGrow)",&dialog); canGrow->setObjectName("native-report-cangrow");
@@ -5192,8 +5199,12 @@ void MainWindow::editReport(const QString& existingName) {
     auto* row=new QHBoxLayout; auto* preview=addButton(row,"Vorschau"); preview->setObjectName("native-report-preview");
     auto* pdf=addButton(row,"PDF exportieren");pdf->setObjectName("native-report-export-pdf"); auto* save=addButton(row,"Speichern"); save->setObjectName("native-report-save"); outer->addLayout(row);
     installDesignerSaveShortcut(dialog,save);
-    const auto definition=[this,old,title,sql,vba,canGrow,canShrink,detailShrink,detailKeep,runningField,runningMode,runningGrow,runningNull,pageBreak,headerBreak,footerExpression,footerFormat,footerBreak,pageHeaderMode,pageFooterMode,groups,visual,hash,checkProject,revision,dateGrouping,startView,displayDraft,layoutDraft] {
-        checkProject();auto content=revision->has_value() ? QJsonDocument::fromJson((**revision).definition.toUtf8()).object() : old;
+    const auto definition=[this,draftBase,title,sql,vba,canGrow,canShrink,detailShrink,detailKeep,runningField,runningMode,runningGrow,runningNull,pageBreak,headerBreak,footerExpression,footerFormat,footerBreak,pageHeaderMode,pageFooterMode,groups,visual,hash,checkProject,revision,dateGrouping,startView,displayDraft,layoutDraft] {
+        checkProject();auto content=*draftBase;
+        if(revision->has_value()){
+            const auto page=QJsonDocument::fromJson((**revision).definition.toUtf8()).object().value("page_setup");
+            if(!page.isUndefined())content.insert("page_setup",page);
+        }
         const bool changedSource=content.value("sql").toString()!=sql->toPlainText();
         if(changedSource || !content.contains("field_captions") || !content.contains("field_formats")) {
             QJsonObject captions,formats;const auto display=linaccess::nativeDocumentInheritedDisplay(db_,sql->toPlainText());
@@ -5223,19 +5234,19 @@ void MainWindow::editReport(const QString& existingName) {
         content.insert("footer_force_new_page",footerBreak->currentIndex());
         content.insert("language","vba_subset_experimental"); return content;
     };
-    connect(reportLayout,&QPushButton::clicked,&dialog,[this,&dialog,sql,definition,layoutDraft,checkProject] {
-        try {
+    connect(reportLayout,&QPushButton::clicked,&dialog,[this,&dialog,sql,definition,layoutDraft,checkProject,&history] {
+        try {if(history)history->checkpoint();
             checkProject();const auto captured=sql->toPlainText();const auto shape=documentFieldShape(db_,captured);const auto prior=definition();
             const auto originalLayout=prior.value("field_layout");const auto geometry=linaccess::nativeReportDetailGeometry(shape.columns,originalLayout);const auto captions=prior.value("field_captions").toObject();
             QList<linaccess::NativeLayoutElement> elements;for(int i=0;i<shape.columns.size();++i){const auto field=shape.columns[i];elements.append({field,captions.value(field.toCaseFolded()).toString(field),"TextBox",{},geometry.fields[i],QSize(1,1),i,-1});}
             const auto candidate=[&](const QList<linaccess::NativeLayoutElement>& draft){auto positions=originalLayout.toObject();for(int i=0;i<draft.size();++i)if(draft[i].rect!=geometry.fields[i]){const auto r=draft[i].rect;positions.insert(draft[i].name.toCaseFolded(),QJsonObject{{"left",r.x()},{"top",r.y()},{"width",r.width()},{"height",r.height()}});}return positions;};
             if(!linaccess::editNativeFormLayout(&dialog,elements,[&](const auto& draft){(void)linaccess::nativeReportDetailGeometry(shape.columns,candidate(draft));}))return;
             checkProject();const auto now=documentFieldShape(db_,captured);if(sql->toPlainText()!=captured || now.source!=shape.source || now.columns!=shape.columns || now.types!=shape.types)throw linaccess::VbaRuntimeError(3420,"Berichtsdatenquelle wurde geändert.");
-            const auto positions=candidate(elements);if(positions!=originalLayout.toObject()){*layoutDraft=QJsonObject{{"source",captured},{"layout",positions}};dialog.setWindowModified(true);}
+            const auto positions=candidate(elements);if(positions!=originalLayout.toObject()){*layoutDraft=QJsonObject{{"source",captured},{"layout",positions}};dialog.setWindowModified(true);if(history)history->checkpoint();}
         }catch(const std::exception& error){messageError(&dialog,QString::fromUtf8(error.what()));}
     });
-    connect(fieldEditor,&QPushButton::clicked,&dialog,[this,&dialog,sql,definition,displayDraft,checkProject] {
-        try {
+    connect(fieldEditor,&QPushButton::clicked,&dialog,[this,&dialog,sql,definition,displayDraft,checkProject,&history] {
+        try {if(history)history->checkpoint();
             checkProject();const auto captured=sql->toPlainText();const auto shape=documentFieldShape(db_,captured);const auto prior=definition();
             const auto captions=prior.value("field_captions").toObject(),formats=prior.value("field_formats").toObject(),hidden=prior.value("field_hide_duplicates").toObject(),displayModes=prior.value("field_display_when").toObject(),places=prior.value("field_decimal_places").toObject();
             QList<DocumentFieldRow> rows;
@@ -5253,7 +5264,7 @@ void MainWindow::editReport(const QString& existingName) {
                 const auto& field=(*edited)[i];newCaptions.insert(field.name.toCaseFolded(),field.caption);if(field.format)newFormats.insert(field.name.toCaseFolded(),*field.format);
                 if(field.options.value("hide_duplicates").toBool())newHidden.insert(field.name.toCaseFolded(),true);if(const int mode=field.options.value("display_when").toInt())newDisplay.insert(field.name.toCaseFolded(),mode);if(field.decimalPlaces)newPlaces.insert(field.name.toCaseFolded(),*field.decimalPlaces);changed|=field.caption!=rows[i].caption || field.format!=rows[i].format||field.options!=rows[i].options||field.decimalPlaces!=rows[i].decimalPlaces;
             }
-            if(changed) {*displayDraft=QJsonObject{{"source",captured},{"captions",newCaptions},{"formats",newFormats},{"hide_duplicates",newHidden},{"display_when",newDisplay},{"decimal_places",newPlaces}};dialog.setWindowModified(true);}
+            if(changed) {*displayDraft=QJsonObject{{"source",captured},{"captions",newCaptions},{"formats",newFormats},{"hide_duplicates",newHidden},{"display_when",newDisplay},{"decimal_places",newPlaces}};dialog.setWindowModified(true);if(history)history->checkpoint();}
         }catch(const std::exception& error){messageError(&dialog,QString::fromUtf8(error.what()));}
     });
     const auto packet=[this,name,definition,checkProject,revision] {
@@ -5299,17 +5310,50 @@ void MainWindow::editReport(const QString& existingName) {
             if(!document.exportReportPdf(path)) throw linaccess::VbaRuntimeError(3251,"Bericht konnte nicht vollständig ausgegeben werden.");
         } catch(const std::exception& error) { messageError(&dialog,QString::fromUtf8(error.what())); }
     });
-    connect(save,&QPushButton::clicked,&dialog,[this,&dialog,name,definition,checkProject,revision] {
-        try {
+    connect(save,&QPushButton::clicked,&dialog,[this,&dialog,name,definition,checkProject,revision,draftBase,displayDraft,layoutDraft,&history] {
+        try {if(history)history->checkpoint();
             const auto candidate=name->text().trimmed();const auto content=definition();
             (void)linaccess::nativeStoredReport(candidate,content,db_);checkProject();
             if(AccessFormPreview::projectObjectLoaded(db_,linaccess::AccessDocumentKind::Report,candidate)) throw linaccess::VbaRuntimeError(3251,"Bericht zuerst schließen.");
             *revision=linaccess::storeNativeDesign(db_,"report",candidate,content,*revision);
             name->setText((**revision).name);name->setReadOnly(true);refreshExplorer();
             tagProjectObject(&dialog,this,db_,"report",(**revision).name);completeDesignerSave(dialog,(**revision).name);
+            *draftBase=QJsonDocument::fromJson((**revision).definition.toUtf8()).object();draftBase->remove("page_setup");
+            *displayDraft=QJsonObject{};*layoutDraft=QJsonObject{};
+            if(history)history->markSaved(true);
         } catch(const std::exception& error) { messageError(&dialog,QString::fromUtf8(error.what())); }
     });
     trackDesignerChanges(dialog);
+    auto* historyButtons=new QHBoxLayout;outer->insertLayout(2,historyButtons);
+    // Capture raw control state, never compile or execute the current SQL
+    // just to record/restore an editor draft.
+    const QList<QLineEdit*> lines{name,title,runningField,footerExpression,footerFormat};
+    const QList<QPlainTextEdit*> texts{sql,vba};
+    const QList<QComboBox*> combos{dateGrouping,runningMode,pageHeaderMode,pageFooterMode,pageBreak,headerBreak,footerBreak};
+    const QList<QCheckBox*> checks{canGrow,canShrink,detailShrink,detailKeep,runningGrow,runningNull};
+    const auto capture=[lines,texts,combos,checks,draftBase,visual,startView,groups,displayDraft,layoutDraft,checkProject]{
+        checkProject();QJsonObject state;
+        for(auto* field:lines)state.insert(field->objectName(),field->text());
+        for(auto* field:texts)state.insert(field->objectName(),field->toPlainText());
+        for(auto* field:combos)state.insert(field->objectName(),field->currentIndex());
+        for(auto* field:checks)state.insert(field->objectName(),field->isChecked());
+        state.insert("base",*draftBase);state.insert("visual",*visual);state.insert("start",*startView);
+        state.insert("groups",*groups);state.insert("display",*displayDraft);state.insert("layout",*layoutDraft);return state;
+    };
+    const auto restore=[lines,texts,combos,checks,draftBase,visual,startView,groups,displayDraft,layoutDraft,checkProject](const QJsonObject& state){
+        checkProject();*draftBase=state.value("base").toObject();*visual=state.value("visual").toObject();*startView=state.value("start").toObject();
+        *groups=state.value("groups").toArray();*displayDraft=state.value("display").toObject();*layoutDraft=state.value("layout").toObject();
+        for(auto* field:lines)if(!field->isReadOnly())field->setText(state.value(field->objectName()).toString());
+        for(auto* field:texts)field->setPlainText(state.value(field->objectName()).toString());
+        for(auto* field:combos)field->setCurrentIndex(state.value(field->objectName()).toInt());
+        for(auto* field:checks)field->setChecked(state.value(field->objectName()).toBool());
+    };
+    history=new linaccess::NativeDesignerHistory(dialog,*historyButtons,capture,restore,20);
+    const auto record=[history]{if(history)history->record();};
+    for(auto* field:lines)connect(field,&QLineEdit::textChanged,history,record);
+    for(auto* field:texts)connect(field,&QPlainTextEdit::textChanged,history,record);
+    for(auto* field:combos)connect(field,&QComboBox::currentIndexChanged,history,record);
+    for(auto* field:checks)connect(field,&QCheckBox::toggled,history,record);
     dialog.exec();
 }
 

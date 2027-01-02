@@ -16,11 +16,11 @@ class NativeDesignerHistory final : public QObject {
 public:
     using Capture=std::function<QJsonObject()>;
     using Restore=std::function<void(const QJsonObject&)>;
-    NativeDesignerHistory(QDialog& dialog,QBoxLayout& buttons,Capture capture,Restore restore);
+    NativeDesignerHistory(QDialog& dialog,QBoxLayout& buttons,Capture capture,Restore restore,qsizetype maximumUndoSteps=64);
     void record();
     // Separate an accepted modal edit from pending text/field edits.
     void checkpoint(){flush();}
-    void markSaved();
+    void markSaved(bool replaceCurrent=false);
 private:
     void flush();
     void move(int direction);
@@ -34,7 +34,7 @@ private:
     QTimer timer_;
     QVector<QByteArray> states_;
     QByteArray saved_;
-    qsizetype cursor_{},bytes_{};
+    qsizetype cursor_{},bytes_{},maximumUndoSteps_{64};
     bool fresh_{},restoring_{},available_{true};
 };
 }
