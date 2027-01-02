@@ -172,7 +172,7 @@ struct ReverseToken { enum Kind{Word,Identifier,Literal,Number,Symbol} kind;QStr
 struct ReverseRef { QString table,field; };
 struct ReverseExpression {ReverseRef ref;QString total{"Group By"},calculated;};
 struct ReverseProjection { ReverseRef ref;QString alias,total{"Group By"},calculated,wildcard; };
-struct ReverseCriterion { ReverseRef ref;QString tail,total{"Group By"}; };
+struct ReverseCriterion { ReverseRef ref;QString tail,total{"Group By"},calculated; };
 using ReverseGroups=QList<QList<ReverseCriterion>>;
 struct ReverseOrder { ReverseRef ref;int direction{1};QString total{"Group By"},calculated; };
 struct ReverseJoinCondition {ReverseRef left,right;QString op;};
@@ -223,11 +223,25 @@ public:
     }
     QString table;QList<ReverseJoin> joins;QList<ReverseProjection> projection;ReverseGroups criteria,having;QList<ReverseExpression> grouping;QList<ReverseOrder> order;
     bool distinct{},distinctRow{},topPercent{},reordered{};int top{};
+    static bool fullyWrapped(const QList<ReverseToken>& tokens,qsizetype first,qsizetype last){
+        if(first>=last||tokens[first].kind!=ReverseToken::Symbol||tokens[last].kind!=ReverseToken::Symbol||tokens[first].raw!="("||tokens[last].raw!=")")return false;
+        int depth=0;
+        for(auto i=first;i<=last;++i){
+            if(tokens[i].kind==ReverseToken::Symbol&&tokens[i].raw=="(")++depth;
+            else if(tokens[i].kind==ReverseToken::Symbol&&tokens[i].raw==")")--depth;
+            if(depth<=0&&i<last)return false;
+        }
+        return depth==0;
+    }
     static QString scalarKey(const QString& scalar){
-        // Token identity, not SQL evaluation or case folding of literal
-        // values. Retain token kinds and boundaries, including brackets.
+        // Keep token identity and literal spelling. Only remove complete
+        // redundant wrappers around the whole scalar expression.
         SimpleQueryReverse parsed(scalar);QString key=QChar(0);
-        for(const auto& token:parsed.tokens_){
+        qsizetype first=0,last=parsed.tokens_.size()-1;
+        if(last<first)throw ReverseReject{};
+        while(fullyWrapped(parsed.tokens_,first,last)){++first;--last;}
+        for(auto i=first;i<=last;++i){
+            const auto& token=parsed.tokens_[i];
             const auto part=(token.kind==ReverseToken::Word||token.kind==ReverseToken::Identifier)?token.text.toCaseFolded():token.raw;
             key+=QString::number(int(token.kind))+":"+QString::number(part.size())+":"+part;
         }
@@ -305,17 +319,18 @@ private:
         return {{},alias,calculated.total,calculated.calculated};
     }
     ReverseExpression scalarSpan(qsizetype before,bool allowAggregate){
-        qsizetype scalarFirst=before,scalarLast=pos_-1;QString mode="Group By";
-        if(allowAggregate&&tokens_[before].kind==ReverseToken::Word&&before+2<pos_&&tokens_[before+1].raw=="("&&tokens_[pos_-1].raw==")"){
+        qsizetype first=before,last=pos_-1;while(fullyWrapped(tokens_,first,last)){++first;--last;}
+        qsizetype scalarFirst=first,scalarLast=last;QString mode="Group By";
+        if(allowAggregate&&tokens_[first].kind==ReverseToken::Word&&first+2<=last&&tokens_[first+1].raw=="("&&tokens_[last].raw==")"){
             for(const auto& candidate:totalModes){
-                if(candidate=="Group By"||candidate=="Where"||candidate=="Expression"||tokens_[before].text.compare(candidate,Qt::CaseInsensitive)!=0)continue;
+                if(candidate=="Group By"||candidate=="Where"||candidate=="Expression"||tokens_[first].text.compare(candidate,Qt::CaseInsensitive)!=0)continue;
                 int level=0;bool enclosed=true;
-                for(qsizetype i=before+1;i<pos_;++i){
+                for(qsizetype i=first+1;i<=last;++i){
                     if(tokens_[i].kind==ReverseToken::Symbol&&tokens_[i].raw=="(")++level;
                     else if(tokens_[i].kind==ReverseToken::Symbol&&tokens_[i].raw==")")--level;
-                    if(level==0&&i<pos_-1){enclosed=false;break;}
+                    if(level==0&&i<last){enclosed=false;break;}
                 }
-                if(enclosed&&level==0){mode=candidate;scalarFirst=before+2;scalarLast=pos_-2;}
+                if(enclosed&&level==0){mode=candidate;scalarFirst=first+2;scalarLast=last-1;}
                 break;
             }
         }
@@ -361,7 +376,29 @@ private:
     }
     ReverseCriterion predicate(bool allowAggregate){
         const bool negate=word("NOT");
-        const auto expr=expression(allowAggregate);ReverseCriterion criterion{expr.ref,{},expr.total};
+        const auto before=pos_;
+        const auto startPredicate=[&]{
+            if(pos_>=tokens_.size())return false;
+            const auto& t=tokens_[pos_];
+            return (t.kind==ReverseToken::Symbol&&QSet<QString>{"=","<>","<",">","<=",">="}.contains(t.raw))||
+                atWord("IS")||atWord("BETWEEN")||atWord("IN")||atWord("NOT")||atWord("LIKE");
+        };
+        ReverseExpression expr;
+        try{expr=expression(allowAggregate);if(!startPredicate())throw ReverseReject{};}
+        catch(const ReverseReject&){
+            pos_=before;int depth=0;
+            while(pos_<tokens_.size()){
+                if(depth==0){
+                    if(startPredicate())break;
+                    if(atWord("AND")||atWord("OR")||atWord("HAVING")||atWord("ORDER")||atWord("GROUP")||atWord("WHERE")||atSymbol(",")||atSymbol(";"))throw ReverseReject{};
+                }
+                if(atSymbol("(")){if(++depth>16)throw ReverseReject{};}
+                else if(atSymbol(")")){if(--depth<0)throw ReverseReject{};}
+                ++pos_;
+            }
+            if(depth||pos_==before||!startPredicate())throw ReverseReject{};expr=scalarSpan(before,allowAggregate);
+        }
+        ReverseCriterion criterion{expr.ref,{},expr.total,expr.calculated};
         if(negate){
             // Access-generated NOT (field)=literal is a negated comparison,
             // not a Boolean negation of the field before the comparison.
@@ -671,22 +708,28 @@ std::optional<NativeQueryDesign> reverseSelection(QSqlDatabase database,const QS
                     return ok&&number>=std::numeric_limits<qint32>::min()&&number<=std::numeric_limits<qint32>::max()&&integer.match(value).hasMatch()?value:QString{};
                 };
                 for(const auto& item:groups[group]){
-                    const auto field=resolveExpression(item.ref);const auto key=field.key();const auto mode=totals&&!having?QString("Where"):item.total;
+                    const bool calculated=!item.calculated.isEmpty();
+                    ReverseResolved field;QString key,mode;int at=-1;
+                    if(calculated){
+                        if(totals&&!having)throw ReverseReject{};
+                        mode=item.total;if(mode=="Expression")throw ReverseReject{};
+                        key=modeKey(item.calculated,mode);
+                        for(int i=0;i<rows.size();++i)if(rows[i].contains("expression")&&modeKey(rows[i].value("expression").toString(),rows[i].value("total").toString())==key){if(at>=0)throw ReverseReject{};at=i;}
+                        if(at<0)throw ReverseReject{};
+                    }else{
+                        field=resolveExpression(item.ref);key=field.key();mode=totals&&!having?QString("Where"):item.total;
+                        validMode(field,mode);
+                    }
                     QString tail=item.tail;
-                    const auto exclusion=integerExclusion(tail);
+                    const auto exclusion=calculated?QString{}:integerExclusion(tail);
                     if(criterionModes.contains(key)){
-                        // Repeated non-null signed integer exclusions are
-                        // exactly the same three-valued comparison as NOT IN.
-                        // Other repeated criteria still have no grid proof.
                         if(criterionModes.value(key)!=mode||exclusion.isEmpty()||!exclusions.contains(key)||exclusions.value(key).size()>=255)throw ReverseReject{};
                         exclusions[key].append(exclusion);tail="NOT IN ("+exclusions.value(key).join(", ")+")";
                     }else{
                         criterionModes.insert(key,mode);
                         if(!exclusion.isEmpty())exclusions.insert(key,{exclusion});
                     }
-                    validMode(field,mode);
-                    int at=rowIndex(field);
-                    if(at<0){rows.append(fieldRow(field,false,{},mode));at=rows.size()-1;}
+                    if(!calculated){at=rowIndex(field);if(at<0){rows.append(fieldRow(field,false,{},mode));at=rows.size()-1;}}
                     if(rows[at].value("total").toString()!=mode)throw ReverseReject{};
                     if(group==0)rows[at].insert("criteria",tail);
                     else{

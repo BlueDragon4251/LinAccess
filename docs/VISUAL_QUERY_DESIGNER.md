@@ -678,3 +678,23 @@ has zero result rows in this execution, so it is not evidence that the full
 original login workflow succeeds. In total 70 of 98 original query artifacts
 recover, 67 match typed row multisets (222,174 rows), three matching
 missing-parameter errors (3061); no accepted mismatches.
+
+### Criteria on matching calculated fields
+
+A deterministic calculated WHERE or HAVING operand can now recover the
+matching already projected calculated grid row with the same expression and
+total mode. Balanced redundant parentheses around the entire expression do
+not change that identity, but the parser does not strip internal grouping,
+fold literal spelling, infer unknown aliases, or apply a HAVING predicate
+before grouping. It does not invent an unprojected calculated criterion or
+merge repeated calculated criteria without proof.
+
+The actual grid restores IIf group criteria and a calculated Sum(IIf(...))
+HAVING condition, compares original and regenerated results, retains
+unchanged SQL, modifies the projected criterion, independently evaluates SQL,
+runs and saves the real query. The pinned Kassa differential comparison now
+includes qrytblMünzlisteJournalABuEB with its original TOP 5 date-dependent
+group expression and HAVING condition: 71 of 98 original query artifacts
+recover, 68 identical typed row multisets (222,179 rows, five additional rows),
+three matching missing-parameter errors (3061); no accepted mismatches.
+This checks the cash-float query design, not full original day closeout.

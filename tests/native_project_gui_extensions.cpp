@@ -4099,6 +4099,46 @@ void testNativeQueryCalendarDateReverse(MainWindow& window,QSqlDatabase db) {
     assert(window.deleteDatabaseObject(1,name).value("error").toInt()==0);assert(sql.exec("DROP TABLE reverse_calendar"));
 }
 
+void testNativeQueryCalculatedCriterionReverse(MainWindow& window,QSqlDatabase db) {
+    using namespace linaccess;
+    QSqlQuery sql(db);assert(sql.exec("CREATE TABLE reverse_calc_condition(id INTEGER PRIMARY KEY,active INTEGER,cash INTEGER)"));
+    assert(sql.exec("INSERT INTO reverse_calc_condition VALUES(1,1,20),(2,0,80),(3,1,NULL),(4,1,30)"));sql.finish();
+    const QString name="Native calculated criterion";
+    const QString original="SELECT TOP 5 id,IIf([active],[cash],Null) AS OptionValue FROM reverse_calc_condition GROUP BY id,IIf([active],[cash],Null) HAVING (((id) Is Not Null) AND ((IIf([active],[cash],Null)) Is Not Null)) ORDER BY id DESC;";
+    const auto recovered=nativeQueryDesignFromSql(db,original);assert(recovered);
+    const auto fields=recovered->state.value("fields").toArray();assert(fields.size()==2&&fields[1].toObject().value("expression").toString()=="IIf([active],[cash],Null)"&&fields[1].toObject().value("criteria").toString()=="IS NOT NULL");
+    const auto before=executeAccessQueryPlan(db,compileAccessQuery(original),{}),after=executeAccessQueryPlan(db,compileAccessQuery(recovered->sql),{});
+    assert(before.columns==after.columns&&before.columnTypes==after.columnTypes&&before.rows==after.rows&&after.rows.size()==2);
+    assert(after.rows[0][0].toInt()==4&&after.rows[0][1].toInt()==30&&after.rows[1][0].toInt()==1&&after.rows[1][1].toInt()==20);
+    const auto aggregate=nativeQueryDesignFromSql(db,"SELECT active,Sum(IIf([active],[cash],0)) AS total FROM reverse_calc_condition GROUP BY active HAVING ((Sum(IIf([active],[cash],0)))>10) ORDER BY active");assert(aggregate);
+    const auto aggregateRows=executeAccessQueryPlan(db,compileAccessQuery(aggregate->sql),{});assert(aggregateRows.rows.size()==1&&aggregateRows.rows[0][1].toDouble()==50);
+    for(const auto* unsupported:{
+        "SELECT id,IIf([active],[cash],Null) AS val FROM reverse_calc_condition GROUP BY id,IIf([active],[cash],Null) HAVING IIf([active],[cash],0)>5",
+        "SELECT id FROM reverse_calc_condition WHERE IIf([active],[cash],0)>5",
+        "SELECT id,IIf([active],[cash],Null) AS val FROM reverse_calc_condition WHERE IIf([active],[cash],Null)>5 GROUP BY id,IIf([active],[cash],Null)",
+        "SELECT id,IIf([active],[cash],Null) AS val FROM reverse_calc_condition GROUP BY id,IIf([active],[cash],Null) HAVING IIf([active],[cash],Null)>5 AND IIf([active],[cash],Null)<40"
+    })assert(!nativeQueryDesignFromSql(db,unsupported));
+    QTimer::singleShot(0,&window,[&]{
+        auto* editor=qobject_cast<QDialog*>(QApplication::activeModalWidget());assert(editor&&editor->objectName()=="native-query-designer");
+        editor->findChild<QLineEdit*>("native-query-name")->setText(name);auto* source=editor->findChild<QPlainTextEdit*>("native-query-sql");source->setPlainText(original);
+        const auto open=[&](bool modify){
+            QTimer::singleShot(0,editor,[&,modify]{
+                auto* dialog=qobject_cast<QDialog*>(QApplication::activeModalWidget());assert(dialog&&dialog->objectName()=="native-query-builder");
+                auto* grid=dialog->findChild<QTableWidget*>("native-query-builder-fields");assert(grid&&grid->rowCount()==4&&grid->item(1,1)->text()=="IIf([active],[cash],Null)"&&grid->item(1,4)->text()=="IS NOT NULL");
+                if(modify)grid->item(1,4)->setText("> 20");
+                auto* apply=dialog->findChild<QPushButton*>("native-query-builder-apply");assert(apply&&apply->isEnabled());apply->click();
+            });editor->findChild<QPushButton*>("native-query-design")->click();
+        };
+        open(false);assert(source->toPlainText()==original);open(true);assert(source->toPlainText()!=original);
+        const auto changed=executeAccessQueryPlan(db,compileAccessQuery(source->toPlainText()),{});assert(changed.rows.size()==1&&changed.rows[0][0].toInt()==4&&changed.rows[0][1].toInt()==30);
+        QSqlQuery expected(db);assert(expected.exec("SELECT id,CASE WHEN active<>0 THEN cash ELSE NULL END FROM reverse_calc_condition GROUP BY id,CASE WHEN active<>0 THEN cash ELSE NULL END HAVING CASE WHEN active<>0 THEN cash ELSE NULL END >20 ORDER BY id DESC")&&expected.next());assert(changed.rows[0][0]==expected.value(0)&&changed.rows[0][1]==expected.value(1)&&!expected.next());expected.finish();
+        editor->findChild<QPushButton*>("native-query-run")->click();auto* grid=editor->findChild<QTableView*>();assert(grid&&grid->model()->rowCount()==1&&grid->model()->index(0,1).data().toInt()==30);
+        editor->findChild<QPushButton*>("native-query-save")->click();
+    });action(window,"+ Abfrage")->trigger();
+    const auto revision=findNativeDocument(db,"query",name);assert(revision&&QJsonDocument::fromJson(revision->definition.toUtf8()).object().value("visual_query").toObject().value("design").toObject().value("fields").toArray()[1].toObject().value("criteria").toString()=="> 20");
+    assert(window.deleteDatabaseObject(1,name).value("error").toInt()==0);assert(sql.exec("DROP TABLE reverse_calc_condition"));
+}
+
 void testNativeProjectGuiExtensions(MainWindow& window,QSqlDatabase db,const std::function<void(const char*)>& phase) {
     testNativeFocusedRequery(window,db);
     testNativeDataFieldFocus(window,db);
@@ -4123,6 +4163,7 @@ void testNativeProjectGuiExtensions(MainWindow& window,QSqlDatabase db,const std
     testNativeQueryNestedInnerReverse(window,db);phase("native nested inner graph reverse");
     testNativeQueryNegatedExclusionsReverse(window,db);phase("native negated integer exclusion reverse");
     testNativeQueryCalendarDateReverse(window,db);phase("native calendar date expression reverse");
+    testNativeQueryCalculatedCriterionReverse(window,db);phase("native calculated field criteria reverse");
     testNativePhysicalDefaultKeys(window,db);
     testNativeActivePhysicalDefaultKeys(window,db);
     testNativeJoinedQueryDatasheet(window,db);phase("native joined query editable datasheet");
