@@ -1548,8 +1548,9 @@ bool AccessFormPreview::renderReport(QPrinter& printer) {
                     for(int i=0;i<dataColumns_.size();++i)if(dataColumns_[i].compare(field,Qt::CaseInsensitive)==0){if(column>=0)return failure();column=i;}
                     if(column<0)return failure();
                     const auto type=runningColumnTypes[column].toUpper();
-                    if(rule.textComparison()){
-                        if(!QSet<QString>{"TEXT","MEMO","LONGTEXT","CHAR","VARCHAR"}.contains(type))return failure();
+                    const bool textType=QSet<QString>{"TEXT","MEMO","LONGTEXT","CHAR","VARCHAR"}.contains(type);
+                    if(rule.textComparison()||(rule.nullTest()&&textType)){
+                        if(!textType||!aggregateControl.isEmpty())return failure();
                     }else if(!QSet<QString>{"INTEGER","INT","INTEGER1","INTEGER2","INTEGER4","CURRENCY_TICKS","DECIMAL_EXACT"}.contains(type))return failure();
                     if(!aggregateControl.isEmpty()&&dataTypes_.value(dataColumns_[column].toCaseFolded()).compare(runningColumnTypes[column],Qt::CaseInsensitive)!=0)return failure();
                     (void)resolveOleColor(rule.style.foreColor);(void)resolveOleColor(rule.style.backColor);
@@ -2215,8 +2216,8 @@ bool AccessFormPreview::renderReport(QPrinter& printer) {
                             const auto type=runningColumnTypes[rule.column];
                             operand=linaccess::qtFieldValue(recordRows_[band.group->first].value(rule.column),type);
                             const bool isNull=operand.kind==linaccess::VbaValue::Kind::Null;
-                            const bool textOperand=rule.condition.textComparison();
-                            if(!isNull&&textOperand)(void)linaccess::nativeConditionalFoldText(operand);
+                            const bool textOperand=rule.condition.textComparison()||(rule.condition.nullTest()&&QSet<QString>{"TEXT","MEMO","LONGTEXT","CHAR","VARCHAR"}.contains(type.toUpper()));
+                            if(!isNull&&rule.condition.textComparison())(void)linaccess::nativeConditionalFoldText(operand);
                             const auto exact=isNull||textOperand?linaccess::VbaValue{}:linaccess::nativeConditionalNumber(operand,false);
                             for(int row=band.group->first+1;row<band.group->second;++row){
                                 const auto value=linaccess::qtFieldValue(recordRows_[row].value(rule.column),type);

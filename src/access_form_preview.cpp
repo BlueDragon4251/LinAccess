@@ -4256,7 +4256,7 @@ linaccess::VbaValue AccessFormPreview::nativeConditionalOperand(const QString& t
             throw VbaRuntimeError(3251,"Calculated conditional value is not available");
         return *cached;
     }
-    if(rule.textComparison()){
+    if(rule.textComparison()||(rule.nullTest()&&!source.isEmpty()&&QSet<QString>{"TEXT","MEMO","LONGTEXT","CHAR","VARCHAR"}.contains(type))){
         if(!source.isEmpty()&&(columnIndex(source,dataColumns_)<0||
            !QSet<QString>{"TEXT","MEMO","LONGTEXT","CHAR","VARCHAR"}.contains(type)))
             throw VbaRuntimeError(3251,"Conditional text reference requires a text textbox");

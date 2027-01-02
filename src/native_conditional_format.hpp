@@ -81,6 +81,7 @@ struct NativeConditionalRule {
     std::string expressionControl;
     enum class Predicate { Compare, IsNull, NotNull, TextEqual, TextNotEqual } predicate{Predicate::Compare};
     bool textComparison() const {return predicate==Predicate::TextEqual||predicate==Predicate::TextNotEqual;}
+    bool nullTest() const {return predicate==Predicate::IsNull||predicate==Predicate::NotNull;}
     bool matches(const VbaValue& input) const {
         if(type==2){if(input.kind!=VbaValue::Kind::Boolean)throw VbaRuntimeError(3251,"Conditional focus requires actual focus evidence");return input.boolean;}
         if(textComparison()){
@@ -88,8 +89,11 @@ struct NativeConditionalRule {
             const bool equal=nativeConditionalFoldText(input)==nativeConditionalFoldText(lower);
             return predicate==Predicate::TextEqual?equal:!equal;
         }
-        if(predicate!=Predicate::Compare) {
-            if(input.kind!=VbaValue::Kind::Null)(void)nativeConditionalNumber(input,false);
+        if(nullTest()) {
+            // IsNull distinguishes missing data from a zero-length string;
+            // it performs no text collation or numeric coercion.
+            if(input.kind!=VbaValue::Kind::Null&&input.kind!=VbaValue::Kind::Text&&input.kind!=VbaValue::Kind::Empty)
+                (void)nativeConditionalNumber(input,false);
             return predicate==Predicate::IsNull ? input.kind==VbaValue::Kind::Null : input.kind!=VbaValue::Kind::Null;
         }
         if(input.kind==VbaValue::Kind::Null)return false;

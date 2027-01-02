@@ -4088,6 +4088,7 @@ void testNativeConditionalExpressionRules() {
     const auto isNull=nativeConditionalExpression(VbaValue::string("IsNull ( [Amount] )"),style);
     const auto notNull=nativeConditionalExpression(VbaValue::string("Not ISNULL([Amount])"),style);
     assert(isNull.matches(VbaValue{})&&!isNull.matches(VbaValue::integer(0))&&!notNull.matches(VbaValue{})&&notNull.matches(VbaValue::integer(0)));
+    for(const auto& text:{VbaValue::string(""),VbaValue::string("Österreich"),VbaValue::empty()})assert(!isNull.matches(text)&&notNull.matches(text));
     for(const std::string bad:{"Rnd() > 0","[Amount]+1 > 0","[Amount] <= [Limit]","[Amount] <= 120 Or True","IsNull([Amount]) Or True","Not [Amount] <= 3","[Amount] = 1,2","[A[B] = 1","[Amount] = 1e5"}){
         int error=0;try{(void)nativeConditionalExpression(VbaValue::string(bad),style);}catch(const VbaRuntimeError& failure){error=failure.number;}assert(error==3251);
     }
@@ -4455,6 +4456,15 @@ End Sub
     assert(first->member("Expression1",{}).asText()==R"EXPR("Seattle")EXPR");
     first->member("Modify",{VbaValue::integer(0),VbaValue::integer(2),VbaValue::string(R"EXPR("A""B")EXPR")});
     state(true,false);assert(first->member("Expression1",{}).asText()==R"EXPR("A""B")EXPR");
+    rules->member("Delete",{});
+    auto nullRule=rules->objectMember("Add",{VbaValue::integer(1),VbaValue::missing(),VbaValue::string("IsNull([City])")}).object;
+    auto nonnullRule=rules->objectMember("Add",{VbaValue::integer(1),VbaValue::missing(),VbaValue::string("Not IsNull([City])")}).object;
+    nullRule->assign("ForeColor",VbaValue::integer(255));nonnullRule->assign("BackColor",VbaValue::longInteger(65280));
+    record(3);assert(root->item("City").kind==VbaValue::Kind::Text&&root->item("City").asText().empty());state(false,true);
+    record(4);assert(root->item("City").kind==VbaValue::Kind::Null);state(true,false);
+    root->assignItem("City",VbaValue::string("Österreich"));assert(preview.hasUnsavedChanges());state(false,true);
+    root->member("Undo",{});assert(!preview.hasUnsavedChanges()&&root->item("City").kind==VbaValue::Kind::Null);state(true,false);
+    record(5);state(false,true);
     assert(query.exec("SELECT City FROM CityConditionRows ORDER BY ID")&&query.next()&&query.value(0).toString()=="Seattle"&&query.next()&&query.value(0).toString()=="seattle"&&query.next()&&query.value(0).toString()=="Portland"&&query.next()&&query.value(0).toString().isEmpty()&&!query.value(0).isNull()&&query.next()&&query.value(0).isNull()&&query.next()&&query.value(0).toString()=="A\"B"&&!query.next());query.finish();
     assert(preview.close());
     std::cout<<"Native field-value text conditions: quoted literals, case-insensitive equality, Null/empty, VBA Modify and Undo verified\n";

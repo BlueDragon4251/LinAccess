@@ -632,8 +632,9 @@ void testNativeSavedTextGroupConditionalDesign() {
     const QJsonObject magenta{{"type",0},{"operator",2},{"expression1","\"alpha\""},{"font_bold",true},{"font_italic",false},{"font_underline",false},{"fore_color",0},{"back_color",16711935}};
     auto cyan=magenta;cyan["operator"]=3;cyan["back_color"]=16776960;
     auto yellow=magenta;yellow["type"]=1;yellow.remove("operator");yellow["expression1"]="[native_group_header_0] = \"beta\"";yellow["back_color"]=65535;
+    auto red=magenta;red["type"]=1;red.remove("operator");red["expression1"]="IsNull([native_group_header_0])";red["back_color"]=255;
     const QString name="Saved text group conditions";
-    const QJsonObject def{{"sql","SELECT grp,amount FROM TextGroupRuleRows ORDER BY id"},{"groups",QJsonArray{QJsonObject{{"field","grp"},{"header",true},{"footer_expression","=Sum([amount])"}}}},{"conditional_formats",QJsonObject{{"native_group_header_0",QJsonArray{magenta,cyan}},{"native_group_footer_0",QJsonArray{yellow}}}}};
+    const QJsonObject def{{"sql","SELECT grp,amount FROM TextGroupRuleRows ORDER BY id"},{"groups",QJsonArray{QJsonObject{{"field","grp"},{"header",true},{"footer_expression","=Sum([amount])"}}}},{"conditional_formats",QJsonObject{{"native_group_header_0",QJsonArray{magenta,cyan,red}},{"native_group_footer_0",QJsonArray{yellow}}}}};
     (void)storeNativeDesign(db,"report",name,def,{});const auto stored=loadNativeStoredReport(db,name);assert(stored);
     AccessFormPreview preview(name,stored->layout,stored->code,db,nullptr,false,{},std::nullopt,0,-1,stored->recordSource);const auto file=output.filePath("text-group.pdf");assert(preview.exportReportPdf(file)&&preview.close());
     const auto rasterTool=QStandardPaths::findExecutable("pdftoppm");
@@ -641,7 +642,7 @@ void testNativeSavedTextGroupConditionalDesign() {
     const auto rows=[](const QString& path,QColor color){const QImage page(path);assert(!page.isNull());QList<int> ys;for(int y=0;y<page.height();++y){int pixels=0;for(int x=0;x<page.width();++x)if(page.pixelColor(x,y)==color)++pixels;if(pixels>=40)ys.append(y);}return ys;};
     if(!rasterTool.isEmpty()){
         const auto prefix=output.filePath("text-group-colors");raster(file,prefix);const auto path=prefix+"-1.png";const auto m=rows(path,Qt::magenta),c=rows(path,Qt::cyan),y=rows(path,Qt::yellow);assert(m.size()>=10&&c.size()>=10&&y.size()>=10&&m.last()<c.first()&&c.last()<y.first());
-        for(const auto& band:{m,c,y})assert(band.last()-band.first()+1<=25);
+        const auto n=rows(path,Qt::red);assert(n.size()>=10);for(const auto& band:{m,c,y,n})assert(band.last()-band.first()+1<=25);
     }
     auto invalid=def;invalid["conditional_formats"]=QJsonObject{{"native_group_footer_0",QJsonArray{magenta}}};int error=0;try{(void)nativeStoredReport(name,invalid,db);}catch(const VbaRuntimeError& e){error=e.number;}assert(error==3251);
     const QJsonObject repeatDef{{"sql","SELECT grp,amount FROM TextGroupRuleRows WHERE grp='ALPHA' ORDER BY id"},{"groups",QJsonArray{QJsonObject{{"field","grp"},{"header",true},{"repeat_header",true}}}},{"detail_force_new_page",2},{"conditional_formats",QJsonObject{{"native_group_header_0",QJsonArray{magenta}}}}};
@@ -652,6 +653,15 @@ void testNativeSavedTextGroupConditionalDesign() {
         const auto prefix=output.filePath("repeat-text-colors");raster(repeatFile,prefix);
         for(int page=1;page<=3;++page){const auto m=rows(prefix+"-"+QString::number(page)+".png",Qt::magenta);assert(m.size()>=10&&m.last()-m.first()+1<=25);}
     }
+    assert(q.exec("CREATE TABLE TextNullRows(ID INTEGER4 PRIMARY KEY, marker TEXT)"));assert(q.exec("INSERT INTO TextNullRows VALUES(1,NULL),(2,''),(3,'Österreich')"));q.finish();
+    const QString nullName="Saved text Null conditions";auto nullRule=red;nullRule["expression1"]="IsNull([marker])";auto nonnullRule=nullRule;nonnullRule["expression1"]="Not IsNull([marker])";nonnullRule["back_color"]=65280;
+    const QJsonObject nullDef{{"sql","SELECT marker FROM TextNullRows ORDER BY id"},{"conditional_formats",QJsonObject{{"marker",QJsonArray{nullRule,nonnullRule}}}}};
+    (void)storeNativeDesign(db,"report",nullName,nullDef,{});const auto nullReport=loadNativeStoredReport(db,nullName);assert(nullReport);
+    AccessFormPreview nullPreview(nullName,nullReport->layout,nullReport->code,db,nullptr,false,{},std::nullopt,0,-1,nullReport->recordSource);const auto nullFile=output.filePath("text-null.pdf");assert(nullPreview.exportReportPdf(nullFile)&&nullPreview.close());
+    if(!rasterTool.isEmpty()){
+        const auto prefix=output.filePath("text-null-colors");raster(nullFile,prefix);const auto path=prefix+"-1.png";const auto n=rows(path,Qt::red),nonnull=rows(path,Qt::green);assert(n.size()>=10&&nonnull.size()>=2*n.size()-2&&n.last()<nonnull.first());
+    }
+    assert(q.exec("SELECT marker FROM TextNullRows ORDER BY id")&&q.next()&&q.value(0).isNull()&&q.next()&&!q.value(0).isNull()&&q.value(0).toString().isEmpty()&&q.next()&&q.value(0).toString()=="Österreich"&&!q.next());q.finish();
     assert(q.exec("SELECT grp,amount FROM TextGroupRuleRows ORDER BY id"));for(int i=0;i<6;++i){assert(q.next()&&q.value(1).toInt()==(i<5?i+6:3));if(i<5)assert(q.value(0).toString()==(i<3?"ALPHA":"BETA"));else assert(q.value(0).isNull());}assert(!q.next());q.finish();
     std::cout<<"Native saved text group conditional report: equality, inequality, constant header expression, Null, repeated header PDF and unchanged source verified\n";
 }
