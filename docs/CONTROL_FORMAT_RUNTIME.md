@@ -177,3 +177,19 @@ readback. The File menu exposes a guarded Access-formatting-reference JSON impor
 with explicit confirmation and current-project identity recheck. The
 metadata is retained locally in the project; runtime attachment remains
 separate.
+
+### Matched design reference in single-form view
+
+For an exact original-source match, the runtime can attach a complete
+supported per-textbox list from the separately imported Access 11
+design-reference file. It evaluates only the existing bounded conditions
+against ordinary accepted/cached form values. An unavailable or incompatible
+control still has no replacement collection. For the supported single form,
+the imported rule order, style, first match and session-local collection
+updates are used; reopening reads the immutable reference again. The
+alternate datasheet renderer is not a conditional-format renderer and
+cannot be explicitly requested or switched into with a matched reference.
+No original rule binary, imported design, record or reference is altered
+by applying styles. A synthetic exact-source integration fixture tests both
+the field-value and cross-control reference, record changes, Undo, re-open,
+and the byte-exact source guard. It is not a real Kassa reference export.

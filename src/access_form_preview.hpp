@@ -140,6 +140,7 @@ private:
     void refreshTextAlignments();
     void refreshTextAlignments(bool completedCalculation);
     linaccess::NativeConditionalStore* conditionalStore(bool create) const;
+    void recoverNativeConditionalFormats(const QByteArray& source);
     std::shared_ptr<linaccess::NativeConditionalCollection> nativeConditionalCollection(const QString& name);
     void refreshConditionalFormats();
     void refreshConditionalFormats(bool allowCalculated);

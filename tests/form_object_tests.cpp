@@ -4045,11 +4045,18 @@ void testNativeConditionalReferenceEvidence() {
     using namespace linaccess;
     // Synthetic fixture, not an Access 11 observation of the original Kassa.
     const QByteArray source=R"FORM(Begin Form
+RecordSource ="ConditionalRefRows"
+DefaultView =0
+ViewsAllowed =0
+AllowAdditions =0
 Width =5000
 Begin Section
 Height =900
 Begin TextBox
 Name ="Amount"
+ControlSource ="Amount"
+ForeColor =0
+BackColor =16777215
 Width =1600
 Height =300
 ConditionalFormat = Begin
@@ -4058,12 +4065,22 @@ End
 End
 Begin TextBox
 Name ="CaptionText"
+ControlSource ="CaptionText"
+ForeColor =0
+BackColor =16777215
 Top =400
 Width =1600
 Height =300
 ConditionalFormat = Begin
 0x0304
 End
+End
+Begin TextBox
+Name ="KeyID"
+ControlSource ="ID"
+Top =750
+Width =1600
+Height =150
 End
 End
 End
@@ -4127,6 +4144,49 @@ End
     assert(rejected&&count()==2);
     result=nativeConditionalReferenceFromProject(db,source,"form","Synthetic");assert(result&&result->complete()&&result->supported["amount"].front().style.foreColor==255);
     assert(!nativeConditionalReferenceFromProject(db,source+"\n","form","Synthetic")&&!nativeConditionalReferenceFromProject(db,source,"report","Synthetic"));
+    assert(q.exec("SELECT source_bytes FROM _la_access_artifacts WHERE kind='form'")&&q.next()&&q.value(0).toByteArray()==source&&!q.next());q.finish();
+
+    assert(q.exec("CREATE TABLE ConditionalRefRows(ID INTEGER4 PRIMARY KEY, Amount INTEGER4, CaptionText TEXT)"));
+    assert(q.exec("INSERT INTO ConditionalRefRows VALUES(1,99,'A'),(2,100,'B'),(3,101,'C'),(4,NULL,'D')"));q.finish();
+    {
+        AccessFormPreview preview("Synthetic",source,{},db);
+        assert(preview.hasDataSource());preview.show();QApplication::processEvents();
+        auto root=makePreviewFormObject(preview);
+        auto* amount=preview.findChild<QLineEdit*>("access-control-Amount");
+        auto* caption=preview.findChild<QLineEdit*>("access-control-CaptionText");
+        auto* selector=preview.findChild<QComboBox*>("access-record-selector");
+        assert(amount&&caption&&selector&&amount->property("la_conditional_reference_live").toBool()&&caption->property("la_conditional_reference_live").toBool());
+        auto collection=root->objectMember("Amount",{}).object->objectMember("FormatConditions",{}).object;
+        assert(collection&&collection->member("Count",{}).asNumber()==1);
+        auto expression=root->objectMember("CaptionText",{}).object->objectMember("FormatConditions",{}).object;
+        assert(expression&&expression->member("Count",{}).asNumber()==1);
+        const auto color=[](QLineEdit* target){return target->palette().color(QPalette::Active,QPalette::Text);};
+        const auto state=[&](bool a,bool b){
+            assert(color(amount)==(a?QColor(255,0,0):QColor(0,0,0))&&amount->font().bold()==a);
+            assert(color(caption)==(b?QColor(255,0,0):QColor(0,0,0))&&caption->font().bold()==b);
+            assert(!amount->property("la_conditional_error").toInt()&&!caption->property("la_conditional_error").toInt());
+        };
+        const auto record=[&](int row){selector->setCurrentIndex(row+1);QApplication::processEvents();assert(root->item("KeyID").asNumber()==row+1&&!preview.hasUnsavedChanges());};
+        state(true,true);record(1);state(false,true);record(2);state(false,false);
+        root->assignItem("Amount",VbaValue::integer(99));state(true,true);assert(preview.hasUnsavedChanges());
+        root->member("Undo",{});state(false,false);assert(!preview.hasUnsavedChanges());
+        record(3);state(false,false);record(0);
+        collection->member("Delete",{});state(false,true);
+        assert(collection->member("Count",{}).asNumber()==0&&preview.close());
+    }
+    {
+        AccessFormPreview reopened("Synthetic",source,{},db);
+        auto original=makePreviewFormObject(reopened)->objectMember("Amount",{}).object->objectMember("FormatConditions",{}).object;
+        assert(original->member("Count",{}).asNumber()==1&&reopened.close());
+    }
+    {
+        AccessFormPreview mismatch("Synthetic",source+"\n",{},db);
+        int error=0;try{(void)makePreviewFormObject(mismatch)->objectMember("Amount",{}).object->objectMember("FormatConditions",{});}catch(const VbaRuntimeError& e){error=e.number;}
+        assert(error==3251&&mismatch.close());
+    }
+    int viewError=0;try{AccessFormPreview grid("Synthetic",source,{},db,nullptr,false,{}, {},0,-1,{}, {},{}, {},{},3);}catch(const VbaRuntimeError& e){viewError=e.number;}
+    assert(viewError==3251);
+    assert(q.exec("SELECT Amount FROM ConditionalRefRows ORDER BY ID")&&q.next()&&q.value(0).toInt()==99&&q.next()&&q.value(0).toInt()==100&&q.next()&&q.value(0).toInt()==101&&q.next()&&q.value(0).isNull()&&!q.next());q.finish();
     assert(q.exec("SELECT source_bytes FROM _la_access_artifacts WHERE kind='form'")&&q.next()&&q.value(0).toByteArray()==source&&!q.next());q.finish();
     db.close();
     std::cout<<"Conditional reference: exact source/origin/control identity, complete and unavailable rules, malformed and unsupported rejection verified\n";
