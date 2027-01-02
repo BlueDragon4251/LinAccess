@@ -3965,6 +3965,58 @@ void testNativeQueryWrappedAggregateReverse(MainWindow& window,QSqlDatabase db) 
     assert(window.deleteDatabaseObject(1,name).value("error").toInt()==0);assert(sql.exec("DROP TABLE reverse_wrapped"));
 }
 
+void testNativeQueryNestedInnerReverse(MainWindow& window,QSqlDatabase db) {
+    using namespace linaccess;
+    QSqlQuery sql(db);
+    assert(sql.exec("CREATE TABLE reverse_tree_a(id INTEGER PRIMARY KEY)"));
+    assert(sql.exec("CREATE TABLE reverse_tree_b(id INTEGER PRIMARY KEY,label TEXT)"));
+    assert(sql.exec("CREATE TABLE reverse_tree_c(cid INTEGER PRIMARY KEY,a INTEGER,b INTEGER)"));
+    assert(sql.exec("CREATE TABLE reverse_tree_d(id INTEGER PRIMARY KEY,c INTEGER,marker TEXT)"));
+    assert(sql.exec("INSERT INTO reverse_tree_a VALUES(1),(2),(3)"));
+    assert(sql.exec("INSERT INTO reverse_tree_b VALUES(10,'B1'),(20,'B2')"));
+    assert(sql.exec("INSERT INTO reverse_tree_c VALUES(100,1,10),(101,1,10),(102,2,20),(103,9,20),(104,NULL,10)"));
+    assert(sql.exec("INSERT INTO reverse_tree_d VALUES(1,100,'one'),(2,100,'two'),(3,101,'three'),(4,102,'four'),(5,103,'orphan')"));sql.finish();
+    const QString name="Native nested inner";
+    const QString original="SELECT reverse_tree_a.id AS aid,reverse_tree_c.cid,reverse_tree_d.marker,reverse_tree_b.label FROM (reverse_tree_a INNER JOIN (reverse_tree_b INNER JOIN reverse_tree_c ON reverse_tree_b.id=reverse_tree_c.b) ON reverse_tree_a.id=reverse_tree_c.a) INNER JOIN reverse_tree_d ON reverse_tree_c.cid=reverse_tree_d.c ORDER BY reverse_tree_a.id,reverse_tree_c.cid,reverse_tree_d.marker;";
+    const auto recovered=nativeQueryDesignFromSql(db,original);assert(recovered);
+    const auto joins=recovered->state.value("joins").toArray();assert(joins.size()==3&&joins[0].toObject().value("table").toString()=="reverse_tree_c"&&joins[1].toObject().value("table").toString()=="reverse_tree_b"&&joins[2].toObject().value("table").toString()=="reverse_tree_d");
+    const auto before=executeAccessQueryPlan(db,compileAccessQuery(original),{}),after=executeAccessQueryPlan(db,compileAccessQuery(recovered->sql),{});
+    assert(before.columns==after.columns&&before.columnTypes==after.columnTypes&&before.rows==after.rows&&after.rows.size()==4);
+    assert(after.rows[0][1].toInt()==100&&after.rows[1][1].toInt()==100&&after.rows[2][1].toInt()==101&&after.rows[3][1].toInt()==102);
+    for(const auto* unsupported:{
+        "SELECT reverse_tree_a.id FROM reverse_tree_a LEFT JOIN (reverse_tree_b INNER JOIN reverse_tree_c ON reverse_tree_b.id=reverse_tree_c.b) ON reverse_tree_a.id=reverse_tree_c.a",
+        "SELECT reverse_tree_a.id FROM reverse_tree_a INNER JOIN (reverse_tree_b LEFT JOIN reverse_tree_c ON reverse_tree_b.id=reverse_tree_c.b) ON reverse_tree_a.id=reverse_tree_c.a",
+        "SELECT reverse_tree_a.id FROM reverse_tree_a INNER JOIN (reverse_tree_b INNER JOIN reverse_tree_c ON reverse_tree_b.id>reverse_tree_c.b) ON reverse_tree_a.id=reverse_tree_c.a",
+        "SELECT TOP 1 reverse_tree_a.id FROM reverse_tree_a INNER JOIN (reverse_tree_b INNER JOIN reverse_tree_c ON reverse_tree_b.id=reverse_tree_c.b) ON reverse_tree_a.id=reverse_tree_c.a",
+        "SELECT First(reverse_tree_a.id) AS f FROM reverse_tree_a INNER JOIN (reverse_tree_b INNER JOIN reverse_tree_c ON reverse_tree_b.id=reverse_tree_c.b) ON reverse_tree_a.id=reverse_tree_c.a",
+        "SELECT reverse_tree_a.id FROM reverse_tree_a INNER JOIN (reverse_tree_b INNER JOIN reverse_tree_d ON reverse_tree_b.label=reverse_tree_d.marker) ON reverse_tree_a.id=reverse_tree_d.c"
+    })assert(!nativeQueryDesignFromSql(db,unsupported));
+    QTimer::singleShot(0,&window,[&]{
+        auto* editor=qobject_cast<QDialog*>(QApplication::activeModalWidget());assert(editor&&editor->objectName()=="native-query-designer");
+        editor->findChild<QLineEdit*>("native-query-name")->setText(name);auto* source=editor->findChild<QPlainTextEdit*>("native-query-sql");source->setPlainText(original);
+        const auto open=[&](bool modify){
+            QTimer::singleShot(0,editor,[&,modify]{
+                auto* dialog=qobject_cast<QDialog*>(QApplication::activeModalWidget());assert(dialog&&dialog->objectName()=="native-query-builder");
+                auto* grid=dialog->findChild<QTableWidget*>("native-query-builder-fields");assert(grid&&grid->rowCount()==9&&grid->item(3,1)->text()=="reverse_tree_b.label");
+                QTimer::singleShot(0,dialog,[&]{
+                    auto* joinsDialog=qobject_cast<QDialog*>(QApplication::activeModalWidget());assert(joinsDialog&&joinsDialog->objectName()=="native-query-joins");
+                    const auto preview=joinsDialog->findChild<QPlainTextEdit*>("native-query-join-sql")->toPlainText();assert(preview.count("INNER JOIN")==3&&preview.contains("[reverse_tree_c].[a]")&&preview.contains("[reverse_tree_c].[b]"));joinsDialog->reject();
+                });dialog->findChild<QPushButton*>("native-query-builder-joins")->click();
+                if(modify)grid->item(3,4)->setText("= 'B1'");
+                auto* apply=dialog->findChild<QPushButton*>("native-query-builder-apply");assert(apply&&apply->isEnabled());apply->click();
+            });editor->findChild<QPushButton*>("native-query-design")->click();
+        };
+        open(false);assert(source->toPlainText()==original);open(true);assert(source->toPlainText()!=original);
+        const auto changed=executeAccessQueryPlan(db,compileAccessQuery(source->toPlainText()),{});assert(changed.rows.size()==3);
+        QSqlQuery expected(db);assert(expected.exec("SELECT a.id,c.cid,d.marker,b.label FROM reverse_tree_c c INNER JOIN reverse_tree_a a ON a.id=c.a INNER JOIN reverse_tree_b b ON b.id=c.b INNER JOIN reverse_tree_d d ON c.cid=d.c WHERE b.label='B1' ORDER BY a.id,c.cid,d.marker"));
+        for(const auto& row:changed.rows){assert(expected.next());for(int i=0;i<4;++i)assert(row[i]==expected.value(i));}assert(!expected.next());expected.finish();
+        editor->findChild<QPushButton*>("native-query-run")->click();auto* grid=editor->findChild<QTableView*>();assert(grid&&grid->model()->rowCount()==3&&grid->model()->index(2,1).data().toInt()==101);
+        editor->findChild<QPushButton*>("native-query-save")->click();
+    });action(window,"+ Abfrage")->trigger();
+    const auto revision=findNativeDocument(db,"query",name);assert(revision&&QJsonDocument::fromJson(revision->definition.toUtf8()).object().value("visual_query").toObject().value("design").toObject().value("joins").toArray().size()==3);
+    assert(window.deleteDatabaseObject(1,name).value("error").toInt()==0);assert(sql.exec("DROP TABLE reverse_tree_a"));assert(sql.exec("DROP TABLE reverse_tree_b"));assert(sql.exec("DROP TABLE reverse_tree_c"));assert(sql.exec("DROP TABLE reverse_tree_d"));
+}
+
 void testNativeProjectGuiExtensions(MainWindow& window,QSqlDatabase db,const std::function<void(const char*)>& phase) {
     testNativeFocusedRequery(window,db);
     testNativeDataFieldFocus(window,db);
@@ -3986,6 +4038,7 @@ void testNativeProjectGuiExtensions(MainWindow& window,QSqlDatabase db,const std
     testNativeQueryCalculatedGroupingReverse(window,db);phase("native calculated grouping and ordering reverse");
     testNativeQueryAliasExpressionReverse(window,db);phase("native grouped alias expression reverse");
     testNativeQueryWrappedAggregateReverse(window,db);phase("native wrapped aggregate criteria reverse");
+    testNativeQueryNestedInnerReverse(window,db);phase("native nested inner graph reverse");
     testNativePhysicalDefaultKeys(window,db);
     testNativeActivePhysicalDefaultKeys(window,db);
     testNativeJoinedQueryDatasheet(window,db);phase("native joined query editable datasheet");

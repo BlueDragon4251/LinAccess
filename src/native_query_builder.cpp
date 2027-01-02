@@ -222,7 +222,7 @@ public:
         (void)symbol(";");if(pos_!=tokens_.size())throw ReverseReject{};
     }
     QString table;QList<ReverseJoin> joins;QList<ReverseProjection> projection;ReverseGroups criteria,having;QList<ReverseExpression> grouping;QList<ReverseOrder> order;
-    bool distinct{},distinctRow{},topPercent{};int top{};
+    bool distinct{},distinctRow{},topPercent{},reordered{};int top{};
     static QString scalarKey(const QString& scalar){
         // Token identity, not SQL evaluation or case folding of literal
         // values. Retain token kinds and boundaries, including brackets.
@@ -416,11 +416,40 @@ private:
     QList<ReverseJoinCondition> joinConjunction(int depth){
         auto result=joinTerm(depth);while(word("AND")){result.append(joinTerm(depth));if(result.size()>16)throw ReverseReject{};}return result;
     }
+    void flattenInnerTree(const QString& rightTable,const QList<ReverseJoin>& rightJoins,const QList<ReverseJoinCondition>& outer){
+        QList<ReverseJoin> leaves{{table,{},"INNER",{}}};QList<ReverseJoinCondition> edges;
+        const auto append=[&](const QList<ReverseJoin>& branch){
+            for(const auto& item:branch){if(item.kind!="INNER")throw ReverseReject{};leaves.append({item.table,item.alias,item.kind,{}});edges.append(item.conditions);}
+        };
+        append(joins);leaves.append({rightTable,{},"INNER",{}});append(rightJoins);edges.append(outer);
+        if(leaves.size()>9||edges.isEmpty()||edges.size()>128)throw ReverseReject{};
+        const auto identity=[](const ReverseJoin& item){return (item.alias.isEmpty()?item.table:item.alias).toCaseFolded();};
+        QSet<QString> identities;
+        for(const auto& leaf:leaves){const auto name=identity(leaf);if(identities.contains(name))throw ReverseReject{};identities.insert(name);}
+        for(const auto& edge:edges)if(edge.op!="="||!identities.contains(edge.left.table.toCaseFolded())||!identities.contains(edge.right.table.toCaseFolded())||edge.left.table.compare(edge.right.table,Qt::CaseInsensitive)==0)throw ReverseReject{};
+        QSet<QString> selected{identity(leaves[0])};QSet<int> consumed;QList<ReverseJoin> flattened;
+        while(selected.size()<leaves.size()){
+            bool found=false;
+            for(int leaf=1;leaf<leaves.size();++leaf){
+                const auto name=identity(leaves[leaf]);if(selected.contains(name))continue;
+                QList<ReverseJoinCondition> attached;QList<int> positions;
+                for(int at=0;at<edges.size();++at){
+                    if(consumed.contains(at))continue;
+                    const auto left=edges[at].left.table.toCaseFolded(),right=edges[at].right.table.toCaseFolded();
+                    if((left==name&&selected.contains(right))||(right==name&&selected.contains(left))){attached.append(edges[at]);positions.append(at);}
+                }
+                if(attached.isEmpty())continue;
+                if(attached.size()>16)throw ReverseReject{};
+                auto item=leaves[leaf];item.conditions=attached;flattened.append(item);selected.insert(name);for(const auto at:positions)consumed.insert(at);
+                found=true;break;
+            }
+            if(!found)throw ReverseReject{};
+        }
+        if(consumed.size()!=edges.size())throw ReverseReject{};
+        joins=flattened;reordered=true;
+    }
     void sourceExpression(int depth){
         if(depth>8)throw ReverseReject{};
-        // Only a left-deep Access join tree can be represented in the
-        // existing ordered source designer. A nested right subtree is
-        // deliberately not flattened or reordered.
         if(symbol("(")){sourceExpression(depth+1);requireSymbol(")");}
         else {if(!table.isEmpty())throw ReverseReject{};table=identifier();}
         for(;;){
@@ -429,8 +458,22 @@ private:
             else if(word("LEFT")){kind="LEFT";(void)word("OUTER");}
             else if(word("RIGHT")){kind="RIGHT";(void)word("OUTER");}
             else break;
-            requireWord("JOIN");ReverseJoin join;join.kind=kind;join.table=identifier();if(word("AS"))join.alias=identifier();
-            requireWord("ON");join.conditions=joinConjunction(0);joins.append(join);
+            if(reordered&&kind!="INNER")throw ReverseReject{};
+            requireWord("JOIN");
+            if(symbol("(")){
+                // Only a connected pure INNER equijoin graph is associative
+                // for this bounded representation. Keep the original root
+                // and all qualified conjuncts, never flatten an outer tree.
+                if(kind!="INNER")throw ReverseReject{};
+                const auto leftTable=table;const auto leftJoins=joins;table.clear();joins.clear();reordered=false;
+                sourceExpression(depth+1);requireSymbol(")");
+                const auto rightTable=table;const auto rightJoins=joins;table=leftTable;joins=leftJoins;
+                requireWord("ON");const auto conditions=joinConjunction(0);
+                flattenInnerTree(rightTable,rightJoins,conditions);
+            }else{
+                ReverseJoin join;join.kind=kind;join.table=identifier();if(word("AS"))join.alias=identifier();
+                requireWord("ON");join.conditions=joinConjunction(0);joins.append(join);
+            }
             if(joins.size()>8)throw ReverseReject{};
         }
     }
@@ -440,6 +483,13 @@ private:
 std::optional<NativeQueryDesign> reverseSelection(QSqlDatabase database,const QString& sql){
     try{
         SimpleQueryReverse parsed(sql);parsed.parse();
+        if(parsed.reordered){
+            if(parsed.top||parsed.distinctRow)return {};
+            const auto orderSensitive=[](const QString& mode){return mode=="First"||mode=="Last";};
+            for(const auto& row:parsed.projection)if(orderSensitive(row.total)||!row.wildcard.isEmpty())return {};
+            for(const auto& row:parsed.order)if(orderSensitive(row.total))return {};
+            for(const auto& group:parsed.having)for(const auto& row:group)if(orderSensitive(row.total))return {};
+        }
         if(!database.isOpen()||parsed.table.startsWith("_la_",Qt::CaseInsensitive)||parsed.table.startsWith("__la_top_",Qt::CaseInsensitive)||parsed.table.startsWith("sqlite_",Qt::CaseInsensitive))return {};
         const auto match=[](const QStringList& names,const QString& wanted){
             QString found;for(const auto& name:names)if(name.compare(wanted,Qt::CaseInsensitive)==0){if(!found.isEmpty())throw ReverseReject{};found=name;}
@@ -459,8 +509,17 @@ std::optional<NativeQueryDesign> reverseSelection(QSqlDatabase database,const QS
             if(canonical.startsWith("_la_",Qt::CaseInsensitive)||canonical.startsWith("__la_top_",Qt::CaseInsensitive)||canonical.startsWith("sqlite_",Qt::CaseInsensitive))throw ReverseReject{};
             return canonical;
         };
-        const auto table=physical(parsed.table);QMap<QString,QStringList> schemas;
-        schemas.insert(table,nativeQuerySources(database,table,{}).fields.value(table));QJsonArray joins;
+        const auto table=physical(parsed.table);QMap<QString,QStringList> schemas;QMap<QString,QSet<QString>> integerFields;
+        const auto verifyIntegerSource=[&](const QString& source,const QString& identity){
+            if(!parsed.reordered)return;
+            QSqlQuery schema(database);schema.prepare("SELECT sql FROM main.sqlite_master WHERE type='table' AND name=? COLLATE NOCASE");schema.addBindValue(source);
+            if(!schema.exec()||!schema.next()||schema.value(0).toString().trimmed().startsWith("CREATE VIRTUAL",Qt::CaseInsensitive))throw ReverseReject{};
+            schema.finish();if(!schema.exec("PRAGMA main.table_xinfo("+quoted(source)+")"))throw ReverseReject{};
+            static const QRegularExpression integerType("^(?:INTEGER[1248]?|INT|SMALLINT|BIGINT)$");
+            QSet<QString> fields;while(schema.next())if(integerType.match(schema.value(2).toString().trimmed().toUpper()).hasMatch())fields.insert(schema.value(1).toString());
+            integerFields.insert(identity,fields);
+        };
+        verifyIntegerSource(table,table);schemas.insert(table,nativeQuerySources(database,table,{}).fields.value(table));QJsonArray joins;
         const auto resolve=[&](const ReverseRef& ref)->ReverseResolved{
             if(!ref.table.isEmpty()){
                 const auto source=match(schemas.keys(),ref.table);return {source,match(schemas.value(source),ref.field)};
@@ -481,9 +540,10 @@ std::optional<NativeQueryDesign> reverseSelection(QSqlDatabase database,const QS
         for(const auto& item:parsed.joins){
             const auto joinedTable=physical(item.table),identity=item.alias.isEmpty()?joinedTable:item.alias;
             for(const auto& existing:schemas.keys())if(existing.compare(identity,Qt::CaseInsensitive)==0)throw ReverseReject{};
-            schemas.insert(identity,nativeQuerySources(database,joinedTable,{}).fields.value(joinedTable));QJsonArray conditions;
+            verifyIntegerSource(joinedTable,identity);schemas.insert(identity,nativeQuerySources(database,joinedTable,{}).fields.value(joinedTable));QJsonArray conditions;
             for(const auto& comparison:item.conditions){
                 auto left=resolve(comparison.left),right=resolve(comparison.right);auto op=comparison.op;
+                if(parsed.reordered&&(op!="="||!integerFields.value(left.table).contains(left.field)||!integerFields.value(right.table).contains(right.field)))throw ReverseReject{};
                 // Normalize only the field-comparison direction; preserve
                 // the actual join order/type and all conjuncts.
                 if(left.table==identity){std::swap(left,right);op=reverseOperator(op);}

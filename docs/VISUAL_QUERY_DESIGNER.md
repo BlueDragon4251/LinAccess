@@ -616,3 +616,26 @@ data comparisons establish the behavior. The pinned Kassa audit additionally
 recovers qryRechnungen_Bar and qryRechnungen_nurGeldfluss: 65 of 98 original
 query artifacts recover, 62 identical typed row multisets (207,709 rows),
 three matching missing-parameter errors (3061); no accepted mismatches.
+
+### Connected nested INNER equijoin sources
+
+Access 2003 permits nested INNER JOIN operations (see the original
+[INNER JOIN operation reference](https://documentation.help/MS-Office-Access-2003/dasqlinnerjoin.htm)).
+The native ordered grid can recover a right-nested pure INNER tree as a
+connected equivalent left-deep graph when every source is an ordinary physical
+table, all participating identities are distinct, and every join condition
+is a qualified equality between declared integer fields. Every original
+conjunct is attached exactly once when its second source enters the graph.
+Original projection, group and sort order are retained; unchanged Apply keeps
+the exact original SQL. Mixed outer trees, noninteger/non-equality conditions,
+ambiguous graphs, DISTINCTROW, TOP, wildcard and order-sensitive First/Last
+remain outside this reordered path.
+
+The actual query editor recovers a four-table right-nested tree, shows all
+three existing join edges, confirms original and reconstructed typed results
+including duplicate matches, changes a criterion, independently compares the
+result, runs and saves. The pinned Kassa differential comparison now includes
+qryGeldeinlageGrund, qryGeldentnahmeGrund and qryRechnungen: 68 of 98 original
+query artifacts recover, 65 identical typed row multisets (222,073 rows,
+including 14,364 newly compared rows), and three matching missing-parameter
+errors (3061). No accepted query differs in result or availability.
