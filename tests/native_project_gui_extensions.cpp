@@ -3925,6 +3925,46 @@ void testNativeQueryAliasExpressionReverse(MainWindow& window,QSqlDatabase db) {
     assert(window.deleteDatabaseObject(1,name).value("error").toInt()==0);assert(sql.exec("DROP TABLE reverse_alias_totals"));
 }
 
+void testNativeQueryWrappedAggregateReverse(MainWindow& window,QSqlDatabase db) {
+    using namespace linaccess;
+    QSqlQuery sql(db);assert(sql.exec("CREATE TABLE reverse_wrapped(category TEXT,amount INTEGER,active INTEGER)"));
+    assert(sql.exec("INSERT INTO reverse_wrapped VALUES('A',10,1),('A',15,1),('B',5,1),('C',NULL,1),('D',90,0)"));sql.finish();
+    const QString name="Native wrapped aggregate";
+    const QString original="SELECT category,Sum(amount) AS total FROM reverse_wrapped WHERE active=1 GROUP BY category HAVING (((Sum([amount])) Is Not Null) AND ((category)<>'D')) ORDER BY ((Sum(amount))) DESC;";
+    const auto recovered=nativeQueryDesignFromSql(db,original);assert(recovered);
+    const auto fields=recovered->state.value("fields").toArray();assert(fields.size()==3&&fields[1].toObject().value("total").toString()=="Sum"&&fields[1].toObject().value("criteria").toString()=="IS NOT NULL"&&fields[1].toObject().value("sort").toInt()==2);
+    const auto originalRows=executeAccessQueryPlan(db,compileAccessQuery(original),{}),canonicalRows=executeAccessQueryPlan(db,compileAccessQuery(recovered->sql),{});
+    assert(originalRows.columns==canonicalRows.columns&&originalRows.columnTypes==canonicalRows.columnTypes&&originalRows.rows==canonicalRows.rows&&canonicalRows.rows.size()==2);
+    assert(canonicalRows.rows[0][0].toString()=="A"&&canonicalRows.rows[0][1].toDouble()==25&&canonicalRows.rows[1][1].toDouble()==5);
+    const auto wrappedCount=nativeQueryDesignFromSql(db,"SELECT category,Count(amount) AS n FROM reverse_wrapped GROUP BY category HAVING (((Count(amount)))>0) ORDER BY category");
+    assert(wrappedCount&&executeAccessQueryPlan(db,compileAccessQuery(wrappedCount->sql),{}).rows.size()==3);
+    for(const auto* unsupported:{
+        "SELECT category,Sum(amount) AS total FROM reverse_wrapped WHERE (Sum(amount))>1 GROUP BY category",
+        "SELECT category,Sum(amount) AS total FROM reverse_wrapped GROUP BY category HAVING (Sum(amount)>1",
+        "SELECT category,Sum(amount) AS total FROM reverse_wrapped GROUP BY category HAVING ((Sum(amount))>1 AND (Sum(amount))<30)"
+    })assert(!nativeQueryDesignFromSql(db,unsupported));
+    QTimer::singleShot(0,&window,[&]{
+        auto* editor=qobject_cast<QDialog*>(QApplication::activeModalWidget());assert(editor&&editor->objectName()=="native-query-designer");
+        editor->findChild<QLineEdit*>("native-query-name")->setText(name);auto* source=editor->findChild<QPlainTextEdit*>("native-query-sql");source->setPlainText(original);
+        const auto open=[&](bool modify){
+            QTimer::singleShot(0,editor,[&,modify]{
+                auto* dialog=qobject_cast<QDialog*>(QApplication::activeModalWidget());assert(dialog&&dialog->objectName()=="native-query-builder");
+                auto* grid=dialog->findChild<QTableWidget*>("native-query-builder-fields");assert(grid&&grid->rowCount()==3&&grid->item(1,1)->data(Qt::UserRole+1).toString()=="Sum"&&grid->item(1,4)->text()=="IS NOT NULL");
+                if(modify)grid->item(1,4)->setText("> 10");
+                auto* apply=dialog->findChild<QPushButton*>("native-query-builder-apply");assert(apply&&apply->isEnabled());apply->click();
+            });editor->findChild<QPushButton*>("native-query-design")->click();
+        };
+        open(false);assert(source->toPlainText()==original);open(true);assert(source->toPlainText()!=original);
+        auto changed=executeAccessQueryPlan(db,compileAccessQuery(source->toPlainText()),{});assert(changed.rows.size()==1&&changed.rows[0][0].toString()=="A"&&changed.rows[0][1].toDouble()==25);
+        QSqlQuery expected(db);assert(expected.exec("SELECT category,SUM(amount) FROM reverse_wrapped WHERE active=1 GROUP BY category HAVING SUM(amount)>10 AND category<>'D' ORDER BY SUM(amount) DESC")&&expected.next());
+        assert(changed.rows[0][0].toString()==expected.value(0).toString()&&changed.rows[0][1].toDouble()==expected.value(1).toDouble()&&!expected.next());expected.finish();
+        editor->findChild<QPushButton*>("native-query-run")->click();auto* grid=editor->findChild<QTableView*>();assert(grid&&grid->model()->rowCount()==1&&grid->model()->index(0,1).data().toDouble()==25);
+        editor->findChild<QPushButton*>("native-query-save")->click();
+    });action(window,"+ Abfrage")->trigger();
+    const auto revision=findNativeDocument(db,"query",name);assert(revision&&QJsonDocument::fromJson(revision->definition.toUtf8()).object().value("visual_query").toObject().value("design").toObject().value("fields").toArray()[1].toObject().value("criteria").toString()=="> 10");
+    assert(window.deleteDatabaseObject(1,name).value("error").toInt()==0);assert(sql.exec("DROP TABLE reverse_wrapped"));
+}
+
 void testNativeProjectGuiExtensions(MainWindow& window,QSqlDatabase db,const std::function<void(const char*)>& phase) {
     testNativeFocusedRequery(window,db);
     testNativeDataFieldFocus(window,db);
@@ -3945,6 +3985,7 @@ void testNativeProjectGuiExtensions(MainWindow& window,QSqlDatabase db,const std
     testNativeQueryCalculatedTotalsReverse(window,db);phase("native calculated total operands reverse");
     testNativeQueryCalculatedGroupingReverse(window,db);phase("native calculated grouping and ordering reverse");
     testNativeQueryAliasExpressionReverse(window,db);phase("native grouped alias expression reverse");
+    testNativeQueryWrappedAggregateReverse(window,db);phase("native wrapped aggregate criteria reverse");
     testNativePhysicalDefaultKeys(window,db);
     testNativeActivePhysicalDefaultKeys(window,db);
     testNativeJoinedQueryDatasheet(window,db);phase("native joined query editable datasheet");

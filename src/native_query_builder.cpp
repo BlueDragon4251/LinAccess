@@ -253,15 +253,25 @@ private:
     }
     ReverseExpression expression(bool allowAggregate){
         const auto before=pos_;
-        if(allowAggregate&&pos_<tokens_.size()&&tokens_[pos_].kind==ReverseToken::Word){
-            const auto token=tokens_[pos_].text;QString total;
-            for(const auto& mode:totalModes)if(mode!="Group By"&&mode!="Where"&&mode!="Expression"&&token.compare(mode,Qt::CaseInsensitive)==0){total=mode;break;}
-            if(!total.isEmpty()){
-                ++pos_;if(symbol("(")){auto ref=reference(true);requireSymbol(")");return {ref,total};}
-                pos_=before;
+        if(allowAggregate){
+            int wrappers=0;while(symbol("("))if(++wrappers>8)throw ReverseReject{};
+            if(pos_<tokens_.size()&&tokens_[pos_].kind==ReverseToken::Word){
+                const auto token=tokens_[pos_].text;QString total;
+                for(const auto& mode:totalModes)if(mode!="Group By"&&mode!="Where"&&mode!="Expression"&&token.compare(mode,Qt::CaseInsensitive)==0){total=mode;break;}
+                if(!total.isEmpty()){
+                    ++pos_;
+                    if(symbol("(")){
+                        auto ref=reference(true);requireSymbol(")");
+                        // Access-generated HAVING criteria often wrap the
+                        // aggregate expression itself before the comparator.
+                        while(wrappers--)requireSymbol(")");
+                        return {ref,total,{}};
+                    }
+                }
             }
+            pos_=before;
         }
-        return {reference(true),"Group By"};
+        return {reference(true),"Group By",{}};
     }
     bool atWord(const QString& name)const{return pos_<tokens_.size()&&tokens_[pos_].kind==ReverseToken::Word&&tokens_[pos_].text.compare(name,Qt::CaseInsensitive)==0;}
     bool atSymbol(const QString& value)const{return pos_<tokens_.size()&&tokens_[pos_].kind==ReverseToken::Symbol&&tokens_[pos_].text==value;}

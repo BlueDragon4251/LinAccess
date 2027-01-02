@@ -599,3 +599,20 @@ qryRechnungen_U_ohneGeldfluss. 63 of 98 original query artifacts recover;
 60 original/generated typed row multisets match (207,616 rows), and three
 have matching missing-parameter error 3061. No accepted query differs in
 result or availability.
+
+### Parenthesized aggregate criteria and sorting
+
+Access-generated SQL frequently encloses an aggregate expression itself in
+parentheses before its comparison or sort direction. The reverse parser now
+retains these bounded wrappers for a direct aggregate field operand; it does
+not reinterpret aggregate predicates as pre-group WHERE criteria, flatten
+unmatched parentheses, or combine multiple conditions into one field cell
+without proof.
+
+The real editor recovers the nested Sum(amount) Is Not Null criterion and
+descending aggregate sorting, preserves unchanged SQL, replaces the criterion,
+executes the grouped query and saves it. Independent SQL and exact original
+data comparisons establish the behavior. The pinned Kassa audit additionally
+recovers qryRechnungen_Bar and qryRechnungen_nurGeldfluss: 65 of 98 original
+query artifacts recover, 62 identical typed row multisets (207,709 rows),
+three matching missing-parameter errors (3061); no accepted mismatches.
