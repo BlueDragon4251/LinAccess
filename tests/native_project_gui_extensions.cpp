@@ -2121,6 +2121,199 @@ End Sub
     assert(sql.exec("SELECT count(*) FROM print_isvisible_rows")&&sql.next()&&sql.value(0).toInt()==3);sql.finish();window.focusDatabaseWindow();
 }
 
+void testNativeReportPrintIsVisibleAfterFormat(MainWindow& window,QSqlDatabase database) {
+    QSqlQuery sql(database);assert(sql.exec("CREATE TABLE group_print_visible_rows(id INTEGER PRIMARY KEY,grp TEXT,marker TEXT,head TEXT,foot TEXT)"));
+    assert(sql.exec("INSERT INTO group_print_visible_rows VALUES(1,'B','ROW_BFIRST','HEADER_B','FOOTER_BFIRST'),(2,'A','ROW_AFIRST','HEADER_A','FOOTER_AFIRST'),(3,'B','ROW_BLAST','HEADER_BLAST','FOOTER_B'),(4,'A','ROW_ALAST','HEADER_ALAST','FOOTER_A')"));sql.finish();
+    const QByteArray source=R"REPORT(Begin Report
+RecordSource ="SELECT id,grp,marker,head,foot FROM group_print_visible_rows ORDER BY id"
+Width =5000
+Begin BreakLevel
+ControlSource ="grp"
+SortOrder =0
+GroupHeader =-1
+GroupFooter =-1
+GroupOn =0
+GroupInterval =1
+KeepTogether =0
+End
+Begin BreakHeader
+Name ="VisibilityHeader"
+BreakLevel =0
+Height =900
+OnFormat ="[Event Procedure]"
+OnPrint ="[Event Procedure]"
+Begin TextBox
+Name ="HeaderText"
+ControlSource ="head"
+Left =150
+Top =120
+Width =2400
+Height =300
+End
+Begin Label
+Name ="HeaderSource"
+Caption ="HSOURCE"
+Left =2800
+Top =120
+Width =1000
+Height =300
+End
+Begin Label
+Name ="HeaderMirror"
+Caption ="HMIRROR"
+Left =3900
+Top =120
+Width =1000
+Height =300
+End
+End
+Begin Section
+Name ="VisibilityDetail"
+Height =900
+OnFormat ="[Event Procedure]"
+OnPrint ="[Event Procedure]"
+Begin TextBox
+Name ="RowText"
+ControlSource ="marker"
+Left =300
+Top =150
+Width =2400
+Height =300
+End
+Begin Label
+Name ="DetailSource"
+Caption ="DSOURCE"
+Left =2800
+Top =150
+Width =1000
+Height =300
+End
+Begin Label
+Name ="DetailMirror"
+Caption ="DMIRROR"
+Left =3900
+Top =150
+Width =1000
+Height =300
+End
+End
+Begin BreakFooter
+Name ="VisibilityFooter"
+BreakLevel =0
+Height =900
+OnFormat ="[Event Procedure]"
+OnPrint ="[Event Procedure]"
+Begin TextBox
+Name ="FooterText"
+ControlSource ="foot"
+Left =450
+Top =180
+Width =2200
+Height =300
+End
+Begin Label
+Name ="FooterSource"
+Caption ="FSOURCE"
+Left =2800
+Top =180
+Width =1000
+Height =300
+End
+Begin Label
+Name ="FooterMirror"
+Caption ="FMIRROR"
+Left =3900
+Top =180
+Width =1000
+Height =300
+End
+End
+End)REPORT";
+    const QByteArray code=R"VBA(Option Explicit
+Private Sub VisibilityHeader_Format(Cancel As Integer, FormatCount As Integer)
+Me!HeaderSource.Visible=(Me!grp="B")
+End Sub
+Private Sub VisibilityHeader_Print(Cancel As Integer, PrintCount As Integer)
+Me!HeaderMirror.IsVisible=Me!HeaderSource.IsVisible
+If Me!HeaderMirror.IsVisible And Me!grp="A" Then Cancel=True
+End Sub
+Private Sub VisibilityDetail_Format(Cancel As Integer, FormatCount As Integer)
+Me!DetailSource.Visible=(Me!grp="A")
+End Sub
+Private Sub VisibilityDetail_Print(Cancel As Integer, PrintCount As Integer)
+Me!DetailMirror.IsVisible=Me!DetailSource.IsVisible
+If Me!DetailMirror.IsVisible And Me!grp="B" Then Cancel=True
+End Sub
+Private Sub VisibilityFooter_Format(Cancel As Integer, FormatCount As Integer)
+Me!FooterSource.Visible=(Me!grp="A")
+End Sub
+Private Sub VisibilityFooter_Print(Cancel As Integer, PrintCount As Integer)
+Me!FooterMirror.IsVisible=Me!FooterSource.IsVisible
+If Me!FooterMirror.IsVisible And Me!grp="B" Then Cancel=True
+End Sub
+)VBA";
+    QTemporaryDir output;assert(output.isValid());const auto pdf=output.filePath("group-isvisible-write.pdf");
+    AccessFormPreview report("Grouped Print visibility actual",source,code,database,&window);assert(report.exportReportPdf(pdf));
+    auto root=makePreviewFormObject(report);for(const auto* name:{"HeaderSource","HeaderMirror","DetailSource","DetailMirror","FooterSource","FooterMirror"})assert(root->objectItem(name).object->member("Visible",{}).boolean);assert(report.close());
+    const auto textTool=QStandardPaths::findExecutable("pdftotext");
+    if(!textTool.isEmpty()){
+        QProcess process;process.start(textTool,{"-layout",pdf,"-"});assert(process.waitForFinished(5000)&&process.exitCode()==0);const auto contents=QString::fromUtf8(process.readAllStandardOutput());
+        const auto lineOf=[&](const QString& marker){for(const auto& line:contents.split('\n'))if(line.contains(marker))return line;return QString{};};
+        for(const auto* name:{"HEADER_A","HEADER_B","ROW_AFIRST","ROW_ALAST","ROW_BFIRST","ROW_BLAST","FOOTER_A","FOOTER_B"})assert(!lineOf(name).isEmpty());
+        assert(contents.count("HSOURCE")==1&&contents.count("HMIRROR")==1&&contents.count("DSOURCE")==2&&contents.count("DMIRROR")==2&&contents.count("FSOURCE")==1&&contents.count("FMIRROR")==1);
+        assert(lineOf("HEADER_B").contains("HMIRROR")&&!lineOf("HEADER_A").contains("HMIRROR")&&lineOf("ROW_AFIRST").contains("DMIRROR")&&!lineOf("ROW_BFIRST").contains("DMIRROR")&&lineOf("FOOTER_A").contains("FMIRROR")&&!lineOf("FOOTER_B").contains("FMIRROR"));
+    }
+    auto cross=code;cross.replace("Me!HeaderMirror.IsVisible=", "Me!FooterMirror.IsVisible=");
+    AccessFormPreview crossRefused("Grouped cross-band IsVisible write refusal",source,cross,database,&window);assert(!crossRefused.exportReportPdf(output.filePath("cross.pdf"))&&crossRefused.close());
+    auto overlap=code;overlap.replace("Me!HeaderMirror.IsVisible=", "Me!HeaderSource.IsVisible=");
+    AccessFormPreview overlapRefused("Grouped overlapping visibility refusal",source,overlap,database,&window);assert(!overlapRefused.exportReportPdf(output.filePath("overlap.pdf"))&&overlapRefused.close());
+    assert(sql.exec("SELECT count(*) FROM group_print_visible_rows")&&sql.next()&&sql.value(0).toInt()==4);sql.finish();
+    const QByteArray detailSource=R"REPORT(Begin Report
+RecordSource ="SELECT id,marker FROM group_print_visible_rows ORDER BY id"
+Width =5000
+Begin Section
+Name ="VisibilityDetail"
+Height =900
+OnFormat ="[Event Procedure]"
+OnPrint ="[Event Procedure]"
+Begin TextBox
+Name ="RowText"
+ControlSource ="marker"
+Left =300
+Top =150
+Width =2400
+Height =300
+End
+Begin Label
+Name ="SourceMark"
+Caption ="SRCFLAG"
+Left =2800
+Top =150
+Width =1000
+Height =300
+End
+Begin Label
+Name ="MirrorMark"
+Caption ="MIRFLAG"
+Left =3900
+Top =150
+Width =1000
+Height =300
+End
+End
+End)REPORT";
+    const QByteArray detailCode=R"VBA(Private Sub VisibilityDetail_Format(Cancel As Integer, FormatCount As Integer)
+Me!SourceMark.Visible=(Me!id=1)
+End Sub
+Private Sub VisibilityDetail_Print(Cancel As Integer, PrintCount As Integer)
+Me!MirrorMark.IsVisible=Me!SourceMark.IsVisible
+End Sub
+)VBA";
+    const auto detailPdf=output.filePath("detail-isvisible-write.pdf");AccessFormPreview detail("Detail Print visibility actual",detailSource,detailCode,database,&window);assert(detail.exportReportPdf(detailPdf)&&detail.close());
+    if(!textTool.isEmpty()){QProcess process;process.start(textTool,{"-layout",detailPdf,"-"});assert(process.waitForFinished(5000)&&process.exitCode()==0);const auto contents=process.readAllStandardOutput();assert(contents.count("SRCFLAG")==1&&contents.count("MIRFLAG")==1&&contents.contains("ROW_BFIRST")&&contents.contains("ROW_AFIRST")&&contents.contains("ROW_BLAST")&&contents.contains("ROW_ALAST"));}
+    window.focusDatabaseWindow();
+}
+
 void testNativeMacroContinuations(MainWindow& window,QSqlDatabase db) {
     using linaccess::VbaValue;QSqlQuery sql(db);assert(sql.exec("CREATE TABLE macro_continuation_gate(id INTEGER PRIMARY KEY,n INTEGER)"));assert(sql.exec("INSERT INTO macro_continuation_gate VALUES(1,0)"));assert(sql.exec("CREATE TABLE macro_continuation_audit(n INTEGER)"));
     sql.prepare("INSERT INTO _la_objects VALUES('module','MacroContinuationCode',?)");sql.addBindValue(QJsonDocument(QJsonObject{{"version",1},{"vba","Public Function MacroContinuationGate() As Boolean\nCurrentDb.Execute \"UPDATE macro_continuation_gate SET n=n+1 WHERE id=1\"\nMacroContinuationGate=(DLookup(\"n\",\"macro_continuation_gate\",\"id=1\") Mod 2)=1\nEnd Function"}}).toJson(QJsonDocument::Compact));assert(sql.exec());sql.finish();
@@ -2877,6 +3070,7 @@ void testNativeProjectGuiExtensions(MainWindow& window,QSqlDatabase db,const std
     testNativeGroupedFormatVisibility(window,db);
     testNativeBoundControlIsVisibleRead(window,db);
     testNativeReportPrintIsVisibleAssignment(window,db);
+    testNativeReportPrintIsVisibleAfterFormat(window,db);
     phase("native report geometry and Format/Print events");
     testNativeMacroContinuations(window,db);
     phase("native filters, window commands and macro continuations");
