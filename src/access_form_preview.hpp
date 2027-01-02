@@ -4,6 +4,7 @@
 #include "vba_runtime.hpp"
 #include "vba_expression.hpp"
 #include "native_form_controls.hpp"
+#include "native_conditional_format.hpp"
 
 #include <QDialog>
 #include <QMap>
@@ -16,7 +17,7 @@
 #include <optional>
 #include <functional>
 
-namespace linaccess { struct NativePrintOutArguments; }
+namespace linaccess { struct NativePrintOutArguments; class NativeConditionalStore; }
 class QComboBox;
 class QColor;
 class QTimer;
@@ -137,6 +138,11 @@ private:
     static void applyTextAlignment(QWidget* widget,const linaccess::AccessVisualControl& control);
     static void applyControlTipText(QWidget* widget,const QString& text);
     void refreshTextAlignments();
+    linaccess::NativeConditionalStore* conditionalStore(bool create) const;
+    std::shared_ptr<linaccess::NativeConditionalCollection> nativeConditionalCollection(const QString& name);
+    void refreshConditionalFormats();
+    linaccess::NativeConditionalStyle nativeConditionalBaseStyle(const QString& name) const;
+
     void buildControls(QWidget* canvas);
     struct ReadOnlySortAnchor {QString field;qlonglong key{};};
     bool loadRecords(const std::optional<ReadOnlySortAnchor>& anchor=std::nullopt);
@@ -306,6 +312,8 @@ private:
     friend class PreviewControlsObject;
     friend class PreviewControlObject;
     friend class PreviewItemsSelectedObject;
+    friend class PreviewFormatConditionsObject;
+    friend class PreviewFormatConditionObject;
     bool requeryFocusedListControl();
     struct ValueListMutation {int index;bool adding,headingOnly;};
     std::optional<QList<QVariant>> linkedMasterTuple(const linaccess::NativeLinkedSubform& link) const;

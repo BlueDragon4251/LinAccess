@@ -4023,9 +4023,70 @@ void AccessFormPreview::applyTextAlignment(QWidget* widget,const linaccess::Acce
     else if (auto* label=qobject_cast<QLabel*>(widget)) label->setAlignment(horizontal|(label->alignment()&Qt::AlignVertical_Mask)|Qt::AlignAbsolute);
 }
 
+namespace linaccess {
+class NativeConditionalStore final:public QObject {
+public:
+    using QObject::QObject;
+    QMap<QString,std::shared_ptr<NativeConditionalCollection>> collections;
+};
+}
+linaccess::NativeConditionalStore* AccessFormPreview::conditionalStore(bool create) const {
+    // Owned by this actual document, not a process-global cache. No store
+    // is created merely because a normal form's value is refreshed.
+    for(auto* child:children())if(auto* store=dynamic_cast<linaccess::NativeConditionalStore*>(child))return store;
+    return create?new linaccess::NativeConditionalStore(const_cast<AccessFormPreview*>(this)):nullptr;
+}
+linaccess::NativeConditionalStyle AccessFormPreview::nativeConditionalBaseStyle(const QString& name) const {
+    using namespace linaccess;
+    const auto key=name.toCaseFolded();const auto* widget=controls_.value(key).data();
+    const auto found=std::find_if(layout_.controls.cbegin(),layout_.controls.cend(),[&](const auto& item){return item.name.toCaseFolded()==key;});
+    if(!widget||found==layout_.controls.cend())throw VbaRuntimeError(2465,"Conditional control unavailable");
+    const auto rgb=[](const QColor& c)->qint32{return c.red()|(c.green()<<8)|(c.blue()<<16);};
+    const auto* store=conditionalStore(false);const auto prior=store?store->collections.value(key):nullptr;
+    return {found->font.weight.value_or(400)>=700,found->font.italic.value_or(false),found->font.underline.value_or(false),
+        found->foreColor.value_or(prior?prior->original.foreColor:rgb(widget->palette().color(QPalette::Active,QPalette::Text))),
+        found->backColor.value_or(prior?prior->original.backColor:rgb(widget->palette().color(QPalette::Active,QPalette::Base)))};
+}
+std::shared_ptr<linaccess::NativeConditionalCollection> AccessFormPreview::nativeConditionalCollection(const QString& name) {
+    using namespace linaccess;
+    const auto key=name.toCaseFolded();auto* widget=controls_.value(key).data();
+    const auto found=std::find_if(layout_.controls.cbegin(),layout_.controls.cend(),[&](const auto& item){return item.name.toCaseFolded()==key;});
+    if(!widget||found==layout_.controls.cend())throw VbaRuntimeError(2465,"Conditional control unavailable");
+    if(layout_.kind!=AccessDocumentKind::Form||layout_.defaultView!=0||openingFormView_!=0||layout_.viewsAllowed!=1||
+       closed_||closing_||!dataSourceAvailable_||found->type!="TextBox"||!qobject_cast<QLineEdit*>(widget)||
+       found->conditionalFormatSeen||found->backStyle!=1||found->controlSource.isEmpty()||found->controlSource.startsWith('='))
+        throw VbaRuntimeError(3251,"Conditional formatting requires a supported single-form numeric textbox without opaque source rules");
+    const auto type=widget->property("la_sql_type").toString().toUpper();
+    if(!QSet<QString>{"INTEGER","INT","INTEGER1","INTEGER2","INTEGER4","CURRENCY_TICKS","DECIMAL_EXACT"}.contains(type))
+        throw VbaRuntimeError(3251,"Conditional formatting requires exact numeric data");
+    if(auto* store=conditionalStore(false))if(auto existing=store->collections.value(key))return existing;
+    auto collection=std::make_shared<NativeConditionalCollection>();collection->original=nativeConditionalBaseStyle(name);
+    (void)resolveOleColor(collection->original.foreColor);(void)resolveOleColor(collection->original.backColor);
+    conditionalStore(true)->collections.insert(key,collection);return collection;
+}
+void AccessFormPreview::refreshConditionalFormats() {
+    using namespace linaccess;
+    auto* store=conditionalStore(false);
+    if(closed_||closing_||!store||store->collections.isEmpty())return;
+    for(auto at=store->collections.cbegin();at!=store->collections.cend();++at){
+        const auto key=at.key();auto* widget=controls_.value(key).data();
+        const auto found=std::find_if(layout_.controls.cbegin(),layout_.controls.cend(),[&](const auto& item){return item.name.toCaseFolded()==key;});
+        if(!widget||found==layout_.controls.cend()||(at.value()->rules.empty()&&!at.value()->applied))continue;
+        auto style=nativeConditionalBaseStyle(key);widget->setProperty("la_conditional_error",0);bool matched=false;
+        try{
+            if(const auto* rule=at.value()->firstMatch(getFieldValue(key.toUtf8().toStdString()))){style=rule->style;matched=true;}
+        }catch(const VbaRuntimeError& error){widget->setProperty("la_conditional_error",error.number);}
+        auto effective=*found;
+        if(matched){effective.font.weight=style.bold?700:400;effective.font.italic=style.italic;effective.font.underline=style.underline;}
+        effective.foreColor=style.foreColor;effective.backColor=style.backColor;
+        applyControlFont(widget,effective);applyForeColor(widget,effective);applyControlBackground(widget,effective);
+        at.value()->applied=!at.value()->rules.empty();
+    }
+}
 void AccessFormPreview::refreshTextAlignments() {
     for (const auto& control:layout_.controls)
         if (auto* widget=controls_.value(control.name.toCaseFolded()).data()) applyTextAlignment(widget,control);
+    refreshConditionalFormats();
 }
 
 void AccessFormPreview::applyControlTipText(QWidget* widget,const QString& text) {

@@ -228,6 +228,117 @@ static linaccess::VbaValue nativeRectangleProperty(const NativeSheetRectangle& r
 }
 static bool nativeRectanglePropertyName(const QString& key) {return key=="seltop"||key=="selleft"||key=="selheight"||key=="selwidth";}
 
+namespace {
+int conditionalLong(const linaccess::VbaValue& value) {
+    using namespace linaccess;
+    const auto exact=nativeConditionalNumber(value,false);
+    const auto integer=decimalInteger(exact,std::numeric_limits<std::int32_t>::min(),std::numeric_limits<std::int32_t>::max());
+    if(decimalCompare(exact,convertDecimal(VbaValue::longInteger(static_cast<std::int32_t>(integer))))!=0)
+        throw VbaRuntimeError(5,"Conditional property requires a whole number");
+    return static_cast<int>(integer);
+}
+linaccess::NativeConditionalRule conditionalRuleArguments(const std::vector<linaccess::VbaValue>& args,linaccess::NativeConditionalStyle style) {
+    using namespace linaccess;
+    if(args.size()<3||args.size()>4)throw VbaRuntimeError(450,"Add/Modify requires Type, Operator and Expression1");
+    if(conditionalLong(args[0])!=0)throw VbaRuntimeError(3251,"Only acFieldValue conditional formatting is currently supported");
+    const auto op=conditionalLong(args[1]);
+    return nativeConditionalRule(op,args[2],args.size()==4&&args[3].kind!=VbaValue::Kind::Missing?std::optional<VbaValue>(args[3]):std::nullopt,style);
+}
+}
+class PreviewFormatConditionObject final:public linaccess::VbaObject,private PreviewObjectBase {
+    using Value=linaccess::VbaValue;
+public:
+    PreviewFormatConditionObject(AccessFormPreview& preview,QString name,std::shared_ptr<linaccess::NativeConditionalRule> rule)
+        :PreviewObjectBase(preview),name_(std::move(name)),rule_(std::move(rule)){}
+    bool isNativeType(std::string_view type) const override{return type=="access.formatcondition";}
+    std::optional<linaccess::VbaArgumentSignature> argumentSignature(std::string_view name) const override {
+        if(text(name).compare("Modify",Qt::CaseInsensitive)==0)return linaccess::VbaArgumentSignature{{"Type","Operator","Expression1","Expression2"},3};
+        return {};
+    }
+    Value member(std::string_view name,const std::vector<Value>& args) override {
+        using namespace linaccess;
+        auto& preview=checked();auto owner=collection();const auto key=text(name).toCaseFolded();
+        if(key=="modify"){auto next=conditionalRuleArguments(args,rule_->style);next.object=rule_->object;*rule_=std::move(next);preview.refreshConditionalFormats();return {};}
+        if(key=="delete"){if(!args.empty())throw VbaRuntimeError(450,"Delete takes no arguments");auto& items=owner->rules;items.erase(std::find(items.begin(),items.end(),rule_));preview.refreshConditionalFormats();return {};}
+        if(!args.empty())throw VbaRuntimeError(450,"FormatCondition property takes no arguments");
+        if(key=="type")return Value::longInteger(0);
+        if(key=="operator")return Value::longInteger(rule_->op);
+        if(key=="expression1")return rule_->first;
+        if(key=="expression2")return rule_->second;
+        if(key=="fontbold")return Value::logical(rule_->style.bold);
+        if(key=="fontitalic")return Value::logical(rule_->style.italic);
+        if(key=="fontunderline")return Value::logical(rule_->style.underline);
+        if(key=="forecolor")return Value::longInteger(rule_->style.foreColor);
+        if(key=="backcolor")return Value::longInteger(rule_->style.backColor);
+        throw VbaRuntimeError(438,"FormatCondition property unsupported");
+    }
+    void assign(std::string_view name,const Value& input) override {
+        using namespace linaccess;
+        auto& preview=checked();(void)collection();const auto key=text(name).toCaseFolded();
+        auto style=rule_->style;const auto value=scalarVbaValue(input);
+        if(key=="fontbold"||key=="fontitalic"||key=="fontunderline"){
+            if(value.kind==Value::Kind::Null)throw VbaRuntimeError(94,"Null conditional font flag");
+            const auto enabled=value.kind==Value::Kind::Boolean?value.boolean:conditionalLong(value)!=0;
+            if(key=="fontbold")style.bold=enabled;else if(key=="fontitalic")style.italic=enabled;else style.underline=enabled;
+        }else if(key=="forecolor"||key=="backcolor"){
+            const auto color=conditionalLong(value);(void)preview.resolveOleColor(color);
+            if(key=="forecolor")style.foreColor=color;else style.backColor=color;
+        }else throw VbaRuntimeError(438,"FormatCondition property not supported for assignment");
+        rule_->style=style;preview.refreshConditionalFormats();
+    }
+private:
+    std::shared_ptr<linaccess::NativeConditionalCollection> collection() const {
+        auto owner=checked().nativeConditionalCollection(name_);
+        if(std::find(owner->rules.begin(),owner->rules.end(),rule_)==owner->rules.end())throw linaccess::VbaRuntimeError(3420,"Conditional rule no longer belongs to the collection");
+        return owner;
+    }
+    QString name_;std::shared_ptr<linaccess::NativeConditionalRule> rule_;
+};
+class PreviewFormatConditionsObject final:public linaccess::VbaObject,private PreviewObjectBase {
+    using Value=linaccess::VbaValue;
+public:
+    PreviewFormatConditionsObject(AccessFormPreview& preview,QString name):PreviewObjectBase(preview),name_(std::move(name)){}
+    bool isNativeType(std::string_view type) const override{return type=="access.formatconditions";}
+    std::optional<linaccess::VbaArgumentSignature> argumentSignature(std::string_view name) const override {
+        const auto key=text(name).toCaseFolded();
+        if(key=="add")return linaccess::VbaArgumentSignature{{"Type","Operator","Expression1","Expression2"},3};
+        if(key=="item")return linaccess::VbaArgumentSignature{{"Index"},1};
+        return {};
+    }
+    Value member(std::string_view name,const std::vector<Value>& args) override {
+        using namespace linaccess;
+        auto& preview=checked();auto owner=preview.nativeConditionalCollection(name_);const auto key=text(name).toCaseFolded();
+        const auto reference=[&](const auto& rule){
+            if(auto existing=rule->object.lock())return Value::reference(existing);
+            auto object=std::make_shared<PreviewFormatConditionObject>(preview,name_,rule);rule->object=object;return Value::reference(object);
+        };
+        if(key=="count"){if(!args.empty())throw VbaRuntimeError(450,"Count takes no arguments");return Value::longInteger(static_cast<int>(owner->rules.size()));}
+        if(key=="item"){
+            if(args.size()!=1)throw VbaRuntimeError(450,"Item requires an index");
+            const int index=conditionalLong(args[0]);if(index<0||index>=static_cast<int>(owner->rules.size()))throw VbaRuntimeError(5,"Conditional index out of range");
+            return reference(owner->rules[index]);
+        }
+        if(key=="add"){
+            if(owner->rules.size()>=3)throw VbaRuntimeError(3251,"Access 2003 conditional format limit is three");
+            auto rule=std::make_shared<NativeConditionalRule>(conditionalRuleArguments(args,preview.nativeConditionalBaseStyle(name_)));
+            owner->rules.push_back(rule);preview.refreshConditionalFormats();return reference(rule);
+        }
+        if(key=="delete"){if(!args.empty())throw VbaRuntimeError(450,"Delete takes no arguments");owner->rules.clear();preview.refreshConditionalFormats();return {};}
+        throw VbaRuntimeError(438,"FormatConditions member unsupported");
+    }
+    std::vector<Value> enumerate() override {
+        auto& preview=checked();std::vector<Value> values;
+        for(const auto& rule:preview.nativeConditionalCollection(name_)->rules){
+            auto object=rule->object.lock();
+            if(!object){object=std::make_shared<PreviewFormatConditionObject>(preview,name_,rule);rule->object=object;}
+            values.push_back(Value::reference(object));
+        }
+        return values;
+    }
+    void assign(std::string_view,const Value&) override{(void)checked();throw linaccess::VbaRuntimeError(383,"FormatConditions reference is read-only");}
+private:QString name_;
+};
+
 class PreviewControlObject final : public linaccess::VbaObject, private PreviewObjectBase {
 public:
     static QLineEdit* selectionEditor(QWidget* widget,bool duringUpdate=false) {
@@ -277,6 +388,13 @@ public:
         auto& preview = checked();
         auto* widget = control();
         const auto key = text(name).toCaseFolded();
+        if(key=="formatconditions") {
+            const auto state=preview.nativeConditionalCollection(name_);
+            auto collection=state->object.lock();
+            if(!collection){collection=std::make_shared<PreviewFormatConditionsObject>(preview,name_);state->object=collection;}
+            if(args.empty())return linaccess::VbaValue::reference(collection);
+            return collection->member("Item",args);
+        }
         if(key=="section") {
             if(!args.empty())throw linaccess::VbaRuntimeError(450,"Control Section takes no arguments");
             for(const auto& definition:preview.layout_.controls)if(definition.name.compare(name_,Qt::CaseInsensitive)==0) {
@@ -850,6 +968,7 @@ public:
     void assign(std::string_view name,const linaccess::VbaValue& value) override {
         auto& preview = checked(); auto* widget = control();
         const auto key = text(name).toCaseFolded();
+        if(key=="formatconditions")throw linaccess::VbaRuntimeError(383,"FormatConditions reference is read-only");
         if(key=="section")throw linaccess::VbaRuntimeError(3251,"Runtime reassignment to another section is not supported");
         if(controlGeometryProperty(key)) {
             if(preview.layout_.kind==linaccess::AccessDocumentKind::Report)
@@ -1145,7 +1264,7 @@ public:
                 else if (key=="fontitalic") next.italic=flag;
                 else next.underline=flag;
             }
-            definition.font=std::move(next); preview.applyControlFont(widget,definition); preview.refreshContinuousForm(); return;
+            definition.font=std::move(next); preview.applyControlFont(widget,definition); preview.refreshContinuousForm(); preview.refreshConditionalFormats(); return;
         }
 
         if (key=="forecolor") {
@@ -1157,7 +1276,7 @@ public:
             const auto number=linaccess::sqlFieldValue(scalar,"INTEGER").toLongLong();
             if (number<std::numeric_limits<qint32>::min() || number>std::numeric_limits<qint32>::max()) throw linaccess::VbaRuntimeError(6,"ForeColor Long overflow");
             (void)preview.resolveOleColor(static_cast<qint32>(number));
-            definition.foreColor=static_cast<qint32>(number); preview.applyForeColor(widget,definition); preview.refreshContinuousForm(); return;
+            definition.foreColor=static_cast<qint32>(number); preview.applyForeColor(widget,definition); preview.refreshContinuousForm(); preview.refreshConditionalFormats(); return;
         }
         if (key=="backcolor" || key=="backstyle") {
             auto& definition=alignmentDefinition();
@@ -1175,7 +1294,7 @@ public:
                 (void)preview.resolveOleColor(static_cast<qint32>(number));
                 definition.backColor=static_cast<qint32>(number);
             }
-            preview.applyControlBackground(widget,definition); preview.refreshContinuousForm(); return;
+            preview.applyControlBackground(widget,definition); preview.refreshContinuousForm(); preview.refreshConditionalFormats(); return;
         }
         if (key=="textalign") {
             auto& definition=alignmentDefinition();

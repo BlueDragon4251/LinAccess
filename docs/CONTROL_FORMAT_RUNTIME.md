@@ -64,3 +64,32 @@ masked-equal changes persisted exactly, uppercase display with lowercase stored
 text, and a hidden time component retained through saves. A scalar default is
 read exactly once and a closing callback cannot write a stale form. Native form
 wizard format inheritance and existing report/layout regressions are included.
+
+## Bounded Access 2003 live conditional-format collection
+
+A single-form, form-view-only numeric textbox with an opaque-rule-free
+source now has the native `FormatConditions` collection and typed
+`Access.FormatCondition` objects. The Access 2003 Help documents
+[up to three conditions and first-true ordering](https://documentation.help/MS-Office-Access-2003/acdecConditionalFormattingInTextBoxOrOtherControlOnForm.htm).
+The implemented field-value lane accepts the eight documented comparison
+operators, explicit numeric literals and exact Integer/Long/Currency/Decimal
+values; it does not execute condition strings as arbitrary expressions.
+The first applicable rule supplies bold/italic/underline and foreground/
+background color; when none matches, the existing independent control
+format applies again. Accepted form values and navigation drive the style
+pass, without changing record data, committing edits or executing events.
+
+Native collection Count, Item, enumeration, Add, Delete and individual
+Modify/Delete keep checked live ownership. A deleted rule cannot mutate
+another slot, and original opaque source rules cannot be replaced by an
+empty native collection. The runtime changes are scoped to the live
+single-form instance; persistence, the design dialog, focus conditions,
+general Expression conditions, control Enabled changes, combos, datasheet,
+continuous/report conditional rendering, Windows-specific property readback
+and conversion semantics are not yet established. No claim is made that
+original Access binary rules are recovered by this lane.
+
+The regression uses typed Access VBA declarations to add overlapping
+conditions, exercises the actual form and colors/fonts on record changes
+and Undo, checks exact numeric boundary comparisons, and retains the
+original data and opaque-rule refusal.

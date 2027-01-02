@@ -20,6 +20,7 @@ std::string_view nativeAccessObjectType(std::string_view type) {
     static constexpr std::pair<std::string_view,std::string_view> types[]{
         {"form","access.form"},{"report","access.report"},{"grouplevel","access.grouplevel"},{"control","access.control"},{"section","access.section"},
         {"application","access.application"},{"forms","access.forms"},{"reports","access.reports"},{"controls","access.controls"},
+        {"formatconditions","access.formatconditions"},{"formatcondition","access.formatcondition"},
         {"textbox","access.textbox"},{"combobox","access.combobox"},{"listbox","access.listbox"},
         {"checkbox","access.checkbox"},{"optionbutton","access.optionbutton"},{"togglebutton","access.togglebutton"},
         {"commandbutton","access.commandbutton"},{"label","access.label"},{"rectangle","access.rectangle"},

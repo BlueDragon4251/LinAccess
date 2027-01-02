@@ -1,3 +1,6 @@
+#include <iostream>
+#include <QColor>
+#include <QPalette>
 #include <QMouseEvent>
 #include "native_grid_mime.hpp"
 #include "access_table_import.hpp"
@@ -3724,6 +3727,105 @@ End
     assert(reopened.close());
 }
 
+void testNativeConditionalFieldValueRules() {
+    using namespace linaccess;
+    // Independently verify exact numeric comparisons including values
+    // indistinguishable as binary floating-point doubles.
+    const NativeConditionalStyle style{true,false,false,0,65535};
+    for(int op=0;op<8;++op){auto rule=nativeConditionalRule(op,VbaValue::integer(3),op<2?std::optional<VbaValue>(VbaValue::integer(7)):std::nullopt,style);
+        const bool expected[]={true,false,false,true,true,false,true,false};assert(rule.matches(VbaValue::integer(5))==expected[op]);}
+    const auto exact=nativeConditionalRule(2,VbaValue::currency(9007199254740991LL),{},style);
+    assert(exact.matches(VbaValue::currency(9007199254740991LL))&&!exact.matches(VbaValue::currency(9007199254740990LL)));
+    const auto decimal=nativeConditionalRule(4,VbaValue::string("0.0000000000000000000000000001"),{},style);
+    assert(decimal.matches(decimalLiteral("0.0000000000000000000000000002")));
+    for(const auto& bad:{VbaValue::string("[Amount]"),VbaValue::string("1,2"),VbaValue::numeric(1.25),VbaValue::logical(true)}){
+        int error=0;try{(void)nativeConditionalRule(2,bad,{},style);}catch(const VbaRuntimeError& failure){error=failure.number;}assert(error==3251);
+    }
+
+    auto db=QSqlDatabase::addDatabase("QSQLITE","native-conditional-rules");db.setDatabaseName(":memory:");assert(db.open());
+    QSqlQuery query(db);assert(query.exec("CREATE TABLE ConditionalRows(ID INTEGER4 PRIMARY KEY, Amount INTEGER4)"));
+    assert(query.exec("INSERT INTO ConditionalRows VALUES(1,90),(2,110),(3,220),(4,NULL)"));query.finish();
+    const QByteArray source=R"FORM(Begin Form
+RecordSource ="ConditionalRows"
+DefaultView =0
+ViewsAllowed =1
+Width =5000
+AllowAdditions =0
+Begin Section
+Height =1200
+Begin TextBox
+Name ="Amount"
+ControlSource ="Amount"
+FontWeight =400
+ForeColor =0
+BackColor =16777215
+Width =2600
+Height =300
+End
+Begin TextBox
+Name ="KeyID"
+ControlSource ="ID"
+Top =400
+Width =2000
+Height =300
+End
+End
+End
+)FORM";
+    const QByteArray code=R"VBA(
+Public Sub InstallRules()
+Dim rules As Access.FormatConditions
+Dim first As Access.FormatCondition
+Dim second As Access.FormatCondition
+Set rules = Me.Amount.FormatConditions
+Set first = rules.Add(acFieldValue, acBetween, 100, 200)
+first.BackColor = 65535
+first.FontBold = True
+Set second = rules.Add(acFieldValue, acLessThan, 120)
+second.ForeColor = 255
+second.FontItalic = True
+End Sub
+)VBA";
+    AccessFormPreview preview("Native first-match conditional styles",source,code,db);preview.show();QApplication::processEvents();
+    auto root=makePreviewFormObject(preview);
+    auto control=root->objectMember("Amount",{}).object;
+    auto* amount=preview.findChild<QLineEdit*>("access-control-Amount");
+    auto* selector=preview.findChild<QComboBox*>("access-record-selector");assert(amount&&selector);
+    std::vector<VbaValue> none;const auto install=preview.executeProcedure("InstallRules",none);
+    if(install.status!=VbaExecutionStatus::Completed)std::cerr<<"Conditional VBA error "<<install.errorNumber<<" line "<<install.line<<'\n';
+    assert(install.status==VbaExecutionStatus::Completed);
+    auto rules=control->objectMember("FormatConditions",{}).object;assert(rules&&rules->member("Count",{}).asNumber()==2);
+    const auto appearance=[&](QColor foreground,QColor background,bool bold,bool italic){
+        assert(amount->palette().color(QPalette::Active,QPalette::Text)==foreground&&amount->palette().color(QPalette::Active,QPalette::Base)==background);
+        assert(amount->font().bold()==bold&&amount->font().italic()==italic&&amount->property("la_conditional_error").toInt()==0);
+    };
+    const QColor black(0,0,0),white(255,255,255),red(255,0,0),yellow(255,255,0);
+    const auto record=[&](int row){selector->setCurrentIndex(row+1);QApplication::processEvents();assert(root->item("KeyID").asNumber()==row+1&&!preview.hasUnsavedChanges());};
+    appearance(red,white,false,true);assert(root->item("Amount").asNumber()==90);
+    record(1);appearance(black,yellow,true,false);assert(root->item("Amount").asNumber()==110);
+    record(2);appearance(black,white,false,false);
+    root->assignItem("Amount",VbaValue::longInteger(115));assert(preview.hasUnsavedChanges());appearance(black,yellow,true,false);
+    root->member("Undo",{});assert(!preview.hasUnsavedChanges()&&root->item("Amount").asNumber()==220);appearance(black,white,false,false);
+    record(3);assert(root->item("Amount").kind==VbaValue::Kind::Null);appearance(black,white,false,false);
+    record(1);
+    auto first=rules->objectMember("Item",{VbaValue::integer(0)}).object;
+    assert(first->member("Expression1",{}).asNumber()==100&&first->member("Expression2",{}).asNumber()==200);
+    first->member("Modify",{VbaValue::integer(0),VbaValue::integer(4),VbaValue::integer(130)});
+    appearance(red,white,false,true);
+    auto third=rules->objectMember("Add",{VbaValue::integer(0),VbaValue::integer(2),VbaValue::integer(110)}).object;
+    assert(third&&rules->member("Count",{}).asNumber()==3);
+    int failure=0;try{(void)rules->member("Add",{VbaValue::integer(0),VbaValue::integer(2),VbaValue::integer(110)});}catch(const VbaRuntimeError& e){failure=e.number;}
+    assert(failure==3251&&rules->member("Count",{}).asNumber()==3);
+    rules->member("Delete",{});assert(rules->member("Count",{}).asNumber()==0);appearance(black,white,false,false);
+    failure=0;try{(void)first->member("Type",{});}catch(const VbaRuntimeError& e){failure=e.number;}assert(failure==3420);
+    assert(query.exec("SELECT Amount FROM ConditionalRows ORDER BY ID")&&query.next()&&query.value(0).toInt()==90&&query.next()&&query.value(0).toInt()==110&&query.next()&&query.value(0).toInt()==220&&query.next()&&query.value(0).isNull()&&!query.next());query.finish();
+    assert(preview.close());
+    auto opaque=source;opaque.replace("ControlSource =\"Amount\"","ControlSource =\"Amount\"\nConditionalFormat = Begin\n0x0102\nEnd");
+    AccessFormPreview original("Opaque rules remain untouched",opaque,{},db);
+    failure=0;try{auto c=makePreviewFormObject(original)->objectMember("Amount",{}).object;(void)c->objectMember("FormatConditions",{});}catch(const VbaRuntimeError& e){failure=e.number;}assert(failure==3251&&original.close());
+    std::cout<<"Native numeric FormatConditions: VBA creation, first-match styles, navigation, Undo, limits and opaque-source refusal verified\n";
+}
+
 void testStandaloneCheckboxTripleState() {
     using namespace linaccess;
     // Use nullable integer fields, not an assertion that Jet Boolean storage
@@ -3935,6 +4037,7 @@ void testFormObjects() {
     testNativeDigitAutoTab();
     testNativeRequiredDigitMasks();
     testNativeControlTips();
+    testNativeConditionalFieldValueRules();
     testNativeWindowChrome();
     testNativeNullControlFormat();
     testNativeFormDatasheetMetadata();
