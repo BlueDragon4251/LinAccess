@@ -115,12 +115,19 @@ function Export-SaveAsText([string]$kind, [int]$accessType, [string]$name) {
 # absent level or substituting a default. No setters or VBA Eval are used.
 function Read-ReportGroupSlot($Report, [int]$Index) {
     $directFailure = $null
-    foreach ($accessor in @('direct', 'reflection')) {
+    $dispatchFailure = $null
+    foreach ($accessor in @('direct', 'dispatch', 'reflection')) {
         $level = $null
         $stage = 'GroupLevel'
         try {
             if ($accessor -eq 'direct') {
                 $level = $Report.GroupLevel($Index)
+            } elseif ($accessor -eq 'dispatch') {
+                # Use the explicit COM property getter, as proven for
+                # Controls on Access 11 reports. GroupLevel's Long index is
+                # deliberately kept as Int32; success must still be observed.
+                $level = [System.__ComObject].InvokeMember('GroupLevel', [Reflection.BindingFlags]::GetProperty,
+                    $null, $Report, [object[]]@([int]$Index))
             } else {
                 $level = $Report.GetType().InvokeMember('GroupLevel', [Reflection.BindingFlags]::GetProperty,
                     $null, $Report, [object[]]@($Index))
@@ -129,6 +136,10 @@ function Read-ReportGroupSlot($Report, [int]$Index) {
             $values = @{}
             foreach ($stage in @('ControlSource','SortOrder','GroupHeader','GroupFooter','GroupOn','GroupInterval','KeepTogether')) {
                 if ($accessor -eq 'direct') { $value = $level.$stage }
+                elseif ($accessor -eq 'dispatch') {
+                    $value = [System.__ComObject].InvokeMember($stage, [Reflection.BindingFlags]::GetProperty,
+                        $null, $level, $null)
+                }
                 else {
                     $value = $level.GetType().InvokeMember($stage, [Reflection.BindingFlags]::GetProperty,
                         $null, $level, [object[]]@())
@@ -154,11 +165,14 @@ function Read-ReportGroupSlot($Report, [int]$Index) {
             while ($null -ne $exception.InnerException) { $exception = $exception.InnerException }
             if ($accessor -eq 'direct') {
                 $directFailure = @{ stage = $stage; hresult = [int]$exception.HResult }
+            } elseif ($accessor -eq 'dispatch') {
+                $dispatchFailure = @{ stage = $stage; hresult = [int]$exception.HResult }
             } else {
                 return [pscustomobject]@{
                     index = $Index; status = 'unavailable'; hresult = [int]$exception.HResult
                     stage = $stage; accessor = $accessor
                     direct_stage = $directFailure.stage; direct_hresult = $directFailure.hresult
+                    dispatch_stage = $dispatchFailure.stage; dispatch_hresult = $dispatchFailure.hresult
                 }
             }
         } finally {

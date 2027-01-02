@@ -43,7 +43,7 @@ foreach($property in @('index','control_source','sort_order','group_header','gro
     Assert-Condition ($first.$property -ceq $second.$property) ('Read result differed for '+$property)
 }
 $missing = Read-ReportGroupSlot $reflection 8
-Assert-Condition ($missing.status -eq 'unavailable' -and $missing.direct_stage -eq 'GroupLevel' -and $missing.stage -eq 'GroupLevel' -and $null -eq $missing.PSObject.Properties['control_source']) 'An unavailable slot was incorrectly interpreted.'
+Assert-Condition ($missing.status -eq 'unavailable' -and $missing.direct_stage -eq 'GroupLevel' -and $missing.dispatch_stage -eq 'GroupLevel' -and $null -ne $missing.dispatch_hresult -and $missing.stage -eq 'GroupLevel' -and $null -eq $missing.PSObject.Properties['control_source']) 'An unavailable slot was incorrectly interpreted.'
 $nullProperty = [pscustomobject]@{}
 $nullProperty | Add-Member -MemberType ScriptMethod -Name GroupLevel -Value { param($Index) return [pscustomobject]@{ControlSource = $null} }
 $missing = Read-ReportGroupSlot $nullProperty 2
