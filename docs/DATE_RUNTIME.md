@@ -66,6 +66,26 @@ CTests, GUI-freien Build, Paket- und vier Originalfixture-Prüfungen. Nachfolgen
 Inkremente und ihre gezielten Ergebnisse stehen in PROGRESS.md. Es wurden keine
 zusätzlichen CTest-Ziele für diese Datumserweiterungen angelegt.
 
+## Explicit regional numeric date conversion
+
+The native host now recognizes the numeric Short Date component order for
+explicit `CDate`, `CVDate` and `DateValue`, after the existing ISO conversion
+reports a type mismatch. The current locale supplies the separator and
+day/month/year order. This bounded extension requires a complete four-digit
+Gregorian year and accepts a separately validated 24-hour time suffix.
+It does not replace the physical codec, convert ordinary stored Text fields
+implicitly, change the input-mask logic or reinterpret a report's Format
+property. Two-digit year windows, weekday-bearing long dates, additional
+language-specific month-name forms and complete Access 11 regional equivalence
+remain open. Null and existing numeric/ISO conversions are unchanged.
+
+Microsoft documents locale-sensitive explicit Date conversions and the Short
+Date order used by DateValue. See [Type conversion functions](https://learn.microsoft.com/en-us/office/vba/language/concepts/getting-started/type-conversion-functions)
+and [DateValue](https://learn.microsoft.com/en-us/office/vba/language/reference/user-interface-help/datevalue-function).
+The original Kassenbericht's Date display and its Access 11 export failure
+are separate, unresolved reference cases; this change does not claim their
+resolution.
+
 
 VBA Timer, Timer() and VBA.Timer() read the actual Linux system clock and return
 Single seconds since local midnight, including a fractional second. The sample

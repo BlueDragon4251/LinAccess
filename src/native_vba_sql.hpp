@@ -108,6 +108,7 @@ public:
     Host(QSqlDatabase db,Registry& registry):db_(std::move(db)),registry_(registry) {}
     std::string mapStringCase(std::string_view text,bool upper) override {return accessMappedCase(text,upper);}
     std::optional<std::string> localizedExplicitNumber(std::string_view text) override {return accessLocalizedExplicitNumber(text);}
+    std::optional<std::string> localizedExplicitDate(std::string_view text) override {return accessLocalizedExplicitDate(text);}
     VbaValue calendarName(bool month,int number,bool abbreviated,int firstDay) override {return accessCalendarName(month,number,abbreviated,firstDay);}
     std::shared_ptr<VbaObject> errorObject() override {return projectVbaErrorObject(db_);}
     std::shared_ptr<VbaRandomState> randomState() override {return projectVbaRandomState(db_);}

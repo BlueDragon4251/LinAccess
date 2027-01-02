@@ -1793,7 +1793,16 @@ private:
             if(word=="cdate" || word=="cvdate") {
                 if(!host_) return {};
                 if(args.size()!=1 || omitted[0]) throw error("CDate requires one argument",450);
-                return bindArithmeticValue(vbaDateValue(args[0]),jetEval_ ? VbaValue::ArithmeticBinding::Unbound : word=="cvdate" ? VbaValue::ArithmeticBinding::Variant : VbaValue::ArithmeticBinding::Static);
+                const auto input=scalarVbaValue(args[0]);
+                VbaValue date;
+                try{date=vbaDateValue(input);}
+                catch(const VbaRuntimeError& failure){
+                    if(failure.number!=13||input.kind!=VbaValue::Kind::Text)throw;
+                    const auto canonical=host_->localizedExplicitDate(input.text);
+                    if(!canonical)throw;
+                    date=vbaDateValue(VbaValue::string(*canonical));
+                }
+                return bindArithmeticValue(std::move(date),jetEval_ ? VbaValue::ArithmeticBinding::Unbound : word=="cvdate" ? VbaValue::ArithmeticBinding::Variant : VbaValue::ArithmeticBinding::Static);
             }
             if(word=="monthname" || word=="weekdayname") {
                 if(!host_) return {};
@@ -1811,6 +1820,18 @@ private:
                 for(std::size_t i=0;i<omitted.size();++i) if(omitted[i]) {
                     if(i<(word=="dateadd" || word=="datediff" || word=="dateserial" || word=="timeserial"?3u:word=="datepart"?2u:1u)) throw error("Required calendar argument omitted",450);
                     args[i]=VbaValue::integer(1);
+                }
+                if(word=="datevalue"&&args.size()==1){
+                    // Scalarize once before any retry; a default member may
+                    // be a live control or user-defined property.
+                    args[0]=scalarVbaValue(args[0]);
+                    try{return vbaCalendarFunction(word,args);}
+                    catch(const VbaRuntimeError& failure){
+                        if(failure.number!=13||args[0].kind!=VbaValue::Kind::Text)throw;
+                        const auto canonical=host_->localizedExplicitDate(args[0].text);
+                        if(!canonical)throw;
+                        args[0]=VbaValue::string(*canonical);
+                    }
                 }
                 return vbaCalendarFunction(word,args);
             }

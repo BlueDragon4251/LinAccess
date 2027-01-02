@@ -1,6 +1,7 @@
 #include "access_format.hpp"
 #include "vba_calendar.hpp"
 #include "vba_decimal.hpp"
+#include "access_date_entry.hpp"
 #include <QDate>
 #include <QTime>
 #include <QLocale>
@@ -385,6 +386,26 @@ std::optional<std::string> accessLocalizedExplicitNumber(std::string_view text) 
     if(!plain.match(input).hasMatch())return {};
     auto canonical=input;canonical.replace(separator,".");
     return canonical.toStdString();
+}
+// Explicit Date casts may use the host's numeric Short Date order. Require
+// a four-digit year rather than guessing the Windows two-digit year window.
+// The physical Date codec and report Format property stay unchanged.
+std::optional<std::string> accessLocalizedExplicitDate(std::string_view text) {
+    if(text.size()>128)return {};
+    const auto input=QString::fromUtf8(text.data(),text.size()).trimmed();
+    if(!input.isValidUtf16()||input.contains(QChar(0)))return {};
+    if(QString::fromUtf8(text.data(),text.size()).toUtf8().toStdString()!=text)return {};
+    const QLocale locale;
+    const auto layout=numericShortDateLayout(locale);
+    if(!layout)return {};
+    const auto space=input.indexOf(' ');
+    const auto dateText=space<0?input:input.left(space);
+    const auto fields=dateText.split(layout->separator);
+    if(fields.size()!=3)return {};
+    for(int i=0;i<3;++i)if(layout->tokens[i].startsWith('y')&&fields[i].size()!=4)return {};
+    if(space<0){if(const auto value=numericShortDateEntry(input,locale))return value->toStdString();}
+    else if(const auto value=numericRegionalDateTimeEntry(input,locale))return value->toStdString();
+    return {};
 }
 // Native case mapping deliberately admits stable one-to-one reversible
 // Unicode pairs and unchanged characters. Length-changing/contextual or

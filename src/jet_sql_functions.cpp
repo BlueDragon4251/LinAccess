@@ -279,6 +279,7 @@ public:
     }
     std::string mapStringCase(std::string_view text,bool upper) override {return accessMappedCase(text,upper);}
     std::optional<std::string> localizedExplicitNumber(std::string_view text) override {return accessLocalizedExplicitNumber(text);}
+    std::optional<std::string> localizedExplicitDate(std::string_view text) override {return accessLocalizedExplicitDate(text);}
     bool isNumericText(std::string_view text) override {return isAccessNumericText(text);}
     VbaValue formatValue(const VbaValue& value,std::string_view mask,bool stringResult,int firstDay,int firstWeek) override {return formatAccessValue(value,mask,stringResult,firstDay,firstWeek);}
     VbaValue calendarName(bool month,int number,bool abbreviated,int firstDay) override {return accessCalendarName(month,number,abbreviated,firstDay);}

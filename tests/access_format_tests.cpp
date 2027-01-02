@@ -67,6 +67,9 @@ int main(int argc,char** argv) {
         std::optional<std::string> localizedExplicitNumber(std::string_view text) override {
             return accessLocalizedExplicitNumber(text);
         }
+        std::optional<std::string> localizedExplicitDate(std::string_view text) override {
+            return accessLocalizedExplicitDate(text);
+        }
         VbaValue formatValue(const VbaValue& value,std::string_view mask,bool stringResult,int firstDay,int firstWeek) override {
             return formatAccessValue(value,mask,stringResult,firstDay,firstWeek);
         }
@@ -123,12 +126,30 @@ int main(int argc,char** argv) {
     assert(!accessLocalizedExplicitNumber(std::string("7,5\0",4)));
     assert(!accessLocalizedExplicitNumber(std::string(4097,'9')+",5"));
 
+    // Explicit regional conversions, not implicit field or report-format
+    // inference. A complete four-digit year removes the Windows pivot issue.
+    assert(eval(R"(CDate("29.2.2024 18:05:06"))").asText()=="2024-02-29 18:05:06");
+    assert(eval(R"(DateValue("29.2.2024 18:05:06"))").asText()=="2024-02-29");
+    assert(eval(R"(CVDate("31.12.1899"))").kind==VbaValue::Kind::Date);
+    assert(eval(R"(CDate("29.12.1899 18:00:00"))").number==-1.75);
+    assert(evaluateAccessExpression(R"(CDate("2.1.2017"))",host).asText()=="2017-01-02");
+    for(const auto input:{R"(CDate("29.2.2023"))",R"(CDate("29.2.24"))",R"(CDate("2.1.2017 25:00"))",R"(CDate("12/31/2026"))",R"(DateValue("Montag, 2. Januar 2017"))"})invalidCast(input,13);
+    invalidCast("CDate(Null)",94);invalidCast("DateValue(Null)",94);
+    assert(!accessLocalizedExplicitDate(std::string("1.1.2000\0",9)));
+    assert(!accessLocalizedExplicitDate(std::string(129,'1')));
+    rejects(VbaValue::string("Montag, 2. Januar 2017"),"Short Date",13);
+
     for(const auto locale:{QLocale::c(),QLocale(QLocale::English,QLocale::UnitedStates)}) {
         QLocale::setDefault(locale);invalidArithmetic(R"("7,5"*2)");invalidArithmetic(R"("1,234"*2)");
         invalidCast(R"(CCur("7,5"))",13);invalidCast(R"(CDec("7,5"))",13);invalidCast(R"(CDbl("7,5"))",13);
         assert(eval(R"(Val("7,5"))").asNumber()==7);
         assert(eval(R"("7.5"*2)").asNumber()==15);
     }
+    QLocale::setDefault(QLocale(QLocale::German,QLocale::Germany));
+    QLocale::setDefault(QLocale(QLocale::English,QLocale::UnitedStates));
+    assert(eval(R"(CDate("2/1/2017"))").asText()=="2017-02-01");
+    assert(eval(R"(DateValue("2/29/2024 18:05"))").asText()=="2024-02-29");
+    invalidCast(R"(CDate("31/12/2026"))",13);
     QLocale::setDefault(QLocale(QLocale::German,QLocale::Germany));
 
     // The native provider admits reversible one-to-one mappings, while
@@ -294,6 +315,21 @@ int main(int argc,char** argv) {
 
     auto db=QSqlDatabase::addDatabase("QSQLITE"); db.setDatabaseName(":memory:"); assert(db.open());
     AccessQueryModel model;
+    QLocale::setDefault(QLocale(QLocale::German,QLocale::Austria));
+    model.execute(db,"SELECT Format(CDate('29.2.2024 18:05:06'),'yyyy-mm-dd hh:nn:ss'),Format(DateValue('29.2.2024 18:05:06'),'yyyy-mm-dd'),VarType(CVDate('2.1.2017'))");
+    assert(model.data(model.index(0,0)).toString()=="2024-02-29 18:05:06"&&model.data(model.index(0,1)).toString()=="2024-02-29"&&model.data(model.index(0,2)).toInt()==7);
+    QSqlQuery regionalRows(db);
+    assert(regionalRows.exec("CREATE TABLE regional_date_sources(id INTEGER4 PRIMARY KEY, raw TEXT)"));
+    assert(regionalRows.exec("INSERT INTO regional_date_sources VALUES(1,'29.2.2024 18:05:06'),(2,'2.1.2017')"));
+    model.execute(db,"SELECT id, Format(CDate(raw),'yyyy-mm-dd hh:nn:ss'),VarType(raw),VarType(CDate(raw)) FROM regional_date_sources WHERE DateValue(raw)=#2/29/2024#");
+    assert(model.rowCount()==1&&model.data(model.index(0,0)).toInt()==1&&model.data(model.index(0,1)).toString()=="2024-02-29 18:05:06"&&model.data(model.index(0,2)).toInt()==8&&model.data(model.index(0,3)).toInt()==7);
+    assert(regionalRows.exec("SELECT raw FROM regional_date_sources ORDER BY id")&&regionalRows.next()&&regionalRows.value(0).toString()=="29.2.2024 18:05:06"&&regionalRows.next()&&regionalRows.value(0).toString()=="2.1.2017"&&!regionalRows.next());
+    regionalRows.finish();
+    QLocale::setDefault(QLocale(QLocale::English,QLocale::UnitedStates));
+    model.execute(db,"SELECT Format(CDate('2/1/2017'),'yyyy-mm-dd'),Format(DateValue('2/29/2024 18:05'),'yyyy-mm-dd')");
+    assert(model.data(model.index(0,0)).toString()=="2017-02-01"&&model.data(model.index(0,1)).toString()=="2024-02-29");
+    int refusedLocaleDate=0;try{model.execute(db,"SELECT CDate('31/12/2026')");}catch(const VbaRuntimeError& error){refusedLocaleDate=error.number;}assert(refusedLocaleDate==13&&model.rowCount()==0);
+    QLocale::setDefault(QLocale(QLocale::German,QLocale::Germany));
     model.execute(db,"SELECT MonthName(3),WeekdayName(1),WeekdayName(1,False,1),WeekdayName(7,False,2)");
     assert(model.data(model.index(0,0)).toString()=="März" && model.data(model.index(0,1)).toString()=="Montag" && model.data(model.index(0,2)).toString()=="Sonntag" && model.data(model.index(0,3)).toString()=="Sonntag");
     assert(accessCalendarName(true,3,true,0).asText()==QLocale().standaloneMonthName(3,QLocale::ShortFormat).toUtf8().toStdString());

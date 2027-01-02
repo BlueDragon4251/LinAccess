@@ -203,6 +203,7 @@ public:
     }
     std::string mapStringCase(std::string_view text,bool upper) override {return linaccess::accessMappedCase(text,upper);}
     std::optional<std::string> localizedExplicitNumber(std::string_view text) override {return linaccess::accessLocalizedExplicitNumber(text);}
+    std::optional<std::string> localizedExplicitDate(std::string_view text) override {return linaccess::accessLocalizedExplicitDate(text);}
     bool hasInstanceIdentifier(std::string_view name) override{return values_.contains(key(name));}
     std::shared_ptr<linaccess::VbaObject> currentForm() override{return row_;}
     std::optional<linaccess::VbaValue> resolveIdentifier(std::string_view name,bool) override {
