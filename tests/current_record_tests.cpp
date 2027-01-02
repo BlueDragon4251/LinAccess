@@ -289,7 +289,9 @@ End Sub
     clone->member("FindFirst",{VbaValue::string("id=2")});second->member("FindFirst",{VbaValue::string("id=2")});
     const auto bookmark=clone->member("Bookmark",{}),liveBookmark=live->member("Bookmark",{});
     auto qty=clone->member("Fields",{VbaValue::string("qty")}).object;
-    assert(clone->member("Fields",{}).object->enumerate().size()==3&&!qty->member("DataUpdatable",{}).truthy());
+    assert(clone->member("Fields",{}).object->enumerate().size()==3&&qty->member("DataUpdatable",{}).truthy());
+    assert(!clone->member("Fields",{VbaValue::string("id")}).object->member("DataUpdatable",{}).truthy());
+    assert(clone->member("EditMode",{}).asNumber()==0&&live->member("EditMode",{}).asNumber()==0&&live->item("id").asNumber()==1);verify(2,2,"second");
     clone->member("Edit",{});assert(clone->member("EditMode",{}).asNumber()==1&&qty->member("DataUpdatable",{}).truthy());
     error(3164,[&]{clone->assignItem("id",VbaValue::longInteger(9));});
     qty->assign("Value",VbaValue::longInteger(20));clone->assignItem("label",VbaValue::string("clone pending"));
@@ -652,8 +654,9 @@ End Sub
     auto unknownSource=source;unknownSource.replace("binary_rows","unowned_binary");
     AccessFormPreview unknown("unowned binary",unknownSource,{},db);unknown.show();QApplication::processEvents();
     auto unknownRoot=makePreviewFormObject(unknown),unknownLive=unknownRoot->member("Recordset",{}).object;
-    unknownLive->member("Edit",{});auto unknownPayload=unknownLive->member("Fields",{VbaValue::string("payload")}).object;
-    assert(!unknownPayload->member("DataUpdatable",{}).truthy());
+    auto unknownPayload=unknownLive->member("Fields",{VbaValue::string("payload")}).object;
+    assert(!unknownPayload->member("DataUpdatable",{}).truthy()&&unknownLive->member("EditMode",{}).asNumber()==0);
+    unknownLive->member("Edit",{});assert(!unknownPayload->member("DataUpdatable",{}).truthy());
     error(3251,[&]{unknownPayload->member("SourceTable",{});});
     error(3251,[&]{unknownPayload->member("ValidationRule",{});});
     error(3164,[&]{unknownPayload->assign("Value",bytes);});error(3164,[&]{unknownPayload->member("AppendChunk",{bytes});});
@@ -1012,7 +1015,10 @@ End Sub
     live->member("FindFirst",{VbaValue::string("Key=1")});clone->member("FindFirst",{VbaValue::string("Key=2")});
     const auto liveBookmark=live->member("Bookmark",{}),cloneBookmark=clone->member("Bookmark",{});
     error(3251,[&]{clone->member("AddNew",{});});error(2046,[&]{clone->member("Delete",{});});
-    clone->member("Edit",{});auto cost=clone->member("Fields",{VbaValue::string("Cost")}).object;assert(cost->member("DataUpdatable",{}).truthy());
+    auto cost=clone->member("Fields",{VbaValue::string("Cost")}).object;assert(cost->member("DataUpdatable",{}).truthy()&&clone->member("EditMode",{}).asNumber()==0);
+    assert(!clone->member("Fields",{VbaValue::string("Key")}).object->member("DataUpdatable",{}).truthy());
+    assert(live->member("Fields",{VbaValue::string("Label")}).object->member("DataUpdatable",{}).truthy()&&live->member("EditMode",{}).asNumber()==0);verify(9007199254740995LL,"second");
+    clone->member("Edit",{});assert(cost->member("DataUpdatable",{}).truthy());
     error(3164,[&]{clone->assignItem("Key",VbaValue::longInteger(8));});
     clone->assignItem("Count",VbaValue::longInteger(1));error(3251,[&]{clone->member("Update",{});});verify(9007199254740995LL,"second");
     clone->assignItem("Count",VbaValue::longInteger(6));error(3251,[&]{clone->member("Update",{});});verify(9007199254740995LL,"second");

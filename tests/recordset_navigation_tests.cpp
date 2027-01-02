@@ -991,7 +991,8 @@ End Function
     assert(liveFields->isNativeType("dao.fields") && liveLabel->isNativeType("dao.field"));
     assert(liveFields->member("Count",{}).asNumber()==2 && liveLabel->scalarValue().asText()=="first");
     assert(liveLabel->member("Name",{}).asText()=="label" && liveLabel->member("OrdinalPosition",{}).asNumber()==1);
-    assert(!liveLabel->member("DataUpdatable",{}).truthy());
+    assert(liveLabel->member("DataUpdatable",{}).truthy()&&!recordset->member("Fields",{VbaValue::string("id")}).object->member("DataUpdatable",{}).truthy());
+    assert(recordset->member("EditMode",{}).asNumber()==0&&!form.hasUnsavedChanges());
     std::vector<VbaValue> callArguments;
     for(const auto* procedure:{"RecordLabel","BangLabel"}) {
         const auto result=form.executeProcedure(procedure,callArguments);

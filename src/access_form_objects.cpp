@@ -1753,6 +1753,14 @@ class PreviewWritableCloneObject final : public linaccess::VbaObject {
                 if(state_->checkedEditor()!=writer||state_->physicalField(name())!=field)throw Error(3420,"Form clone edit changed during field operation");
                 return writer->member("Fields",{Value::string(field)}).object->member(key,scalars);
             }
+            if(k=="dataupdatable") {
+                if(!args.empty())throw Error(450,"DataUpdatable takes no arguments");
+                if(state_->updatable()&&!state_->form->linkedSubform_&&!state_->form->layout_.dataEntry&&
+                   !state_->cursor->member("BOF",{}).truthy()&&!state_->cursor->member("EOF",{}).truthy()) {
+                    auto& p=*state_->form;const auto bookmark=state_->cursor->member("Bookmark",{});
+                    return Value::logical(provenFieldWritableAt(p,state_->position(p,bookmark)+1,text(name())));
+                }
+            }
             return field_->member(key,args);
         }
         void assign(std::string_view key,const Value& value) override{
@@ -1792,6 +1800,14 @@ public:
         return p.layout_.kind==linaccess::AccessDocumentKind::Form&&p.layout_.allowEdits&&p.directTable_&&p.dataSourceAvailable_&&
             (!p.layout_.dataEntry||p.dataEntryRecordsetSourceEligible())&&(!p.linkedSubform_||(p.linkedSubform_->editExisting&&p.linkedValue_))&&p.subforms_.isEmpty()&&p.subformErrors_.isEmpty()&&
             (p.layout_.nativeQueryUpdateOnly||p.layout_.dataEntry||(!p.filterOn_&&!p.orderByOn_))&&!p.dataTruncated_&&!p.physicalFormTable_.isEmpty()&&!p.db_.primaryIndex(p.physicalFormTable_).isEmpty();
+    }
+    static bool provenFieldWritableAt(AccessFormPreview& p,int position,const QString& visible) {
+        // Use the ordinary independently verified row writer only as a
+        // capability witness. No Update, AddNew or cursor movement occurs.
+        if(!eligible(p)||p.linkedSubform_||p.layout_.dataEntry||position<1||position>p.recordRows_.size())return false;
+        p.checkPhysicalRecordSource();
+        const auto proof=p.makeRecordsetRowEditorAt(position);
+        return linaccess::daoFormRowEditorFieldWritable(proof,p.physicalFormField(visible));
     }
     PreviewWritableCloneObject(QPointer<AccessFormPreview> form,std::shared_ptr<Object> snapshot,std::shared_ptr<Object> cursor)
         :state_(std::make_shared<State>()){state_->form=form;state_->snapshot=std::move(snapshot);state_->cursor=std::move(cursor);}
@@ -1922,7 +1938,11 @@ class PreviewRecordsetObject final : public linaccess::VbaObject, private Previe
                 if(key=="dataupdatable")return linaccess::VbaValue::logical(linaccess::daoFormRowEditorFieldWritable(editor,text(name)));
                 return editor->member("Fields",{linaccess::VbaValue::string(name)}).object->member(key.toStdString(),scalars);
             }
-            if(key=="dataupdatable") return linaccess::VbaValue::logical(false);
+            if(key=="dataupdatable") {
+                if(preview.formRecordsetDeletedOrdinal_)return linaccess::VbaValue::logical(false);
+                return linaccess::VbaValue::logical(PreviewWritableCloneObject::provenFieldWritableAt(
+                    preview,preview.currentRecordIndex_,text(field_->member("Name",{}).asText())));
+            }
             if(key=="value" || key=="fieldsize" || key=="getchunk") positionSnapshot(checked(),snapshot_);
             else if(key!="name" && key!="type" && key!="size" && key!="ordinalposition" && key!="attributes" && key!="dataupdatable" &&
                     key!="sourcefield" && key!="sourcetable" && key!="defaultvalue" && key!="required" && key!="allowzerolength" &&
