@@ -70,7 +70,7 @@ std::optional<QMap<QString,int>> fixedEventGeometry(const linaccess::AccessFormL
 struct ReportEventAppearance {
     std::optional<QFont> font;
     std::optional<bool> isVisible;
-    bool writableVisibility{};
+    bool writableVisibility{},writableIsVisible{};
     QMap<QString,int> fixedGeometry;
     std::optional<linaccess::VbaValue> scalar;
     std::optional<QSize> writableGeometryBounds; // report/section extent in twips
@@ -108,6 +108,11 @@ public:
                 qint64(top)+height>state_.writableGeometryBounds->height())
                 throw linaccess::VbaRuntimeError(3251,"Report Format geometry would exceed its fixed section");
             state_.fixedGeometry=std::move(proposed);geometryChanged_=true;return;
+        }
+        if(key=="isvisible") {
+            if(!state_.writableIsVisible)throw linaccess::VbaRuntimeError(3251,"IsVisible assignment requires an owning Print decoration");
+            const bool visible=linaccess::coerceVbaModuleValue(scalar,"boolean").boolean;
+            visibility_=visible;state_.isVisible=visible;return;
         }
         if(key=="visible"&&state_.writableVisibility){visibility_=linaccess::coerceVbaModuleValue(scalar,"boolean").boolean;return;}
         if(!state_.font)throw linaccess::VbaRuntimeError(3251,"Unsupported report appearance assignment");
@@ -492,7 +497,7 @@ bool closedPageOnlyRemainder(const QString& module) {
     }
     return true;
 }
-bool closedReportProcedures(const QString& module,const QStringList& printHandlers,const QStringList& formatHandlers,const QSet<QString>& names,const QSet<QString>& fontControls,const QSet<QString>& visibilityControls,const QMap<QString,QSet<QString>>& visibilityWritesByHandler,const QSet<QString>& visibilityReads,const QMap<QString,QSet<QString>>& visibilityReadsByHandler,const QSet<QString>& geometryReads,const QSet<QString>& geometryWriteControls,const QMap<QString,QSet<QString>>& geometryReadsByHandler,const QMap<QString,QSet<QString>>& geometryWritesByHandler,QSet<QString>& geometryTargets,QSet<QString>& geometryWriteTargets,QSet<QString>& fontTargets,QSet<QString>& formatVisibility,QSet<QString>& printVisibility) {
+bool closedReportProcedures(const QString& module,const QStringList& printHandlers,const QStringList& formatHandlers,const QSet<QString>& names,const QSet<QString>& fontControls,const QSet<QString>& visibilityControls,const QMap<QString,QSet<QString>>& visibilityWritesByHandler,const QSet<QString>& visibilityReads,const QMap<QString,QSet<QString>>& visibilityReadsByHandler,const QSet<QString>& isVisibleWriteControls,const QSet<QString>& geometryReads,const QSet<QString>& geometryWriteControls,const QMap<QString,QSet<QString>>& geometryReadsByHandler,const QMap<QString,QSet<QString>>& geometryWritesByHandler,QSet<QString>& geometryTargets,QSet<QString>& geometryWriteTargets,QSet<QString>& isVisibleWriteTargets,QSet<QString>& fontTargets,QSet<QString>& formatVisibility,QSet<QString>& printVisibility) {
     if(module.size()>16384||module.contains(QChar(0)))return false;
     const auto flags=QRegularExpression::CaseInsensitiveOption;
     const auto header=[&](const QString& handler,const QString& countName){
@@ -516,6 +521,7 @@ bool closedReportProcedures(const QString& module,const QStringList& printHandle
     static const QRegularExpression conditional(R"(^(?:If|ElseIf)\s+(.+)\s+Then\s*(.*)$)",flags);
     static const QRegularExpression fontAssignment(R"(^Me!([A-Za-z_][A-Za-z0-9_]*)\.(FontName|FontSize|FontWeight|FontBold|FontItalic|FontUnderline)\s*=\s*(.+)$)",flags);
     static const QRegularExpression geometryAssignment(R"(^Me!([A-Za-z_][A-Za-z0-9_]*)\.(Left|Top|Width|Height)\s*=\s*(.+)$)",flags);
+    static const QRegularExpression isVisibleAssignment(R"(^Me!([A-Za-z_][A-Za-z0-9_]*)\.IsVisible\s*=\s*(.+)$)",flags);
     static const QRegularExpression visibilityAssignment(R"(^Me!([A-Za-z_][A-Za-z0-9_]*)\.Visible\s*=\s*(.+)$)",flags);
     bool active=false,format=false,stylingPrefix=false;QString activePrint,activeFormat;QSet<QString> printed,formatted;
     QStringList lines;for(auto line:module.split('\n')){line=line.trimmed();if(!line.isEmpty()&&!line.startsWith(QChar(39)))lines.append(line);}
@@ -554,6 +560,13 @@ bool closedReportProcedures(const QString& module,const QStringList& printHandle
             if(!stylingPrefix||!acceptGeometry(geometry))return false;
             const auto control=geometry.captured(1).toCaseFolded();
             geometryTargets.insert(control);geometryWriteTargets.insert(control);continue;
+        }
+        const auto isVisible=isVisibleAssignment.match(line);
+        if(isVisible.hasMatch()) {
+            const auto control=isVisible.captured(1).toCaseFolded();
+            if(format||!stylingPrefix||!isVisibleWriteControls.contains(control)||
+                !closedPrintExpression(isVisible.captured(2),names,false,allowedVisibilityReads,allowedGeometryReads,geometryTargets))return false;
+            isVisibleWriteTargets.insert(control);continue;
         }
         const auto visible=visibilityAssignment.match(line);
         const auto acceptVisibility=[&](const QRegularExpressionMatch& match){
@@ -595,6 +608,7 @@ bool closedReportProcedures(const QString& module,const QStringList& printHandle
         const auto action=condition.captured(2).trimmed();
         if(!action.isEmpty()){const auto local=assignment.match(action);if(!local.hasMatch()||!closedPrintExpression(local.captured(1),names,format,allowedVisibilityReads,allowedGeometryReads,geometryTargets))return false;}
     }
+    for(const auto& key:isVisibleWriteTargets)if(printVisibility.contains(key))return false;
     return !active&&printed.size()==printHeaders.size()&&formatted.size()==formatHeaders.size();
 }
 
@@ -1089,7 +1103,7 @@ bool AccessFormPreview::renderReport(QPrinter& printer) {
     }
     const bool detailPrint=!layout_.reportDetailPrintBinding.trimmed().isEmpty();
     const bool detailFormat=!layout_.reportDetailFormatBinding.trimmed().isEmpty();
-    QString printHandler,formatHandler;QMap<QString,QString> groupPrintHandlers,groupFormatHandlers;QMap<QString,int> groupEventLevels;QSet<QString> groupHeaderEvents;QMap<QString,int> printFields;QSet<QString> fontTargets,formatVisibility,printVisibility,visibilityReads;QSet<QString> geometryTargets,geometryWriteTargets;QMap<QString,QMap<QString,int>> geometryValues;QMap<QString,QString> geometryControlSections,visibilityControlSections,visibilityReadSections;
+    QString printHandler,formatHandler;QMap<QString,QString> groupPrintHandlers,groupFormatHandlers;QMap<QString,int> groupEventLevels;QSet<QString> groupHeaderEvents;QMap<QString,int> printFields;QSet<QString> fontTargets,formatVisibility,printVisibility,visibilityReads;QSet<QString> geometryTargets,geometryWriteTargets,isVisibleWriteTargets;QMap<QString,QMap<QString,int>> geometryValues;QMap<QString,QString> geometryControlSections,visibilityControlSections,visibilityReadSections;
     const auto printFailure=[&](const QString& detail){setProperty("la_report_output_error",QString("Bericht-Format/Print-Ereignis: ")+detail);return false;};
     const bool groupPrint=!layout_.reportGroupPrintBindings.isEmpty(),groupFormat=!layout_.reportGroupFormatBindings.isEmpty();
     const bool groupedEvents=!grouping->levels.isEmpty()&&(detailPrint||detailFormat||groupPrint||groupFormat);
@@ -1120,7 +1134,7 @@ bool AccessFormPreview::renderReport(QPrinter& printer) {
             if(reserved.contains(key)||(printFields.contains(key)&&printFields.value(key)!=position))return printFailure("Mehrdeutige gebundene Steuerelemente.");
             printFields.insert(key,position);
         }
-        QSet<QString> names,fontControls,visibilityControls,geometryReads,geometryWriteControls;for(auto it=printFields.cbegin();it!=printFields.cend();++it)names.insert(it.key());
+        QSet<QString> names,fontControls,visibilityControls,geometryReads,geometryWriteControls,isVisibleWriteControls;for(auto it=printFields.cbegin();it!=printFields.cend();++it)names.insert(it.key());
         QMap<QString,int> controlCounts;for(const auto& control:layout_.controls)++controlCounts[control.name.toCaseFolded()];
         for(const auto& control:layout_.controls){
             const auto key=control.name.toCaseFolded();
@@ -1136,9 +1150,13 @@ bool AccessFormPreview::renderReport(QPrinter& printer) {
                     if(detailFormat&&(bound||control.type=="Label"))geometryWriteControls.insert(key);}
             if(supportsControlFont(control)&&(control.type=="Label"||bound))fontControls.insert(key);
             if(bound||((control.type=="Label"||control.type=="Line"||control.type=="Rectangle")&&linaccess::nativeReportControlGeometry(layout_,control)))visibilityReads.insert(key);
-            if(control.displayWhen!=2&&(control.type=="Label"||control.type=="Line"||control.type=="Rectangle"))visibilityControls.insert(key);
+            if(control.displayWhen!=2&&(control.type=="Label"||control.type=="Line"||control.type=="Rectangle")) {
+                visibilityControls.insert(key);
+                if(detailPrint&&!detailFormat&&control.visible&&!control.hideDuplicates&&linaccess::nativeReportControlGeometry(layout_,control))
+                    isVisibleWriteControls.insert(key);
+            }
         }
-        if(!closedReportProcedures(sectionModule,printHandler.isEmpty()?QStringList{}:QStringList{printHandler},formatHandler.isEmpty()?QStringList{}:QStringList{formatHandler},names,fontControls,visibilityControls,{},visibilityReads,{},geometryReads,geometryWriteControls,{},{},geometryTargets,geometryWriteTargets,fontTargets,formatVisibility,printVisibility))return printFailure("Nur begrenzte Cancel-, Sichtbarkeits- und Print-Schriftzuweisungen werden unterstützt.");
+        if(!closedReportProcedures(sectionModule,printHandler.isEmpty()?QStringList{}:QStringList{printHandler},formatHandler.isEmpty()?QStringList{}:QStringList{formatHandler},names,fontControls,visibilityControls,{},visibilityReads,{},isVisibleWriteControls,geometryReads,geometryWriteControls,{},{},geometryTargets,geometryWriteTargets,isVisibleWriteTargets,fontTargets,formatVisibility,printVisibility))return printFailure("Nur begrenzte Cancel-, Sichtbarkeits- und Print-Schriftzuweisungen werden unterstützt.");
     }
 
     if(groupedEvents){
@@ -1256,7 +1274,7 @@ bool AccessFormPreview::renderReport(QPrinter& printer) {
         QStringList prints=groupPrintHandlers.values(),formats=groupFormatHandlers.values();
         if(detailPrint)prints.append(printHandler);
         if(detailFormat)formats.append(formatHandler);
-        if(!closedReportProcedures(sectionModule,prints,formats,names,{},groupVisibilityControls,visibilityWritesByHandler,visibilityReads,visibilityReadsByHandler,geometryReads,geometryWriteControls,readsByHandler,writesByHandler,geometryTargets,geometryWriteTargets,fontTargets,formatVisibility,printVisibility))
+        if(!closedReportProcedures(sectionModule,prints,formats,names,{},groupVisibilityControls,visibilityWritesByHandler,visibilityReads,visibilityReadsByHandler,{},geometryReads,geometryWriteControls,readsByHandler,writesByHandler,geometryTargets,geometryWriteTargets,isVisibleWriteTargets,fontTargets,formatVisibility,printVisibility))
             return printFailure("Gruppen-Format/Print unterstützt nur lesende Cancel-Prozeduren.");
     }
 
@@ -1593,6 +1611,7 @@ bool AccessFormPreview::renderReport(QPrinter& printer) {
                 if(values.contains(key))appearance[key].scalar=values.value(key);
             }
         }
+        if(!format)for(const auto& key:isVisibleWriteTargets)appearance[key].writableIsVisible=true;
         for(const auto& key:(format?formatVisibility:printVisibility))
             if(!groupedEvents||(format&&visibilityControlSections.value(key)==section))appearance[key].writableVisibility=true;
         const auto changedGeometry=groupSection.isEmpty()?formattedGeometry[row]:formattedGroupGeometry.value(groupSection).value(row);

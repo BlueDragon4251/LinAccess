@@ -2058,6 +2058,69 @@ End Sub
     assert(sql.exec("SELECT count(*) FROM bound_visible_rows")&&sql.next()&&sql.value(0).toInt()==2);sql.finish();window.focusDatabaseWindow();
 }
 
+void testNativeReportPrintIsVisibleAssignment(MainWindow& window,QSqlDatabase database) {
+    QSqlQuery sql(database);assert(sql.exec("CREATE TABLE print_isvisible_rows(id INTEGER PRIMARY KEY,grp TEXT,marker TEXT)"));
+    assert(sql.exec("INSERT INTO print_isvisible_rows VALUES(1,'A','ROW_FIRST'),(2,'A','ROW_DUP'),(3,'B','ROW_THIRD')"));sql.finish();
+    const QByteArray source=R"REPORT(Begin Report
+RecordSource ="SELECT id,grp,marker FROM print_isvisible_rows ORDER BY id"
+Width =5000
+Begin Section
+Name ="VisibilityDetail"
+Height =900
+OnPrint ="[Event Procedure]"
+Begin TextBox
+Name ="DupText"
+ControlSource ="grp"
+HideDuplicates =-1
+Left =150
+Top =150
+Width =600
+Height =300
+End
+Begin TextBox
+Name ="RowText"
+ControlSource ="marker"
+Left =900
+Top =150
+Width =2400
+Height =300
+End
+Begin Label
+Name ="MarkLabel"
+Caption ="MARKFLAG"
+Left =3500
+Top =150
+Width =1400
+Height =300
+End
+End
+End)REPORT";
+    const QByteArray code=R"VBA(Option Explicit
+Private Sub VisibilityDetail_Print(Cancel As Integer, PrintCount As Integer)
+Me!MarkLabel.IsVisible=Me!DupText.IsVisible
+If Me!MarkLabel.IsVisible And Me!RowText="ROW_DUP" Then Cancel=True
+End Sub
+)VBA";
+    QTemporaryDir output;assert(output.isValid());const auto beforePath=output.filePath("before.pdf"),afterPath=output.filePath("after.pdf");
+    auto baseline=source;baseline.replace("OnPrint =\"[Event Procedure]\"","OnPrint =\"\"");
+    AccessFormPreview original("IsVisible assignment baseline",baseline,{},database,&window);assert(original.exportReportPdf(beforePath)&&original.close());
+    AccessFormPreview report("IsVisible assignment actual",source,code,database,&window);assert(report.exportReportPdf(afterPath));
+    assert(makePreviewFormObject(report)->objectItem("MarkLabel").object->member("Visible",{}).boolean);assert(report.close());
+    const auto textTool=QStandardPaths::findExecutable("pdftotext");
+    if(!textTool.isEmpty()) {
+        const auto textOf=[&](const QString& path){QProcess process;process.start(textTool,{"-layout",path,"-"});assert(process.waitForFinished(5000)&&process.exitCode()==0);return QString::fromUtf8(process.readAllStandardOutput());};
+        const auto before=textOf(beforePath),after=textOf(afterPath);assert(before.count("MARKFLAG")==3&&after.count("MARKFLAG")==2);
+        const auto lineOf=[&](const QString& marker){for(const auto& line:after.split('\n'))if(line.contains(marker))return line;return QString{};};
+        assert(lineOf("ROW_FIRST").contains("MARKFLAG")&&lineOf("ROW_THIRD").contains("MARKFLAG"));
+        assert(!lineOf("ROW_DUP").isEmpty()&&!lineOf("ROW_DUP").contains("MARKFLAG"));
+    }
+    auto bad=code;bad.replace("Me!MarkLabel.IsVisible=", "Me!DupText.IsVisible=");
+    AccessFormPreview refused("IsVisible bound write refused",source,bad,database,&window);assert(!refused.exportReportPdf(output.filePath("refused.pdf"))&&refused.close());
+    auto formatSource=source,formatCode=code;formatSource.replace("OnPrint =","OnFormat =");formatCode.replace("_Print(","_Format(");formatCode.replace("PrintCount","FormatCount");
+    AccessFormPreview refusedFormat("IsVisible Format write refused",formatSource,formatCode,database,&window);assert(!refusedFormat.exportReportPdf(output.filePath("refused-format.pdf"))&&refusedFormat.close());
+    assert(sql.exec("SELECT count(*) FROM print_isvisible_rows")&&sql.next()&&sql.value(0).toInt()==3);sql.finish();window.focusDatabaseWindow();
+}
+
 void testNativeMacroContinuations(MainWindow& window,QSqlDatabase db) {
     using linaccess::VbaValue;QSqlQuery sql(db);assert(sql.exec("CREATE TABLE macro_continuation_gate(id INTEGER PRIMARY KEY,n INTEGER)"));assert(sql.exec("INSERT INTO macro_continuation_gate VALUES(1,0)"));assert(sql.exec("CREATE TABLE macro_continuation_audit(n INTEGER)"));
     sql.prepare("INSERT INTO _la_objects VALUES('module','MacroContinuationCode',?)");sql.addBindValue(QJsonDocument(QJsonObject{{"version",1},{"vba","Public Function MacroContinuationGate() As Boolean\nCurrentDb.Execute \"UPDATE macro_continuation_gate SET n=n+1 WHERE id=1\"\nMacroContinuationGate=(DLookup(\"n\",\"macro_continuation_gate\",\"id=1\") Mod 2)=1\nEnd Function"}}).toJson(QJsonDocument::Compact));assert(sql.exec());sql.finish();
@@ -2813,6 +2876,7 @@ void testNativeProjectGuiExtensions(MainWindow& window,QSqlDatabase db,const std
     testNativeGroupedDetailFormatGeometry(window,db);
     testNativeGroupedFormatVisibility(window,db);
     testNativeBoundControlIsVisibleRead(window,db);
+    testNativeReportPrintIsVisibleAssignment(window,db);
     phase("native report geometry and Format/Print events");
     testNativeMacroContinuations(window,db);
     phase("native filters, window commands and macro continuations");
