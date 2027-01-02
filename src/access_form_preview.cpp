@@ -1867,8 +1867,8 @@ bool AccessFormPreview::dataEntryRecordsetSourceEligible() const {
     return true;
 }
 QString AccessFormPreview::entryFilterMembershipPredicate() const {
-    if(!layout_.dataEntry||!filterOn_)return {};
-    if(!dataEntryRecordsetSourceEligible())throw linaccess::VbaRuntimeError(3251,"Unproven DataEntry filter");
+    if(!filterOn_||(!layout_.dataEntry&&!directRecordsetScopeEligible()))return {};
+    if(layout_.dataEntry&&!dataEntryRecordsetSourceEligible())throw linaccess::VbaRuntimeError(3251,"Unproven DataEntry filter");
     return "("+entryFilterPhysicalPredicate_+") AND "+sqlIdentifier(physicalFormTable_)+'.'+sqlIdentifier(recordIdentity_)+
         " IN (SELECT "+sqlIdentifier(entryFilterIdentityAlias_)+" FROM ("+entryFilterSql_+") AS __la_entry_filter)";
 }
@@ -1920,6 +1920,66 @@ void AccessFormPreview::verifyEntryFilterMembership(std::optional<qlonglong> del
     const auto visible="SELECT "+alias+" FROM ("+entryFilterSql_+") AS __la_entry_filter WHERE "+alias+" IN ("+placeholders.join(',')+")";
     if(readIds(physical)!=expectedAll||readIds(physical+" AND ("+entryFilterPhysicalPredicate_+")")!=expectedVisible||readIds(visible)!=expectedVisible)
         throw VbaRuntimeError(3420,"DataEntry filter session changed; Requery required");
+}
+bool AccessFormPreview::directRecordsetScopeEligible() const {
+    // Existing-row operations only: a normal flat complete physical form,
+    // with an independently prepared deterministic filter and/or order.
+    if(layout_.kind!=linaccess::AccessDocumentKind::Form||layout_.nativeQueryUpdateOnly||layout_.dataEntry||
+       !directTable_||linkedSubform_||!subforms_.isEmpty()||!subformErrors_.isEmpty()||(!filterOn_&&!orderByOn_)||
+       dataTruncated_||physicalFormTable_.isEmpty()||directRecordsetScopeSql_.isEmpty())return false;
+    if(filterOn_&&(entryFilterPhysicalPredicate_.isEmpty()||entryFilterSql_.isEmpty()||entryFilterIdentityAlias_.isEmpty()))return false;
+    const auto physical=db_.record(physicalFormTable_);
+    if(physical.count()!=dataColumns_.size()||dataColumns_.isEmpty())return false;
+    for(int i=0;i<physical.count();++i)if(physical.fieldName(i)!=dataColumns_[i])return false;
+    return true;
+}
+void AccessFormPreview::verifyDirectRecordsetScope(std::optional<qlonglong> changed,std::optional<qlonglong> deleted,QMap<qlonglong,QVariantList>* beforeRows) const {
+    using linaccess::VbaRuntimeError;
+    if(!directRecordsetScopeEligible())throw VbaRuntimeError(3251,"Unproven direct form filter/order");
+    checkPhysicalRecordSource();
+    if(filterOn_){
+        const auto proof=linaccess::nativeFormQueryWriteProof(db_,"SELECT * FROM ["+QString(physicalFormTable_).replace(']',"]]")+"] WHERE ("+filter_+")");
+        if(proof.table!=physicalFormTable_||!proof.completeUnaliased||proof.parameterized||!proof.ordering.isEmpty()||
+           proof.predicate!=entryFilterPhysicalPredicate_||proof.physicalFields!=dataColumns_)
+            throw VbaRuntimeError(3420,"Direct form filter proof changed");
+    }
+    if(orderByOn_)(void)linaccess::accessOrderByClause(orderBy_,dataColumns_,layout_.recordSource.trimmed());
+    if(rowIds_.size()!=recordRows_.size()||rowIds_.size()>10000)throw VbaRuntimeError(3251,"Direct form scope unavailable");
+    linaccess::SqliteExecutionBudget budget(db_);QSqlQuery query(db_);
+    if(!query.exec(directRecordsetScopeSql_))throw VbaRuntimeError(3146,"Direct form scope verification unavailable");
+    if(query.record().count()!=dataColumns_.size()+1)throw VbaRuntimeError(3420,"Direct form projection changed");
+    for(int i=0;i<dataColumns_.size();++i)if(query.record().fieldName(i+1)!=dataColumns_[i])throw VbaRuntimeError(3420,"Direct form field changed");
+    // A sort/filter membership witness must not treat a form's cached
+    // display row as an actual current SQLite observation. Capture the
+    // other rows immediately before the mutation inside its savepoint;
+    // compare the same actual typed values afterward. Ordinary preexisting
+    // peer changes may require Refresh, but are not trigger side effects.
+    const bool compare=beforeRows&&(changed.has_value()||deleted.has_value());
+    if(beforeRows&&!compare)beforeRows->clear();
+    if(compare&&beforeRows->size()!=rowIds_.size())throw VbaRuntimeError(3420,"Direct form mutation observation unavailable");
+    QSet<qlonglong> seen;
+    for(int i=0;i<rowIds_.size();++i){
+        bool valid=false;const auto expected=rowIds_[i].toLongLong(&valid);
+        if(!valid||seen.contains(expected)||recordRows_[i].size()!=dataColumns_.size())throw VbaRuntimeError(3420,"Direct form identity unavailable");
+        seen.insert(expected);
+        if(deleted&&expected==*deleted)continue;
+        if(!query.next())throw VbaRuntimeError(3197,"Direct form filter membership changed");
+        const auto actual=query.value(0).toLongLong(&valid);
+        if(!valid||actual!=expected)throw VbaRuntimeError(3197,"Direct form membership or sort changed");
+        if(!beforeRows)continue;
+        if(changed&&expected==*changed)continue; // checked edited row is provided by the DAO writer
+        QVariantList actualRow;for(int column=0;column<dataColumns_.size();++column)actualRow.append(query.value(column+1));
+        if(!compare){beforeRows->insert(expected,actualRow);continue;}
+        const auto prior=beforeRows->constFind(expected);
+        if(prior==beforeRows->cend()||prior->size()!=actualRow.size())throw VbaRuntimeError(3420,"Direct form mutation row unavailable");
+        for(int column=0;column<actualRow.size();++column){
+            const auto& old=prior->at(column);const auto& now=actualRow[column];
+            if(old.isNull()!=now.isNull()||(!old.isNull()&&(old.metaType()!=now.metaType()||old!=now)))
+                throw VbaRuntimeError(3197,"Another observed form row changed during mutation");
+        }
+    }
+    if(query.next())throw VbaRuntimeError(3197,"Direct form filter membership expanded");
+    if(query.lastError().isValid())throw VbaRuntimeError(3146,"Direct form scope verification interrupted");
 }
 void AccessFormPreview::checkLiveRecordsetEditSource(bool adding,bool queryEdit,bool independentEntryCursor) const {
     using linaccess::VbaRuntimeError;
@@ -2040,6 +2100,8 @@ void AccessFormPreview::checkLiveRecordsetEditSource(bool adding,bool queryEdit,
     if(!schema.exec("PRAGMA main.schema_version")||!schema.next()||schema.value(0).toLongLong()!=loadedVersion)
         throw VbaRuntimeError(3420,"Form source schema changed; use Requery");
     schema.finish();verifyEntryFilterMembership();
+    if(!layout_.nativeQueryUpdateOnly&&!layout_.dataEntry&&!linkedSubform_&&subforms_.isEmpty()&&(filterOn_||orderByOn_))
+        verifyDirectRecordsetScope();
 }
 QString AccessFormPreview::linkedRecordsetMasterPredicate() const {
     using linaccess::VbaRuntimeError;
@@ -2070,7 +2132,7 @@ std::shared_ptr<linaccess::VbaObject> AccessFormPreview::makeRecordsetRowEditorA
                 sqlIdentifier(queryWriteIdentityAlias_)+"="+QString::number(id)+" LIMIT 1)";
         }
     }
-    const bool directEntryOrder=layout_.dataEntry&&!layout_.nativeQueryUpdateOnly&&orderByOn_;
+    const bool directEntryOrder=(layout_.dataEntry||directRecordsetScopeEligible())&&!layout_.nativeQueryUpdateOnly&&orderByOn_;
     if((layout_.nativeQueryUpdateOnly||directEntryOrder)&&orderByOn_) {
         QStringList visibleSortFields;
         (void)linaccess::accessOrderByClause(orderBy_,dataColumns_,directEntryOrder?layout_.recordSource.trimmed():QString{},&visibleSortFields);
@@ -2199,6 +2261,10 @@ void AccessFormPreview::updateLiveRecordsetEdit() {
     std::function<void(bool)> verifyChildren;
     if(!subforms_.isEmpty())verifyChildren=[this](bool){verifyLiveLinkedChildObservations();};
     else if(layout_.dataEntry&&filterOn_)verifyChildren=[this](bool){verifyEntryFilterMembership();};
+    else if(directRecordsetScopeEligible()){
+        const auto id=rowIds_.at(index-1).toLongLong();
+        verifyChildren=[this,id,before=QMap<qlonglong,QVariantList>{}](bool after) mutable {verifyDirectRecordsetScope(after?std::optional<qlonglong>(id):std::nullopt,{},&before);};
+    }
     if(verifyChildren)verifyChildren(false);
     if(adding)added=linaccess::updateDaoFormRowAdder(editor,recordsetPreviousIds(),verifyChildren);
     else {
@@ -2378,6 +2444,7 @@ void AccessFormPreview::deleteLiveRecordsetCurrent() {
         }
     };
     if(layout_.dataEntry&&filterOn_)verifyChildren=[this,id](bool after){verifyEntryFilterMembership(after?std::optional<qlonglong>(id):std::nullopt);};
+    else if(directRecordsetScopeEligible())verifyChildren=[this,id,before=QMap<qlonglong,QVariantList>{}](bool after) mutable {verifyDirectRecordsetScope({},after?std::optional<qlonglong>(id):std::nullopt,&before);};
     if(verifyChildren)verifyChildren(false);
     linaccess::deleteDaoFormRow(db_,physicalFormTable_,id,dataColumns_,recordRows_.at(index-1),rowIds_,recordRows_,membershipPredicate,masterPredicate,verifyChildren);
     if(layout_.dataEntry)dataEntryRows_.remove(id);
@@ -6431,7 +6498,7 @@ bool AccessFormPreview::loadRecords(const std::optional<ReadOnlySortAnchor>& anc
         ? rowIds_[currentRecordIndex_-1] : QVariant{};
     const int oldIndex = currentRecordIndex_;
     recordSelector_->blockSignals(true);
-    recordSelector_->clear(); recordRows_.clear(); rowIds_.clear(); dataColumns_.clear(); dataTypes_.clear(); dataColumnTypes_.clear(); recordIdentity_.clear(); physicalFormTable_.clear();queryWriteSql_.clear();queryWritePredicate_.clear();queryWriteOrdering_.clear();queryWritePhysicalFields_.clear();queryWriteVisibleFields_.clear();queryWriteVisibleSql_.clear();queryWriteIdentityAlias_.clear();entryFilterSql_.clear();entryFilterIdentityAlias_.clear();entryFilterPhysicalPredicate_.clear();queryWriteSchemaVersion_=0; tableLiteralDefaults_.clear();
+    recordSelector_->clear(); recordRows_.clear(); rowIds_.clear(); dataColumns_.clear(); dataTypes_.clear(); dataColumnTypes_.clear(); recordIdentity_.clear(); physicalFormTable_.clear();queryWriteSql_.clear();queryWritePredicate_.clear();queryWriteOrdering_.clear();queryWritePhysicalFields_.clear();queryWriteVisibleFields_.clear();queryWriteVisibleSql_.clear();queryWriteIdentityAlias_.clear();entryFilterSql_.clear();entryFilterIdentityAlias_.clear();entryFilterPhysicalPredicate_.clear();directRecordsetScopeSql_.clear();queryWriteSchemaVersion_=0; tableLiteralDefaults_.clear();
     dataSourceAvailable_ = false; directTable_ = false; dataTruncated_ = false;loadedTotalsSource_=false;
     loadedPhysicalSchemaVersion_=-1;
     dataSourceErrorNumber_=0;
@@ -6583,7 +6650,7 @@ bool AccessFormPreview::loadRecords(const std::optional<ReadOnlySortAnchor>& anc
                     layout_.nativeQueryUpdateOnly?queryWriteOrdering_:QString{};
                 auto statement=plan.sql;
                 if(layout_.nativeQueryUpdateOnly) {queryWriteVisibleSql_=statement;queryWriteIdentityAlias_=identityAlias;}
-                if(layout_.dataEntry&&filterOn_&&!filter_.trimmed().isEmpty()&&plan.parameters.isEmpty()&&
+                if((layout_.dataEntry||(!layout_.nativeQueryUpdateOnly&&!linkedSubform_&&directTable_))&&filterOn_&&!filter_.trimmed().isEmpty()&&plan.parameters.isEmpty()&&
                     (!layout_.nativeQueryUpdateOnly||(layout_.nativeQueryFullWrites&&queryWritePredicate_.isEmpty()&&!recordParameters_&&
                         queryWritePhysicalFields_==sortColumns&&queryWriteVisibleFields_==sortColumns))) {
                     // A read-only filter can be more general than a writable
@@ -6598,6 +6665,9 @@ bool AccessFormPreview::loadRecords(const std::optional<ReadOnlySortAnchor>& anc
                         }
                     } catch(const std::exception&) {}
                 }
+                if(!layout_.dataEntry&&!layout_.nativeQueryUpdateOnly&&!linkedSubform_&&directTable_&&
+                   (filterOn_||orderByOn_)&&plan.parameters.isEmpty()&&(!filterOn_||!entryFilterPhysicalPredicate_.isEmpty()))
+                    directRecordsetScopeSql_=statement+order;
                 QVariantList entryBindings;
                 if(layout_.dataEntry && layout_.allowAdditions) {
                     QStringList entryPlaceholders;

@@ -128,6 +128,9 @@ private:
     bool dataEntryRecordsetSourceEligible() const;
     QString entryFilterMembershipPredicate() const;
     void verifyEntryFilterMembership(std::optional<qlonglong> deleted={}) const;
+    bool directRecordsetScopeEligible() const;
+    void verifyDirectRecordsetScope(std::optional<qlonglong> changed={},std::optional<qlonglong> deleted={},
+        QMap<qlonglong,QVariantList>* beforeRows=nullptr) const;
     QVector<QVariant> recordsetPreviousIds() const;
     void checkLiveRecordsetEditSource(bool adding=false,bool queryEdit=false,bool independentEntryCursor=false) const;
     void verifyLiveLinkedChildObservations(const QSet<QString>& emptiedTables={}) const;
@@ -434,6 +437,7 @@ private:
     QStringList queryWritePhysicalFields_,queryWriteVisibleFields_;
     QString queryWriteVisibleSql_,queryWriteIdentityAlias_;
     QString entryFilterSql_,entryFilterIdentityAlias_,entryFilterPhysicalPredicate_;
+    QString directRecordsetScopeSql_;
     qint64 queryWriteSchemaVersion_{};
     qint64 loadedPhysicalSchemaVersion_{-1};
     bool refreshingRecords_{};

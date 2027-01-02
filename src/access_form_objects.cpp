@@ -1924,7 +1924,10 @@ class PreviewWritableCloneObject final : public linaccess::VbaObject {
             }
             const auto at=checkedPosition();auto& p=*form;const auto bookmark=*target;
             const auto order=p.liveRecordsetPhysicalOrder();auto row=p.recordRows_[at];
-            const auto physical=linaccess::updateDaoFormRowEditor(editor,p.layout_.dataEntry&&p.filterOn_?std::function<void(bool)>([&p](bool){p.verifyEntryFilterMembership();}):std::function<void(bool)>{});
+            std::function<void(bool)> verify;
+            if(p.layout_.dataEntry&&p.filterOn_)verify=[&p](bool){p.verifyEntryFilterMembership();};
+            else if(p.directRecordsetScopeEligible()){const auto id=identity;verify=[&p,id,before=QMap<qlonglong,QVariantList>{}](bool after) mutable {p.verifyDirectRecordsetScope(after?std::optional<qlonglong>(id):std::nullopt,{},&before);};}
+            const auto physical=linaccess::updateDaoFormRowEditor(editor,verify);
             for(int i=0;i<order.size();++i)if(order[i]>=0)row[order[i]]=physical[i];
             // The physical write completed: never retry because of a
             // subsequent view refresh. All cursors retain their positions.
@@ -1940,7 +1943,10 @@ class PreviewWritableCloneObject final : public linaccess::VbaObject {
             const int ordinal=int(at)+1,old=p.currentRecordIndex_;
             const auto master=p.linkedRecordsetMasterPredicate();
             const auto membership=master.isEmpty()?p.entryFilterMembershipPredicate():p.queryWritePredicate_.isEmpty()?master:"("+p.queryWritePredicate_+") AND "+master;
-            linaccess::deleteDaoFormRow(p.db_,p.physicalFormTable_,id,p.dataColumns_,p.recordRows_[at],p.rowIds_,p.recordRows_,membership,master,p.layout_.dataEntry&&p.filterOn_?std::function<void(bool)>([&p,id](bool after){p.verifyEntryFilterMembership(after?std::optional<qlonglong>(id):std::nullopt);}):std::function<void(bool)>{});
+            std::function<void(bool)> verify;
+            if(p.layout_.dataEntry&&p.filterOn_)verify=[&p,id](bool after){p.verifyEntryFilterMembership(after?std::optional<qlonglong>(id):std::nullopt);};
+            else if(p.directRecordsetScopeEligible())verify=[&p,id,before=QMap<qlonglong,QVariantList>{}](bool after) mutable {p.verifyDirectRecordsetScope({},after?std::optional<qlonglong>(id):std::nullopt,&before);};
+            linaccess::deleteDaoFormRow(p.db_,p.physicalFormTable_,id,p.dataColumns_,p.recordRows_[at],p.rowIds_,p.recordRows_,membership,master,verify);
             if(p.layout_.dataEntry)p.dataEntryRows_.remove(id);
             p.recordRows_.removeAt(at);p.rowIds_.removeAt(at);
             p.formRecordsetNoMatch_.reset();
@@ -2026,7 +2032,7 @@ public:
     static bool eligible(const AccessFormPreview& p){
         return p.layout_.kind==linaccess::AccessDocumentKind::Form&&p.layout_.allowEdits&&p.directTable_&&p.dataSourceAvailable_&&
             (!p.layout_.dataEntry||p.dataEntryRecordsetSourceEligible())&&(!p.linkedSubform_||(p.linkedSubform_->editExisting&&p.linkedValue_))&&p.subforms_.isEmpty()&&p.subformErrors_.isEmpty()&&
-            (p.layout_.nativeQueryUpdateOnly||p.layout_.dataEntry||(!p.filterOn_&&!p.orderByOn_))&&!p.dataTruncated_&&!p.physicalFormTable_.isEmpty()&&!p.db_.primaryIndex(p.physicalFormTable_).isEmpty();
+            (p.layout_.nativeQueryUpdateOnly||p.layout_.dataEntry||(!p.filterOn_&&!p.orderByOn_)||p.directRecordsetScopeEligible())&&!p.dataTruncated_&&!p.physicalFormTable_.isEmpty()&&!p.db_.primaryIndex(p.physicalFormTable_).isEmpty();
     }
     static bool provenFieldWritableAt(AccessFormPreview& p,int position,const QString& visible) {
         // Use the ordinary independently verified row writer only as a

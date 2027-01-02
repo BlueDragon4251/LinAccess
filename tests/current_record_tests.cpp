@@ -331,6 +331,90 @@ End Sub
     clone->member("Close",{});assert(form.close());second->member("Close",{});peer.close();db.close();
 }
 
+static void testNativeDirectFilteredRecordsetScope() {
+    using namespace linaccess;
+    QTemporaryDir directory;assert(directory.isValid());const auto path=directory.filePath("direct-filtered-cursor.sqlite");
+    auto db=QSqlDatabase::addDatabase("QSQLITE","direct-filtered-cursor");db.setDatabaseName(path);assert(db.open());
+    auto peer=QSqlDatabase::addDatabase("QSQLITE","direct-filtered-cursor-peer");peer.setDatabaseName(path);assert(peer.open());installJetSqlFunctions(peer);
+    QSqlQuery sql(db),other(peer);
+    assert(sql.exec("CREATE TABLE scope_rows(id INTEGER4 NOT NULL PRIMARY KEY,qty INTEGER4,amount CURRENCY_TICKS,note TEXT)"));
+    assert(sql.exec("INSERT INTO scope_rows VALUES(1,20,9007199254740993,'first'),(2,30,9007199254740995,'second'),(3,1,1,'outside'),(4,40,9,'fourth')"));
+    assert(sql.exec("CREATE TRIGGER scope_promote AFTER UPDATE ON scope_rows WHEN NEW.note='promote outside' BEGIN UPDATE scope_rows SET qty=11 WHERE id=3; END"));
+    assert(sql.exec("CREATE TRIGGER scope_neighbor AFTER UPDATE ON scope_rows WHEN NEW.note='change neighbor' BEGIN UPDATE scope_rows SET note='changed' WHERE id=2; END"));
+    assert(sql.exec("CREATE TRIGGER scope_delete AFTER DELETE ON scope_rows WHEN OLD.id=4 BEGIN UPDATE scope_rows SET qty=11 WHERE id=3; END"));sql.finish();
+    const QByteArray source=R"FORM(Begin Form
+RecordSource ="scope_rows"
+AllowEdits =-1
+AllowAdditions =-1
+AllowDeletions =-1
+Begin Section
+Begin TextBox
+Name ="id"
+ControlSource ="id"
+Width =1600
+Height =300
+End
+Begin TextBox
+Name ="qty"
+ControlSource ="qty"
+Top =400
+Width =1600
+Height =300
+End
+Begin TextBox
+Name ="amount"
+ControlSource ="amount"
+Top =800
+Width =2600
+Height =300
+End
+Begin TextBox
+Name ="note"
+ControlSource ="note"
+Top =1200
+Width =2600
+Height =300
+End
+End
+End
+)FORM";
+    const QByteArray code=R"VBA(Sub EditFilteredClone()
+Dim r As DAO.Recordset
+Set r=Me.RecordsetClone
+r.FindFirst "id=1"
+r.Edit
+r.Fields("note").Value="VBA filtered clone"
+r.Update
+r.Close
+End Sub
+)VBA";
+    AccessFormPreview form("Direct filtered DAO form",source,code,db);form.show();QApplication::processEvents();
+    auto root=makePreviewFormObject(form),live=root->member("Recordset",{}).object;
+    root->assign("Filter",VbaValue::string("qty>=10"));root->assign("FilterOn",VbaValue::logical(true));
+    root->assign("OrderBy",VbaValue::string("qty DESC"));root->assign("OrderByOn",VbaValue::logical(true));
+    const auto error=[](int expected,const std::function<void()>& operation){int actual=0;try{operation();}catch(const VbaRuntimeError& failure){actual=failure.number;}if(actual!=expected)qWarning("Direct filtered scope expected %d got %d",expected,actual);assert(actual==expected);};
+    const auto verify=[&](int id,int quantity,qlonglong amount,const QString& note){other.prepare("SELECT qty,amount,note FROM scope_rows WHERE id=?");other.addBindValue(id);assert(other.exec()&&other.next()&&other.value(0).toInt()==quantity&&other.value(1).toLongLong()==amount&&other.value(2).toString()==note&&!other.next());other.finish();};
+    live->member("FindFirst",{VbaValue::string("id=2")});const auto liveBookmark=live->member("Bookmark",{}).bytes;
+    auto clone=root->member("RecordsetClone",{}).object;assert(live->member("RecordCount",{}).asNumber()==3&&root->item("id").asNumber()==2&&live->member("Updatable",{}).truthy()&&clone->member("Updatable",{}).truthy());
+    assert(other.exec("UPDATE scope_rows SET note='peer changed before edit' WHERE id=2"));other.finish();
+    clone->member("FindFirst",{VbaValue::string("id=1")});clone->member("Edit",{});clone->assignItem("amount",VbaValue::currency(9007199254740994LL));clone->member("Update",{});
+    verify(2,30,9007199254740995LL,"peer changed before edit");verify(1,20,9007199254740994LL,"first");assert(live->member("Bookmark",{}).bytes==liveBookmark&&clone->item("id").asNumber()==1&&!form.hasUnsavedChanges());
+    clone->member("Edit",{});clone->assignItem("qty",VbaValue::longInteger(21));error(3251,[&]{clone->member("Update",{});});assert(clone->member("EditMode",{}).asNumber()==1);verify(1,20,9007199254740994LL,"first");clone->member("CancelUpdate",{});
+    clone->member("Edit",{});clone->assignItem("note",VbaValue::string("promote outside"));error(3197,[&]{clone->member("Update",{});});assert(clone->item("note").asText()=="promote outside"&&clone->member("EditMode",{}).asNumber()==1);verify(1,20,9007199254740994LL,"first");verify(3,1,1,"outside");clone->member("CancelUpdate",{});
+    clone->member("Edit",{});clone->assignItem("note",VbaValue::string("change neighbor"));error(3197,[&]{clone->member("Update",{});});verify(2,30,9007199254740995LL,"peer changed before edit");clone->member("CancelUpdate",{});
+    std::vector<VbaValue> none;assert(form.executeProcedure("EditFilteredClone",none).status==VbaExecutionStatus::Completed);verify(1,20,9007199254740994LL,"VBA filtered clone");
+    error(3251,[&]{clone->member("AddNew",{});});
+    clone->member("FindFirst",{VbaValue::string("id=4")});error(3197,[&]{clone->member("Delete",{});});verify(4,40,9,"fourth");verify(3,1,1,"outside");
+    clone->member("Close",{});root->assign("OrderBy",VbaValue::string("id DESC"));
+    live->member("FindFirst",{VbaValue::string("id=2")});live->member("Edit",{});live->assignItem("qty",VbaValue::longInteger(2));error(3251,[&]{live->member("Update",{});});verify(2,30,9007199254740995LL,"peer changed before edit");assert(live->member("EditMode",{}).asNumber()==1);live->assignItem("qty",VbaValue::longInteger(31));live->member("Update",{});verify(2,31,9007199254740995LL,"peer changed before edit");
+    auto removals=root->member("Recordset",{}).object->member("Clone",{}).object;
+    removals->member("FindFirst",{VbaValue::string("id=1")});removals->member("Delete",{});
+    assert(other.exec("SELECT COUNT(*) FROM scope_rows WHERE id=1")&&other.next()&&other.value(0).toInt()==0);other.finish();
+    verify(2,31,9007199254740995LL,"peer changed before edit");verify(3,1,1,"outside");verify(4,40,9,"fourth");assert(root->item("id").asNumber()==2&&live->member("RecordCount",{}).asNumber()==2);
+    removals->member("Close",{});assert(form.close());peer.close();db.close();
+    std::cout<<"Direct filtered form Recordset and Clone: stable exact writes, independent bookmarks, membership/order and trigger rollback, scoped deletion verified\n";
+}
+
 static void testNativeWritableCloneLifecycle() {
     using namespace linaccess;
     QTemporaryDir directory;assert(directory.isValid());const auto path=directory.filePath("form-clone-lifecycle.sqlite");
@@ -2261,6 +2345,7 @@ int main(int argc,char** argv) {
     testNativeObservedWrites();
     testNativeLiveRecordsetEdit();
     testNativeWritableIndependentFormClone();
+    testNativeDirectFilteredRecordsetScope();
     testNativeWritableCloneLifecycle();
     testNativeLiveRecordsetAdd();
     testNativeLiveRecordsetDelete();

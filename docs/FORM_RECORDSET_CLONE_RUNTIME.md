@@ -842,3 +842,35 @@ complete with error 0; supplier records the expected native 2465 and keeps its
 record. All original cash-float cancellation/synthetic-authentication/rollback
 checks still pass. Fresh Release production libraries and core test pass;
 complete Linux CI is separate.
+
+## Scoped direct-table Recordset and Clone with filter/order
+
+A normal flat physical-table form with a complete unaliased field set,
+a checked deterministic filter, and/or an actual field sort can edit
+an existing visible record through its live DAO Recordset or independent
+RecordsetClone. Row identity, original predicate and physical sort
+fields are independently checked. The selected row may be changed
+without changing the preserved membership or order; operations that
+would change those are still explicitly outside this bounded cursor
+implementation. An existing row may be deleted with verified surviving
+membership, and an independent clone deleting a different row does not
+move the form to that row. AddNew with an active normal form filter or
+order remains guarded.
+
+Within the actual mutation savepoint, the scope is read again and its
+identity/order compared to the loaded form. Other rows are observed
+immediately before and after the write using the same actual typed
+query rather than comparing stale display caches to the database.
+Unrelated preexisting peer edits do not count as trigger changes, but
+trigger effects that alter a neighboring observed row or the visible
+membership cause rollback. The directly scoped writer independently
+checks the target and retains a correctable pending edit on failure.
+
+The regression covers a real filtered and sorted table, adjacent exact
+Currency ticks, stable independent bookmarks, original VBA clone writes,
+unrelated peer changes, attempts to leave the filter or change a sort key,
+triggers adding a previously invisible row or changing a visible neighbor,
+and successful plus rolled-back clone deletion. The full current-record,
+layout and main-window tests also preserve the earlier sorted, DataEntry,
+linked and query scenarios. This does not claim Windows Access 11.0
+cursor positioning parity when filter membership or sort keys change.
