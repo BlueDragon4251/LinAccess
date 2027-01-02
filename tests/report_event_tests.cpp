@@ -1032,6 +1032,78 @@ End Sub
         assert(query.exec("SELECT count(*) FROM native_group_print")&&query.next()&&query.value(0).toInt()==4);query.finish();
         assert(groupEvents.close()&&groupNormal.close());
 
+        // The three Print handlers use distinct fixed bands and the exact
+        // physical field names. Formatting happens after the band fits and
+        // must not leak into another group, another band, or the live preview.
+        auto groupedFontLayout=groupEventLayout;
+        groupedFontLayout.replace("Name =\"HeaderText\"","Name =\"header_marker\"");
+        groupedFontLayout.replace("Name =\"RowText\"","Name =\"row_marker\"");
+        groupedFontLayout.replace("Name =\"FooterText\"","Name =\"footer_marker\"");
+        groupedFontLayout.replace("Height =900","Height =1500");
+        groupedFontLayout.replace("Height =300\nEnd","Height =650\nFontName =\"DejaVu Sans\"\nFontSize =8\nEnd");
+        groupedFontLayout.replace("FontSize =8\nEnd\nEnd\nBegin Section","FontSize =8\nEnd\nBegin Label\nName =\"HeaderStyle\"\nCaption =\"GROUP_STYLE\"\nTop =700\nWidth =4900\nHeight =650\nFontName =\"DejaVu Sans\"\nFontSize =8\nEnd\nEnd\nBegin Section");
+        groupedFontLayout.replace("Name =\"CustomerDetail\"\nHeight =1500","Name =\"CustomerDetail\"\nHeight =1500\nOnPrint =\"[Event Procedure]\"");
+        auto groupedFontBaseline=groupedFontLayout;
+        groupedFontBaseline.replace("OnPrint =\"[Event Procedure]\"","OnPrint =\"\"");
+        const auto groupedFontCode=QByteArray(R"VBA(Option Explicit
+Private Sub CustomerHeader_Print(Cancel As Integer, PrintCount As Integer)
+Me!header_marker.FontName = "DejaVu Sans"
+Me!header_marker.FontSize = IIf(Me!grp = "A", 18, 8)
+Me!header_marker.FontWeight = 400
+Me!header_marker.FontBold = (Me!grp = "A")
+Me!HeaderStyle.FontSize = IIf(Me!grp = "B", 16, 8)
+If Me!header_marker <> header_marker Then Cancel = True
+End Sub
+Private Sub CustomerDetail_Print(Cancel As Integer, PrintCount As Integer)
+Me!row_marker.FontSize = IIf(Me!row_marker = "GROUP_B_LAST", 16, 8)
+Me!row_marker.FontItalic = (Me!row_marker = "GROUP_B_LAST")
+Me!row_marker.FontUnderline = (Me!row_marker = "GROUP_B_LAST")
+If Me!row_marker <> row_marker Then Cancel = True
+End Sub
+Private Sub CustomerFooter_Print(Cancel As Integer, PrintCount As Integer)
+Me!footer_marker.FontSize = IIf(Me!grp = "B", 18, 8)
+If Me!footer_marker <> footer_marker Then Cancel = True
+End Sub
+)VBA");
+        AccessFormPreview groupedFontNormal("Grouped font baseline",groupedFontBaseline,{},db);
+        AccessFormPreview groupedFontReport("Grouped Print fonts",groupedFontLayout,groupedFontCode,db);
+        QMap<QString,QFont> groupedOriginalFonts;
+        for(const auto* name:{"header_marker","row_marker","footer_marker","HeaderStyle"}){
+            auto* control=groupedFontReport.findChild<QWidget*>(QString("access-control-")+name);assert(control);groupedOriginalFonts.insert(name,control->font());
+        }
+        const auto groupedFontBasePath=output.filePath("group-font-baseline.pdf"),groupedFontPath=output.filePath("group-font-actual.pdf");
+        assert(groupedFontNormal.exportReportPdf(groupedFontBasePath));
+        const auto groupedFontOk=groupedFontReport.exportReportPdf(groupedFontPath);
+        if(!groupedFontOk)std::cerr<<"Grouped Print font error: "<<groupedFontReport.property("la_report_output_error").toString().toStdString()<<"\n";
+        assert(groupedFontOk);
+        const auto unchangedFonts=[&]{
+            for(auto it=groupedOriginalFonts.cbegin();it!=groupedOriginalFonts.cend();++it)assert(groupedFontReport.findChild<QWidget*>("access-control-"+it.key())->font()==it.value());
+            assert(groupedFontReport.findChild<QLineEdit*>("access-control-row_marker")->text()=="GROUP_B_FIRST");
+        };
+        unchangedFonts();
+        if(!textTool.isEmpty()){
+            const auto baseline=textOf(groupedFontBasePath,"-bbox"),actual=textOf(groupedFontPath,"-bbox");
+            const auto widths=[](const QString& text,const QString& word){
+                QVector<double> result;const QRegularExpression pattern("<word[^>]*xMin=\"([^\"]+)\"[^>]*xMax=\"([^\"]+)\"[^>]*>"+word+"</word>");
+                auto matches=pattern.globalMatch(text);while(matches.hasNext()){const auto match=matches.next();result.append(match.captured(2).toDouble()-match.captured(1).toDouble());}return result;
+            };
+            for(const auto* word:{"HEADER_A_FIRST","GROUP_B_LAST","FOOTER_B_LAST"}){
+                const auto before=widths(baseline,word),after=widths(actual,word);
+                assert(before.size()==1&&after.size()==1&&after.first()>before.first()*1.5);
+            }
+            for(const auto* word:{"HEADER_B_FIRST","GROUP_A_FIRST","GROUP_A_LAST","GROUP_B_FIRST","FOOTER_A_LAST"}){
+                const auto before=widths(baseline,word),after=widths(actual,word);
+                assert(before.size()==1&&after.size()==1&&std::abs(after.first()-before.first())<0.02);
+            }
+            const auto before=widths(baseline,"GROUP_STYLE"),after=widths(actual,"GROUP_STYLE");
+            assert(before.size()==2&&after.size()==2&&std::abs(after[0]-before[0])<0.02&&after[1]>before[1]*1.5);
+        }
+        assert(groupedFontReport.exportReportPdf(output.filePath("group-font-repeat.pdf")));unchangedFonts();
+        auto crossBandFont=groupedFontCode;crossBandFont.replace("Me!header_marker.FontName","Me!footer_marker.FontName");refused(groupedFontLayout,crossBandFont);
+        auto invalidGroupedFont=groupedFontCode;invalidGroupedFont.replace("IIf(Me!grp = \"A\", 18, 8)","IIf(Me!grp = \"A\", 0, 8)");refused(groupedFontLayout,invalidGroupedFont);
+        assert(query.exec("SELECT count(*) FROM native_group_print")&&query.next()&&query.value(0).toInt()==4);query.finish();
+        assert(groupedFontReport.close()&&groupedFontNormal.close());
+
         // The entire unfiltered grouped layout fits one page; Format
         // cancellation removes its band before pagination, unlike Print.
         const auto addReportEnd=[](QByteArray layout){
