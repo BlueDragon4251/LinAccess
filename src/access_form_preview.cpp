@@ -684,6 +684,10 @@ class AccessSectionCanvas final : public QWidget {
 public:
     AccessSectionCanvas(int contentWidth,QVector<QPair<QRect,QColor>> backgrounds,QWidget* parent)
         : QWidget(parent),contentWidth_(contentWidth),backgrounds_(std::move(backgrounds)) {}
+    void replaceLayout(int contentWidth,QVector<QPair<QRect,QColor>> backgrounds) {
+        contentWidth_=contentWidth;backgrounds_=std::move(backgrounds);
+        setProperty("la_section_runtime_backgrounds",QVariant{});update();
+    }
 protected:
     void paintEvent(QPaintEvent* event) override {
         QWidget::paintEvent(event);
@@ -3095,7 +3099,7 @@ private:
             (key=="rowheight"||key=="currentview"||key=="defaultview"||key=="viewsallowed");
     }
     static bool windowGeometryProperty(const QString& key) {
-        return key=="windowleft"||key=="windowtop"||key=="windowwidth"||key=="windowheight";
+        return key=="width"||key=="windowleft"||key=="windowtop"||key=="windowwidth"||key=="windowheight";
     }
     bool recordProperty(std::string_view name) const {
         const auto key=QString::fromUtf8(name.data(),name.size()).toCaseFolded();
@@ -5748,6 +5752,75 @@ linaccess::VbaValue AccessFormPreview::formDatasheetRowHeight() const {
     const int height=layout_.datasheetRowHeight.value_or(-1);
     if(height==0)throw VbaRuntimeError(3251,"Original zero row height is not supported");
     return VbaValue::integer(static_cast<std::int16_t>(height));
+}
+
+void AccessFormPreview::setSingleFormExtent(const QString& section,int twips) {
+    using linaccess::VbaRuntimeError;
+    if(layout_.kind!=linaccess::AccessDocumentKind::Form||layout_.defaultView!=0||closed_||closing_||openCancelled_||
+        property("la_form_continuous_active").toBool()||property("la_form_datasheet_active").toBool())
+        throw VbaRuntimeError(3251,"Form extent requires the ordinary single-form view");
+    if(twips<0||(!twips&&section.isEmpty()))throw VbaRuntimeError(5,"Invalid form extent");
+    auto* canvas=dynamic_cast<AccessSectionCanvas*>(findChild<QWidget*>("access-form-canvas"));
+    if(!canvas||canvas->property("la_print_band_rect").isValid())throw VbaRuntimeError(3251,"Single form canvas unavailable");
+    auto candidate=layout_;
+    const QStringList bands{"FormHeader","Section","FormFooter"};
+    if(section.isEmpty())candidate.width=twips;
+    else {
+        if(!bands.contains(section)||!candidate.sectionHeights.contains(section))throw VbaRuntimeError(3251,"Form section unavailable");
+        candidate.sectionHeights.insert(section,twips);
+    }
+    qint64 offset=0;
+    for(const auto& band:bands) {
+        if(!candidate.sectionOffsets.contains(band)||!candidate.sectionVisible.value(band,true)||candidate.sectionDisplayWhen.value(band,0)!=0)
+            throw VbaRuntimeError(3251,"Form section extent requires the ordinary visible section layout");
+        const int height=candidate.sectionHeights.value(band);
+        if(height<0||offset+height>32767)throw VbaRuntimeError(3251,"Form extent exceeds the verified section layout");
+        candidate.sectionOffsets.insert(band,static_cast<int>(offset));offset+=height;
+    }
+    candidate.height=qMax(2000,static_cast<int>(offset));
+    const auto canvasSize=[](const linaccess::AccessFormLayout& form) {
+        return QSize(qBound(400,pixels(form.width)+70,3500),qBound(250,pixels(form.height)+90,3500));
+    };
+    if(canvas->size()!=canvasSize(layout_))throw VbaRuntimeError(3251,"Original form extent is not represented by the native canvas");
+    const auto rect=[](const linaccess::AccessVisualControl& control) {
+        return QRect(pixels(control.left),pixels(control.top),qMax(12,pixels(control.width)),qMax(14,pixels(control.height)));
+    };
+    struct ControlPlacement {QPointer<QWidget> widget;QRect before,target;};
+    QVector<ControlPlacement> placements;QSet<QString> seen;
+    for(int i=0;i<layout_.controls.size();++i) {
+        const auto& original=layout_.controls[i];auto& control=candidate.controls[i];
+        static const QStringList plainTypes{"TextBox","Label","CommandButton","ComboBox","ListBox","CheckBox","ToggleButton","OptionButton"};
+        const auto name=original.name.toCaseFolded();auto widget=controls_.value(name);
+        if(!plainTypes.contains(original.type)||name.isEmpty()||seen.contains(name)||!widget||widget->parentWidget()!=canvas||
+            original.optionGroupIndex>=0||original.tabPageIndex>=0||original.attachedControlIndex>=0||!bands.contains(original.section)||
+            widget->geometry()!=rect(original))throw VbaRuntimeError(3251,"Form extent requires standalone canvas controls");
+        seen.insert(name);
+        const qint64 localTop=qint64(original.top)-layout_.sectionOffsets.value(original.section);
+        if(original.left<0||localTop<0||original.width<0||original.height<0||
+            qint64(original.left)+original.width>candidate.width||localTop+original.height>candidate.sectionHeights.value(original.section))
+            throw VbaRuntimeError(3251,"Form extent would clip a control");
+        control.top=candidate.sectionOffsets.value(original.section)+static_cast<int>(localTop);
+        placements.append({widget,widget->geometry(),rect(control)});
+    }
+    QVector<QPair<QRect,QColor>> backgrounds;
+    for(auto it=candidate.sectionBackColors.cbegin();it!=candidate.sectionBackColors.cend();++it) {
+        if(!candidate.sectionOffsets.contains(it.key())||candidate.sectionHeights.value(it.key())<=0)continue;
+        const int top=qRound(candidate.sectionOffsets.value(it.key())/15.0);
+        const int bottom=qRound((candidate.sectionOffsets.value(it.key())+candidate.sectionHeights.value(it.key()))/15.0);
+        backgrounds.append({QRect(0,top,0,bottom-top),resolveOleColor(it.value())});
+    }
+    // All bounds and widget mappings are checked before changing the live
+    // layout. No record saving, window resizing or design persistence here.
+    for(const auto& placement:placements) {
+        if(placement.widget)placement.widget->setGeometry(placement.target);
+        if(!placement.widget||placement.widget->geometry()!=placement.target) {
+            for(const auto& old:placements)if(old.widget)old.widget->setGeometry(old.before);
+            throw VbaRuntimeError(3251,"Native form extent was not accepted");
+        }
+    }
+    layout_=std::move(candidate);
+    canvas->replaceLayout(pixels(layout_.width),std::move(backgrounds));
+    canvas->setFixedSize(canvasSize(layout_));
 }
 
 void AccessFormPreview::setFormDatasheetRowHeight(const linaccess::VbaValue& value) {

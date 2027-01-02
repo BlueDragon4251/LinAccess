@@ -2283,6 +2283,11 @@ public:
     void assign(std::string_view name,const linaccess::VbaValue& value) override {
         auto& preview=checked();
         const auto key=text(name).toCaseFolded();
+        if(key=="height") {
+            const auto scalar=linaccess::scalarVbaValue(value);
+            if(scalar.kind==linaccess::VbaValue::Kind::Null)throw linaccess::VbaRuntimeError(94,"Invalid Null Section Height");
+            checked().setSingleFormExtent(section_,static_cast<int>(linaccess::coerceVbaModuleValue(scalar,"integer").number));return;
+        }
         if(key!="forcenewpage" && key!="backcolor" && key!="repeatsection" && key!="visible" && key!="displaywhen") throw linaccess::VbaRuntimeError(3251,"Section mutation unsupported");
         if(preview.reportAggregateCaching_) throw linaccess::VbaRuntimeError(3251,"Section mutation during rendering unsupported");
         const auto scalar=linaccess::scalarVbaValue(value);
@@ -2657,6 +2662,11 @@ public:
             if (pages<=0) throw linaccess::VbaRuntimeError(3251,"Page properties require paginated output");
             return key=="page" ? linaccess::VbaValue::longInteger(page) : linaccess::VbaValue::integer(pages);
         }
+        if(key=="width") {
+            if(report_)throw linaccess::VbaRuntimeError(3251,"Report Width is not supported in this view");
+            if(preview.layout_.width<0||preview.layout_.width>32767)throw linaccess::VbaRuntimeError(6,"Form Width Integer overflow");
+            return linaccess::VbaValue::integer(static_cast<std::int16_t>(preview.layout_.width));
+        }
         if(key=="windowleft"||key=="windowtop"||key=="windowwidth"||key=="windowheight") {
             // Access 2003 Window* describes the live window, not the saved
             // form layout. Limit this to mapped normal top-level project forms.
@@ -2843,7 +2853,7 @@ public:
     }
     linaccess::VbaValue objectMember(std::string_view name,const std::vector<linaccess::VbaValue>& args) override {
         const auto key=text(name).toCaseFolded();
-        if (!args.empty() || key=="grouplevel" || (report_ && key=="dategrouping") || key=="page" || key=="pages" || key=="name" || key=="caption" || key=="visible" || key=="tag" || key=="dataentry" || key=="allowadditions" || key=="allowdeletions" || key=="allowedits" || key=="allowfilters" || nativeRectanglePropertyName(key) || key=="recordsource" || key=="recordsettype" || key=="recordset" || key=="recordsetclone" || key=="bookmark" || key=="currentrecord" || key=="openargs" || key=="modal" || key=="popup" || key=="dirty" || key=="newrecord" || key=="controls" || key=="requery" || key=="refresh" || key=="recalc" || key=="repaint" || key=="undo" || key=="onundo" || key=="onerror" || key=="ondblclick" || key=="keypreview" || key=="timerinterval" || key=="cycle" || key=="rowheight" || key=="currentview" || key=="defaultview" || key=="viewsallowed" || key=="windowleft" || key=="windowtop" || key=="windowwidth" || key=="windowheight" || key=="autocenter" || key=="autoresize" || key=="controlbox" || key=="closebutton" || key=="minmaxbuttons" || key=="borderstyle" || key=="navigationbuttons" || key=="recordselectors" || key=="scrollbars" || key=="move" || key=="setfocus" || (!report_&&key=="activecontrol") || key=="filter" || key=="filteron" || key=="orderby" || key=="orderbyon")
+        if (!args.empty() || key=="grouplevel" || (report_ && key=="dategrouping") || key=="page" || key=="pages" || key=="name" || key=="caption" || key=="visible" || key=="tag" || key=="dataentry" || key=="allowadditions" || key=="allowdeletions" || key=="allowedits" || key=="allowfilters" || nativeRectanglePropertyName(key) || key=="recordsource" || key=="recordsettype" || key=="recordset" || key=="recordsetclone" || key=="bookmark" || key=="currentrecord" || key=="openargs" || key=="modal" || key=="popup" || key=="dirty" || key=="newrecord" || key=="controls" || key=="requery" || key=="refresh" || key=="recalc" || key=="repaint" || key=="undo" || key=="onundo" || key=="onerror" || key=="ondblclick" || key=="keypreview" || key=="timerinterval" || key=="cycle" || key=="rowheight" || key=="currentview" || key=="defaultview" || key=="viewsallowed" || key=="width" || key=="windowleft" || key=="windowtop" || key=="windowwidth" || key=="windowheight" || key=="autocenter" || key=="autoresize" || key=="controlbox" || key=="closebutton" || key=="minmaxbuttons" || key=="borderstyle" || key=="navigationbuttons" || key=="recordselectors" || key=="scrollbars" || key=="move" || key=="setfocus" || (!report_&&key=="activecontrol") || key=="filter" || key=="filteron" || key=="orderby" || key=="orderbyon")
             return member(name,args);
         if (auto value=checked().getModuleMember(name,true)) return *value;
         return objectItem(bytes(checked().controlMemberName(text(name))));
@@ -2869,6 +2879,11 @@ public:
     }
     void assign(std::string_view name,const linaccess::VbaValue& value) override {
         auto& preview = checked(); const auto key = text(name).toCaseFolded();
+        if(key=="width") {
+            const auto scalar=linaccess::scalarVbaValue(value);
+            if(scalar.kind==linaccess::VbaValue::Kind::Null)throw linaccess::VbaRuntimeError(94,"Invalid Null Form Width");
+            checked().setSingleFormExtent({},static_cast<int>(linaccess::coerceVbaModuleValue(scalar,"integer").number));return;
+        }
         if(key=="windowleft"||key=="windowtop"||key=="windowwidth"||key=="windowheight")
             throw linaccess::VbaRuntimeError(383,"Window geometry properties are read-only");
         if(key=="rowheight") {

@@ -153,6 +153,7 @@ private:
     int formDatasheetControlIndex(const QString& name) const;
     linaccess::VbaValue formDatasheetColumnProperty(const QString& name,const QString& property) const;
     linaccess::VbaValue formDatasheetRowHeight() const;
+    void setSingleFormExtent(const QString& section,int twips);
     void setFormDatasheetRowHeight(const linaccess::VbaValue& value);
     void commitOwnedFormDatasheetLayout(const QString& revision,const QJsonObject& proposal);
     void setFormDatasheetColumnProperty(const QString& name,const QString& property,const linaccess::VbaValue& value);

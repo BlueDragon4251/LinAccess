@@ -1219,6 +1219,90 @@ End Sub
     assert(!root->member("Dirty",{}).boolean&&form.close());window.focusDatabaseWindow();
 }
 
+void testNativeFormExtent(MainWindow& window,QSqlDatabase database) {
+    using linaccess::VbaValue;
+    const auto errorFrom=[](const auto& operation){try{operation();}catch(const linaccess::VbaRuntimeError& error){return error.number;}return 0;};
+    QSqlQuery sql(database);assert(sql.exec("CREATE TABLE native_form_extent_rows(id INTEGER PRIMARY KEY,n INTEGER)"));assert(sql.exec("INSERT INTO native_form_extent_rows VALUES(1,10)"));
+    const QByteArray source=R"FORM(Begin Form
+RecordSource ="native_form_extent_rows"
+Width =7500
+Begin FormHeader
+Height =900
+BackColor =255
+Begin Label
+Name ="Title"
+Caption ="Title"
+Left =150
+Top =150
+Width =1800
+Height =450
+End
+End
+Begin Section
+Height =3000
+BackColor =65280
+Begin TextBox
+Name ="Value"
+ControlSource ="n"
+Left =300
+Top =450
+Width =1800
+Height =450
+End
+End
+Begin FormFooter
+Height =600
+BackColor =16711680
+Begin Label
+Name ="Footer"
+Caption ="Footer"
+Left =150
+Top =150
+Width =1800
+Height =300
+End
+End
+End)FORM";
+    const QByteArray code=R"VBA(Sub ResizeLayout()
+Me.Width=9000
+Me.Section(1).Height=1200
+Me.Section(0).Height=3300
+End Sub
+Function ReadWidth() As Integer
+ReadWidth=Me.Width
+End Function
+)VBA";
+    AccessFormPreview form("NativeFormExtent",source,code,database,&window);form.show();QApplication::processEvents();QApplication::setActiveWindow(&form);
+    auto root=makePreviewFormObject(form);auto header=root->member("Section",{VbaValue::integer(1)}).object;
+    auto detail=root->member("Section",{VbaValue::integer(0)}).object,footer=root->member("Section",{VbaValue::integer(2)}).object;
+    auto value=root->objectItem("Value").object;
+    auto* canvas=form.findChild<QWidget*>("access-form-canvas");auto* title=form.findChild<QLabel*>("access-control-Title");auto* editor=form.findChild<QLineEdit*>("access-control-Value");auto* foot=form.findChild<QLabel*>("access-control-Footer");
+    assert(canvas&&title&&editor&&foot);
+    const auto property=[](const auto& object,const std::string& name,int twips){const auto result=object->member(name,{});assert(result.kind==VbaValue::Kind::Number&&result.numericType==VbaValue::NumericType::Integer&&result.number==twips);};
+    property(root,"Width",7500);property(header,"Height",900);property(detail,"Height",3000);property(footer,"Height",600);
+    assert(canvas->size()==QSize(570,390));assert(title->geometry()==QRect(10,10,120,30)&&editor->geometry()==QRect(20,90,120,30)&&foot->geometry()==QRect(10,270,120,20));
+    // Existing runtime section colors are part of the actual layout and must
+    // follow the resized sections, rather than keep stale paint rectangles.
+    header->assign("BackColor",VbaValue::longInteger(65535));
+    value->assign("Value",VbaValue::integer(88));const auto frame=form.geometry();
+    std::vector<VbaValue> args;const auto execution=form.executeProcedure("ResizeLayout",args);assert(execution.status==linaccess::VbaExecutionStatus::Completed);
+    property(root,"Width",9000);property(header,"Height",1200);property(detail,"Height",3300);property(footer,"Height",600);
+    property(value,"Top",450);assert(canvas->size()==QSize(670,430));
+    assert(title->geometry()==QRect(10,10,120,30)&&editor->geometry()==QRect(20,110,120,30)&&foot->geometry()==QRect(10,310,120,20));
+    QApplication::processEvents();const auto raster=canvas->grab().toImage();
+    assert(raster.pixelColor(3,70)==QColor(255,255,0)&&raster.pixelColor(3,90)==QColor(0,255,0)&&raster.pixelColor(3,310)==QColor(0,0,255));
+    const auto read=form.executeProcedure("ReadWidth",args);assert(read.status==linaccess::VbaExecutionStatus::Completed&&read.typedReturnValue&&read.typedReturnValue->number==9000);
+    assert(errorFrom([&]{root->assign("Width",VbaValue::integer(600));})==3251);
+    assert(errorFrom([&]{header->assign("Height",VbaValue::integer(300));})==3251);
+    assert(errorFrom([&]{detail->assign("Height",VbaValue::integer(-1));})==5);
+    assert(errorFrom([&]{root->assign("Width",VbaValue::longInteger(32768));})==6);
+    assert(canvas->size()==QSize(670,430)&&editor->geometry()==QRect(20,110,120,30)&&form.geometry()==frame);
+    assert(root->member("Dirty",{}).boolean&&value->member("Value",{}).number==88);assert(sql.exec("SELECT n FROM native_form_extent_rows")&&sql.next()&&sql.value(0).toInt()==10);sql.finish();
+    root->member("Undo",{});assert(form.close());
+    AccessFormPreview reopened("NativeFormExtent",source,code,database,&window);reopened.show();QApplication::processEvents();auto reopenedRoot=makePreviewFormObject(reopened);
+    property(reopenedRoot,"Width",7500);property(reopenedRoot->member("Section",{VbaValue::integer(1)}).object,"Height",900);assert(reopened.close());window.focusDatabaseWindow();
+}
+
 void testNativeMacroContinuations(MainWindow& window,QSqlDatabase db) {
     using linaccess::VbaValue;QSqlQuery sql(db);assert(sql.exec("CREATE TABLE macro_continuation_gate(id INTEGER PRIMARY KEY,n INTEGER)"));assert(sql.exec("INSERT INTO macro_continuation_gate VALUES(1,0)"));assert(sql.exec("CREATE TABLE macro_continuation_audit(n INTEGER)"));
     sql.prepare("INSERT INTO _la_objects VALUES('module','MacroContinuationCode',?)");sql.addBindValue(QJsonDocument(QJsonObject{{"version",1},{"vba","Public Function MacroContinuationGate() As Boolean\nCurrentDb.Execute \"UPDATE macro_continuation_gate SET n=n+1 WHERE id=1\"\nMacroContinuationGate=(DLookup(\"n\",\"macro_continuation_gate\",\"id=1\") Mod 2)=1\nEnd Function"}}).toJson(QJsonDocument::Compact));assert(sql.exec());sql.finish();
@@ -1962,6 +2046,7 @@ void testNativeProjectGuiExtensions(MainWindow& window,QSqlDatabase db,const std
     testNativeMoveSize(window,db);
     testNativeControlGeometry(window,db);
     testNativeChoiceControlGeometry(window,db);
+    testNativeFormExtent(window,db);
     phase("native form window and control geometry");
     testNativeMacroContinuations(window,db);
     phase("native filters, window commands and macro continuations");
