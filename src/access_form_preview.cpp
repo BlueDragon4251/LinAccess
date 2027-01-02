@@ -3254,6 +3254,11 @@ linaccess::VbaValue dispatchPreviewDocumentCommand(AccessFormPreview& preview,st
 AccessFormPreview::AccessFormPreview(QString formName, const QByteArray& source,
                                      const QByteArray& vbaSource, QSqlDatabase database,
                                      QWidget* parent,bool embedded,QString whereCondition,std::optional<QString> openArgs,int windowMode,int dataMode,std::optional<QString> recordSourceOverride,std::optional<linaccess::NativeDocumentParameters> recordParameters,std::function<void()> reportParameterPromptGuard,std::optional<linaccess::NativeLinkedSubform> linkedSubform,QString namedDocumentFilter,int requestedFormView)
+    : AccessFormPreview(std::move(formName),source,vbaSource,std::move(database),parent,embedded,std::move(whereCondition),std::move(openArgs),windowMode,dataMode,std::move(recordSourceOverride),std::move(recordParameters),std::move(reportParameterPromptGuard),std::move(linkedSubform),std::move(namedDocumentFilter),requestedFormView,{}) {}
+
+AccessFormPreview::AccessFormPreview(QString formName, const QByteArray& source,
+                                     const QByteArray& vbaSource, QSqlDatabase database,
+                                     QWidget* parent,bool embedded,QString whereCondition,std::optional<QString> openArgs,int windowMode,int dataMode,std::optional<QString> recordSourceOverride,std::optional<linaccess::NativeDocumentParameters> recordParameters,std::function<void()> reportParameterPromptGuard,std::optional<linaccess::NativeLinkedSubform> linkedSubform,QString namedDocumentFilter,int requestedFormView,const QByteArray& nativeReportDraftProof)
     : QDialog(parent), formName_(std::move(formName)),openArgs_(std::move(openArgs)),
       vba_(linaccess::decodeVbaSource(vbaSource)),
       layout_(linaccess::parseAccessFormLayout(linaccess::decodeVbaSource(source))),
@@ -3331,14 +3336,19 @@ AccessFormPreview::AccessFormPreview(QString formName, const QByteArray& source,
     if(source.contains(linaccess::nativeReportConditionalDesignMarker)){
         if(embedded||linkedSubform_||layout_.kind!=linaccess::AccessDocumentKind::Report||!recordSourceOverride)
             throw linaccess::VbaRuntimeError(3251,"Native report conditional design requires exact saved report source");
-        const auto revision=linaccess::findNativeDocument(db_,"report",formName_);
-        if(!revision||revision->name!=formName_)throw linaccess::VbaRuntimeError(3420,"Native report conditional design revision unavailable");
-        const auto decoded=QJsonDocument::fromJson(revision->definition.toUtf8());if(!decoded.isObject())throw linaccess::VbaRuntimeError(3251,"Invalid native report conditional design");
-        const auto definition=decoded.object();const auto stored=linaccess::nativeStoredReport(revision->name,definition,db_);
+        QByteArray definitionBytes=nativeReportDraftProof;
+        if(definitionBytes.isEmpty()){
+            const auto revision=linaccess::findNativeDocument(db_,"report",formName_);
+            if(!revision||revision->name!=formName_)throw linaccess::VbaRuntimeError(3420,"Native report conditional design revision unavailable");
+            definitionBytes=revision->definition.toUtf8();
+        }else if(!reportParameterPromptGuard)throw linaccess::VbaRuntimeError(3251,"Native report draft requires designer revision guard");
+        if(definitionBytes.size()>16*1024*1024)throw linaccess::VbaRuntimeError(3251,"Native report conditional design exceeds bound");
+        const auto decoded=QJsonDocument::fromJson(definitionBytes);if(!decoded.isObject())throw linaccess::VbaRuntimeError(3251,"Invalid native report conditional design");
+        const auto definition=decoded.object();const auto stored=linaccess::nativeStoredReport(formName_,definition,db_);
         if(stored.layout!=source||stored.code!=vbaSource||stored.recordSource!=*recordSourceOverride||linaccess::nativeConditionalDesign(definition.value("conditional_formats"),layout_,true).isEmpty())
             throw linaccess::VbaRuntimeError(3420,"Native report conditional revision or source changed");
         setProperty("la_native_report_conditional_rules",QJsonDocument(definition.value("conditional_formats").toObject()).toJson(QJsonDocument::Compact));
-    }
+    }else if(!nativeReportDraftProof.isEmpty())throw linaccess::VbaRuntimeError(3251,"Unexpected native report draft proof");
 
     // A runtime layout may be saved only back to the exact native design
     // used to open this standalone, non-eventful, physical-table form.

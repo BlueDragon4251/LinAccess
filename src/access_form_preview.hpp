@@ -54,6 +54,10 @@ public:
     AccessFormPreview(QString formName, const QByteArray& source,
                       const QByteArray& vbaSource, QSqlDatabase database,
                       QWidget* parent = nullptr,bool embedded=false,QString whereCondition={},std::optional<QString> openArgs={},int windowMode=0,int dataMode=-1,std::optional<QString> recordSourceOverride={},std::optional<linaccess::NativeDocumentParameters> recordParameters={},std::function<void()> reportParameterPromptGuard={},std::optional<linaccess::NativeLinkedSubform> linkedSubform={},QString namedDocumentFilter={},int requestedFormView=-1);
+    // Trusted native report designer preview: exact current validated draft,
+    // not a saved catalog revision and not an imported reference.
+    AccessFormPreview(QString formName,const QByteArray& source,const QByteArray& vbaSource,QSqlDatabase database,
+                      QWidget* parent,bool embedded,QString whereCondition,std::optional<QString> openArgs,int windowMode,int dataMode,std::optional<QString> recordSourceOverride,std::optional<linaccess::NativeDocumentParameters> recordParameters,std::function<void()> reportParameterPromptGuard,std::optional<linaccess::NativeLinkedSubform> linkedSubform,QString namedDocumentFilter,int requestedFormView,const QByteArray& nativeReportDraftProof);
 
     linaccess::VbaExecutionResult executeProcedure(const QString& name,std::vector<linaccess::VbaValue>& arguments);
     bool exportLayoutPdf(const QString& path);

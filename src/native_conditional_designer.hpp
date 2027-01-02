@@ -22,10 +22,11 @@ inline std::optional<QJsonObject> editNativeConditionalDesign(QWidget* parent,co
         if(!at.value().isArray()||at.value().toArray().isEmpty()||at.value().toArray().size()>3)throw VbaRuntimeError(3251,"Invalid existing conditional rule count");
         for(const auto& rule:at.value().toArray())if(!rule.isObject())throw VbaRuntimeError(5,"Invalid existing conditional rule");
     }
+    const bool report=layout.kind==AccessDocumentKind::Report;
     QDialog dialog(parent);dialog.setObjectName("native-conditional-designer");dialog.setWindowTitle("Bedingte Formatierung");dialog.resize(720,580);
     auto* outer=new QVBoxLayout(&dialog);auto* target=new QComboBox(&dialog);target->setObjectName("conditional-target");
     QMap<QString,AccessVisualControl> choices;
-    for(const auto& item:layout.controls)if((item.type=="TextBox"||(item.type=="ComboBox"&&!item.controlSource.trimmed().isEmpty()&&!item.controlSource.trimmed().startsWith('=')))&&item.section=="Section"&&item.tabPageIndex<0&&item.optionGroupIndex<0&&item.backStyle==1&&!item.conditionalFormatSeen)choices.insert(item.name,item);
+    for(const auto& item:layout.controls)if((item.type=="TextBox"||(!report&&item.type=="ComboBox"&&!item.controlSource.trimmed().isEmpty()&&!item.controlSource.trimmed().startsWith('=')))&&item.section=="Section"&&item.tabPageIndex<0&&item.optionGroupIndex<0&&item.backStyle==1&&!item.conditionalFormatSeen)choices.insert(item.name,item);
     for(auto at=choices.cbegin();at!=choices.cend();++at)target->addItem(at.key(),at.key());
     for(auto at=original.begin();at!=original.end();++at)if(!choices.contains(at.key()))target->addItem(at.key()+" (nicht mehr verfügbar)",at.key());
     outer->addWidget(new QLabel("Steuerelement:",&dialog));outer->addWidget(target);
@@ -44,7 +45,7 @@ inline std::optional<QJsonObject> editNativeConditionalDesign(QWidget* parent,co
     for(int i=0;i<3;++i){
         auto& row=rows[i];const auto key=QString::number(i+1);
         row.box=new QGroupBox("Bedingung "+key,page);auto* grid=new QFormLayout(row.box);conditions->addWidget(row.box);
-        row.type=new QComboBox(row.box);row.type->setObjectName("conditional-type-"+key);row.type->addItems({"Feldwert ist","Ausdruck ist","Feld hat Fokus"});grid->addRow(row.type);
+        row.type=new QComboBox(row.box);row.type->setObjectName("conditional-type-"+key);row.type->addItems({"Feldwert ist","Ausdruck ist"});if(!report)row.type->addItem("Feld hat Fokus");grid->addRow(row.type);
         row.op=new QComboBox(row.box);row.op->setObjectName("conditional-operator-"+key);row.op->addItems({"Zwischen","Nicht zwischen","Gleich","Ungleich","Größer als","Kleiner als","Größer oder gleich","Kleiner oder gleich"});grid->addRow(row.op);
         row.first=new QLineEdit(row.box);row.first->setObjectName("conditional-first-"+key);row.first->setMaxLength(512);grid->addRow("Wert / Ausdruck:",row.first);
         row.second=new QLineEdit(row.box);row.second->setObjectName("conditional-second-"+key);row.second->setMaxLength(512);grid->addRow("Zweiter Wert:",row.second);
@@ -87,7 +88,7 @@ inline std::optional<QJsonObject> editNativeConditionalDesign(QWidget* parent,co
         if(retained.isEmpty())draft.remove(active);else draft.insert(active,retained);load();
     });
     QObject::connect(buttons,&QDialogButtonBox::rejected,&dialog,&QDialog::reject);
-    QObject::connect(buttons,&QDialogButtonBox::accepted,&dialog,[&]{capture();try{(void)nativeConditionalDesign(draft,layout);dialog.accept();}catch(const std::exception& e){status->setText(QString::fromUtf8(e.what()));}});
+    QObject::connect(buttons,&QDialogButtonBox::accepted,&dialog,[&]{capture();try{(void)nativeConditionalDesign(draft,layout,report);dialog.accept();}catch(const std::exception& e){status->setText(QString::fromUtf8(e.what()));}});
     if(target->count()==0){status->setText("Keine unterstützten Text- oder gebundenen Kombinationsfelder vorhanden.");}
     load();return dialog.exec()==QDialog::Accepted?std::optional<QJsonObject>(draft):std::nullopt;
 }

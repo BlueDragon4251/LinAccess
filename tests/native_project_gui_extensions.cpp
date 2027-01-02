@@ -4585,6 +4585,23 @@ End
     q.addBindValue(origin);assert(q.exec()&&q.next()&&q.value(0).toByteArray()==source);q.finish();
 }
 
+void testNativeReportConditionalDesigner(MainWindow& window,QSqlDatabase db) {
+    using namespace linaccess;
+    QSqlQuery q(db);assert(q.exec("CREATE TABLE report_conditional_gui(id INTEGER4 PRIMARY KEY, amount INTEGER4)"));assert(q.exec("INSERT INTO report_conditional_gui VALUES(1,10),(2,20)"));q.finish();
+    const QString name="Native report condition GUI";QTemporaryDir output;assert(output.isValid());
+    QTimer::singleShot(0,&window,[&]{
+        auto* designer=qobject_cast<QDialog*>(QApplication::activeModalWidget());assert(designer&&designer->objectName()=="native-report-designer");
+        designer->findChild<QLineEdit*>("native-report-name")->setText(name);designer->findChild<QPlainTextEdit*>("native-report-sql")->setPlainText("SELECT amount FROM report_conditional_gui ORDER BY id");
+        auto* launch=designer->findChild<QPushButton*>("native-report-conditional");assert(launch);
+        auto edit=[&](QString text,bool accept){QTimer::singleShot(0,designer,[&,text,accept]{auto* modal=qobject_cast<QDialog*>(QApplication::activeModalWidget());assert(modal&&modal->objectName()=="native-conditional-designer");auto* target=modal->findChild<QComboBox*>("conditional-target");assert(target->findData("amount")>=0);target->setCurrentIndex(target->findData("amount"));if(modal->findChild<QPushButton*>("conditional-delete")->isEnabled()==false)modal->findChild<QPushButton*>("conditional-add")->click();auto* type=modal->findChild<QComboBox*>("conditional-type-1");assert(type&&type->count()==2);modal->findChild<QComboBox*>("conditional-operator-1")->setCurrentIndex(5);modal->findChild<QLineEdit*>("conditional-first-1")->setText(text);modal->findChild<QCheckBox*>("conditional-bold-1")->setChecked(true);modal->findChild<QDialogButtonBox*>("conditional-buttons")->button(accept?QDialogButtonBox::Ok:QDialogButtonBox::Cancel)->click();});launch->click();};
+        edit("15",true);edit("5",false);assert(!findNativeDocument(db,"report",name));
+        designer->findChild<QPushButton*>("native-report-save")->click();const auto revision=findNativeDocument(db,"report",name);assert(revision);
+        const auto body=QJsonDocument::fromJson(revision->definition.toUtf8()).object();const auto rule=body.value("conditional_formats").toObject().value("amount").toArray().at(0).toObject();assert(rule.value("expression1").toString()=="15"&&rule.value("font_bold").toBool());designer->reject();
+    });action(window,"+ Bericht")->trigger();
+    const auto stored=loadNativeStoredReport(db,name);assert(stored);AccessFormPreview preview(name,stored->layout,stored->code,db,nullptr,false,{},std::nullopt,0,-1,stored->recordSource);assert(preview.exportReportPdf(output.filePath("report-condition.pdf"))&&preview.close());
+    assert(window.deleteDatabaseObject(3,name).value("error").toInt()==0);assert(q.exec("DROP TABLE report_conditional_gui"));
+}
+
 void testNativeConditionalDesigner(MainWindow& window,QSqlDatabase db) {
     using namespace linaccess;
     QSqlQuery q(db);assert(q.exec("CREATE TABLE conditional_design_gui(id INTEGER PRIMARY KEY, amount INTEGER)"));
@@ -4716,4 +4733,5 @@ void testNativeProjectGuiExtensions(MainWindow& window,QSqlDatabase db,const std
     testNativeConditionCoercions(window,db);
     testNativeConditionalReferenceImport(window,db);phase("native conditional-format reference import");
     testNativeConditionalDesigner(window,db);phase("native conditional-format designer");
+    testNativeReportConditionalDesigner(window,db);phase("native report conditional-format designer");
 }

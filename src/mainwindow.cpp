@@ -5329,6 +5329,18 @@ void MainWindow::editReport(const QString& existingName) {
             if(changed) {*displayDraft=QJsonObject{{"source",captured},{"captions",newCaptions},{"formats",newFormats},{"hide_duplicates",newHidden},{"display_when",newDisplay},{"decimal_places",newPlaces}};dialog.setWindowModified(true);if(history)history->checkpoint();}
         }catch(const std::exception& error){messageError(&dialog,QString::fromUtf8(error.what()));}
     });
+    auto* conditionalEditor=new QPushButton("Bedingte Formatierung…",&dialog);conditionalEditor->setObjectName("native-report-conditional");outer->addWidget(conditionalEditor);
+    connect(conditionalEditor,&QPushButton::clicked,&dialog,[this,&dialog,name,definition,draftBase,checkProject,&history]{
+        try{
+            checkProject();if(history)history->checkpoint();auto content=definition();
+            const auto previous=content.take("conditional_formats");
+            if(!previous.isUndefined()&&!previous.isObject())throw linaccess::VbaRuntimeError(3251,"Ungültige bedingte Formatierung");
+            const auto candidate=name->text().trimmed().isEmpty()?QString("Berichtsvorschau"):name->text().trimmed();
+            const auto prepared=linaccess::nativeStoredReport(candidate,content,db_);const auto layout=linaccess::parseAccessFormLayout(QString::fromUtf8(prepared.layout));
+            const auto edited=linaccess::editNativeConditionalDesign(&dialog,layout,previous.toObject());checkProject();
+            if(edited&&*edited!=previous.toObject()){if(edited->isEmpty())draftBase->remove("conditional_formats");else draftBase->insert("conditional_formats",*edited);dialog.setWindowModified(true);if(history)history->checkpoint();}
+        }catch(const std::exception& e){messageError(&dialog,QString::fromUtf8(e.what()));}
+    });
     const auto packet=[this,name,definition,checkProject,revision] {
         checkProject();const auto requested=name->text().trimmed();const auto candidate=requested.isEmpty() ? QString("Berichtsvorschau") : requested;
         const auto current=linaccess::findNativeDocument(db_,"report",candidate);
@@ -5341,10 +5353,13 @@ void MainWindow::editReport(const QString& existingName) {
                 throw linaccess::VbaRuntimeError(3420,"Gespeicherter Bericht wurde geändert.");
             if(!newPage.isUndefined()) (void)linaccess::report_page_store::load(db_,candidate);
         }
-        return linaccess::nativeStoredReport(candidate,definition(),db_);
+        const auto content=definition();auto report=linaccess::nativeStoredReport(candidate,content,db_);
+        const auto proof=report.layout.contains(linaccess::nativeReportConditionalDesignMarker)?QJsonDocument(content).toJson(QJsonDocument::Compact):QByteArray{};
+        return std::make_pair(std::move(report),proof);
     };
-    const auto verifyPacket=[this,packet](const linaccess::NativeStoredReport& before,AccessFormPreview* allowed=nullptr) {
-        const auto now=packet();
+    const auto verifyPacket=[this,packet](const std::pair<linaccess::NativeStoredReport,QByteArray>& reviewed,AccessFormPreview* allowed=nullptr) {
+        const auto current=packet();const auto& now=current.first;const auto& before=reviewed.first;
+        if(current.second!=reviewed.second)throw linaccess::VbaRuntimeError(3420,"Berichtsentwurf wurde geändert.");
         if(now.name!=before.name || now.layout!=before.layout || now.code!=before.code || now.recordSource!=before.recordSource || now.parameterized!=before.parameterized)
             throw linaccess::VbaRuntimeError(3420,"Berichtsentwurf wurde während des Öffnens geändert.");
         if(!allowed && AccessFormPreview::projectObjectLoaded(db_,linaccess::AccessDocumentKind::Report,before.name))
@@ -5355,20 +5370,20 @@ void MainWindow::editReport(const QString& existingName) {
     };
     connect(preview,&QPushButton::clicked,&dialog,[this,&dialog,packet,verifyPacket] {
         try {
-            const auto report=packet();const auto guard=[&]{verifyPacket(report);};guard();
-            AccessFormPreview document(report.name,report.layout,report.code,db_,&dialog,false,{},std::nullopt,0,-1,report.recordSource,{},guard);
+            const auto reviewed=packet();const auto& report=reviewed.first;const auto guard=[&]{verifyPacket(reviewed);};guard();
+            AccessFormPreview document(report.name,report.layout,report.code,db_,&dialog,false,{},std::nullopt,0,-1,report.recordSource,{},guard,{}, {},-1,reviewed.second);
             if (!document.cancelledByOpen() && AccessFormPreview::projectObjectLoaded(db_,linaccess::AccessDocumentKind::Report,report.name))
                 document.exec();
         } catch(const std::exception& error) { messageError(&dialog,QString::fromUtf8(error.what())); }
     });
     connect(pdf,&QPushButton::clicked,&dialog,[this,&dialog,name,packet,verifyPacket] {
         try {
-            const auto report=packet();const auto guard=[&]{verifyPacket(report);};guard();
-            AccessFormPreview document(report.name,report.layout,report.code,db_,&dialog,false,{},std::nullopt,0,-1,report.recordSource,{},guard);
+            const auto reviewed=packet();const auto& report=reviewed.first;const auto guard=[&]{verifyPacket(reviewed);};guard();
+            AccessFormPreview document(report.name,report.layout,report.code,db_,&dialog,false,{},std::nullopt,0,-1,report.recordSource,{},guard,{}, {},-1,reviewed.second);
             if(document.cancelledByOpen())return;
             const auto close=qScopeGuard([&]{(void)document.close();});
             const auto path=QFileDialog::getSaveFileName(&dialog,"PDF speichern",name->text()+".pdf","PDF (*.pdf)");if(path.isEmpty())return;
-            verifyPacket(report,&document);document.verifyPreparedReportSource();
+            verifyPacket(reviewed,&document);document.verifyPreparedReportSource();
             if(!document.exportReportPdf(path)) throw linaccess::VbaRuntimeError(3251,"Bericht konnte nicht vollständig ausgegeben werden.");
         } catch(const std::exception& error) { messageError(&dialog,QString::fromUtf8(error.what())); }
     });

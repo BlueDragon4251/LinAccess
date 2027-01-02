@@ -561,6 +561,16 @@ void testNativeSavedReportConditionalDesign() {
     auto green=yellow;green["operator"]=6;green["back_color"]=65280;
     auto blue=yellow;blue["type"]=1;blue.remove("operator");blue["expression1"]="[amount] = 100";blue["back_color"]=16711680;blue["fore_color"]=16777215;
     const QJsonObject def{{"sql","SELECT amount,marker FROM SavedConditionalRows ORDER BY ID"},{"title","Native conditions"},{"conditional_formats",QJsonObject{{"amount",QJsonArray{yellow,green}},{"marker",QJsonArray{blue}}}}};
+    const QString draftName="Unsaved conditional report";const auto draft=nativeStoredReport(draftName,def,db);const auto proof=QJsonDocument(def).toJson(QJsonDocument::Compact);const auto guard=[](){};
+    assert(!findNativeDocument(db,"report",draftName));
+    {
+        AccessFormPreview preview(draftName,draft.layout,draft.code,db,nullptr,false,{},std::nullopt,0,-1,draft.recordSource,{},guard,{}, {},-1,proof);
+        assert(preview.hasDataSource()&&preview.exportReportPdf(output.filePath("native-draft-conditional.pdf"))&&preview.close());
+    }
+    assert(!findNativeDocument(db,"report",draftName));int draftError=0;
+    try{AccessFormPreview invalid(draftName,draft.layout,draft.code,db,nullptr,false,{},std::nullopt,0,-1,draft.recordSource,{}, {},{}, {},-1,proof);}catch(const VbaRuntimeError& e){draftError=e.number;}assert(draftError==3251);
+    auto wrong=def;wrong["title"]="Changed draft";draftError=0;
+    try{AccessFormPreview invalid(draftName,draft.layout,draft.code,db,nullptr,false,{},std::nullopt,0,-1,draft.recordSource,{},guard,{}, {},-1,QJsonDocument(wrong).toJson(QJsonDocument::Compact));}catch(const VbaRuntimeError& e){draftError=e.number;}assert(draftError==3420&&!findNativeDocument(db,"report",draftName));
     const QString name="Saved conditional report";
     const auto revision=storeNativeDesign(db,"report",name,def,{});const auto stored=loadNativeStoredReport(db,name);assert(stored&&stored->layout.contains(nativeReportConditionalDesignMarker));
     const auto parsed=parseAccessFormLayout(QString::fromUtf8(stored->layout));assert(std::none_of(parsed.controls.cbegin(),parsed.controls.cend(),[](const auto& c){return c.conditionalFormatSeen;}));
@@ -580,7 +590,7 @@ void testNativeSavedReportConditionalDesign() {
     QFile unchanged(file);assert(unchanged.open(QIODevice::ReadOnly)&&unchanged.readAll()==pdf);unchanged.close();
     auto invalid=def;auto focus=yellow;focus["type"]=2;focus.remove("operator");focus.remove("expression1");invalid["conditional_formats"]=QJsonObject{{"amount",QJsonArray{focus}}};error=0;try{(void)nativeStoredReport(name,invalid,db);}catch(const VbaRuntimeError& e){error=e.number;}assert(error==3251);
     assert(q.exec("SELECT amount FROM SavedConditionalRows ORDER BY ID")&&q.next()&&q.value(0).toInt()==99&&q.next()&&q.value(0).toInt()==100&&q.next()&&q.value(0).isNull()&&!q.next());q.finish();
-    std::cout<<"Native saved conditional report: actual PDF row colors, exact stored revision and source refusal, unchanged data verified\n";
+    std::cout<<"Native saved and unsaved draft conditional report: actual PDF, exact stored/draft proof and source refusal, unchanged data verified\n";
 }
 
 void testReportConditionalReferenceDetail() {
