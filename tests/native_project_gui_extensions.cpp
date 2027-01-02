@@ -3854,7 +3854,7 @@ void testNativeQueryCalculatedGroupingReverse(MainWindow& window,QSqlDatabase db
     assert(aggregateOrder&&aggregateOrder->state.value("fields").toArray()[1].toObject().value("sort").toInt()==2);
     for(const auto* unsupported:{
         "SELECT Format$([stamp],'yyyy') AS Jahr,Sum(amount) AS total FROM reverse_grouped GROUP BY Format$([stamp],'YYYY')",
-        "SELECT Sum(amount) AS total FROM reverse_grouped GROUP BY Format$([stamp],'yyyy')",
+        "SELECT Sum(amount) AS total FROM reverse_grouped GROUP BY Format$([stamp],'yyyy') ORDER BY Format$([stamp],'mm')",
         "SELECT Format$([stamp],'yyyy') AS Jahr,Format$([stamp],'mm') AS Monat,Sum(amount) AS total FROM reverse_grouped GROUP BY Format$([stamp],'mm'),Format$([stamp],'yyyy')",
         "SELECT Format$([stamp],'yyyy') AS Jahr,Sum(amount) AS total FROM reverse_grouped GROUP BY Format$([stamp],'yyyy') ORDER BY Jahr",
         "SELECT Format$([stamp],'yyyy') AS Jahr,Sum(amount) AS total FROM reverse_grouped GROUP BY Format$([stamp],'yyyy') ORDER BY Sum(amount*2)"
@@ -4139,6 +4139,63 @@ void testNativeQueryCalculatedCriterionReverse(MainWindow& window,QSqlDatabase d
     assert(window.deleteDatabaseObject(1,name).value("error").toInt()==0);assert(sql.exec("DROP TABLE reverse_calc_condition"));
 }
 
+void testNativeQueryNestedRightReverse(MainWindow& window,QSqlDatabase db) {
+    using namespace linaccess;
+    QSqlQuery sql(db);
+    assert(sql.exec("CREATE TABLE reverse_outer_a(id INTEGER PRIMARY KEY)"));
+    assert(sql.exec("CREATE TABLE reverse_outer_b(id INTEGER PRIMARY KEY)"));
+    assert(sql.exec("CREATE TABLE reverse_outer_c(cid INTEGER PRIMARY KEY,a INTEGER,b INTEGER)"));
+    assert(sql.exec("CREATE TABLE reverse_outer_d(id INTEGER PRIMARY KEY,c INTEGER,marker TEXT)"));
+    assert(sql.exec("INSERT INTO reverse_outer_a VALUES(1),(2)"));
+    assert(sql.exec("INSERT INTO reverse_outer_b VALUES(10),(20)"));
+    assert(sql.exec("INSERT INTO reverse_outer_c VALUES(100,1,10),(101,9,10),(102,2,99),(103,NULL,NULL)"));
+    assert(sql.exec("INSERT INTO reverse_outer_d VALUES(1,100,'one'),(2,100,'two'),(3,102,'three')"));sql.finish();
+    const QString name="Native nested right";
+    const QString original="SELECT reverse_outer_a.id AS aid,reverse_outer_b.id AS bid,reverse_outer_c.cid,reverse_outer_d.marker FROM reverse_outer_a RIGHT JOIN (reverse_outer_b RIGHT JOIN (reverse_outer_c LEFT JOIN reverse_outer_d ON reverse_outer_c.cid=reverse_outer_d.c) ON reverse_outer_b.id=reverse_outer_c.b) ON reverse_outer_a.id=reverse_outer_c.a ORDER BY reverse_outer_c.cid,reverse_outer_d.marker;";
+    const auto recovered=nativeQueryDesignFromSql(db,original);assert(recovered);
+    const auto joins=recovered->state.value("joins").toArray();assert(recovered->state.value("table").toString()=="reverse_outer_c"&&joins.size()==3);
+    for(const auto& j:joins)assert(j.toObject().value("kind").toString()=="LEFT");
+    assert(joins[0].toObject().value("table").toString()=="reverse_outer_d"&&joins[1].toObject().value("table").toString()=="reverse_outer_b"&&joins[2].toObject().value("table").toString()=="reverse_outer_a");
+    const auto before=executeAccessQueryPlan(db,compileAccessQuery(original),{}),after=executeAccessQueryPlan(db,compileAccessQuery(recovered->sql),{});
+    assert(before.columns==after.columns&&before.columnTypes==after.columnTypes&&before.rows==after.rows&&after.rows.size()==5);
+    assert(after.rows[0][0].toInt()==1&&after.rows[1][2].toInt()==100&&after.rows[2][0].isNull()&&after.rows[2][1].toInt()==10&&after.rows[2][3].isNull()&&after.rows[3][1].isNull()&&after.rows[4][0].isNull()&&after.rows[4][1].isNull());
+    // An unprojected calculated grouping key is a real hidden design row.
+    const QString hiddenSql="SELECT reverse_outer_c.a,Count(reverse_outer_d.id) AS cnt FROM reverse_outer_c LEFT JOIN reverse_outer_d ON reverse_outer_c.cid=reverse_outer_d.c GROUP BY reverse_outer_c.a,IIf(reverse_outer_c.b=10,1,0) ORDER BY reverse_outer_c.a";
+    const auto hidden=nativeQueryDesignFromSql(db,hiddenSql);assert(hidden);
+    const auto hiddenFields=hidden->state.value("fields").toArray();assert(hiddenFields.size()==3&&hiddenFields[2].toObject().value("expression").toString()=="IIf(reverse_outer_c.b=10,1,0)"&&!hiddenFields[2].toObject().value("visible").toBool()&&hiddenFields[2].toObject().value("alias").toString().isEmpty());
+    const auto hiddenBefore=executeAccessQueryPlan(db,compileAccessQuery(hiddenSql),{}),hiddenAfter=executeAccessQueryPlan(db,compileAccessQuery(hidden->sql),{});assert(hiddenBefore.columns==hiddenAfter.columns&&hiddenBefore.rows==hiddenAfter.rows&&hiddenAfter.rows.size()==4);
+    for(const auto* unsupported:{
+        "SELECT reverse_outer_a.id FROM (reverse_outer_a INNER JOIN reverse_outer_b ON reverse_outer_a.id=reverse_outer_b.id) RIGHT JOIN (reverse_outer_c LEFT JOIN reverse_outer_d ON reverse_outer_c.cid=reverse_outer_d.c) ON reverse_outer_a.id=reverse_outer_c.a",
+        "SELECT reverse_outer_a.id FROM reverse_outer_a LEFT JOIN (reverse_outer_b RIGHT JOIN reverse_outer_c ON reverse_outer_b.id=reverse_outer_c.b) ON reverse_outer_a.id=reverse_outer_c.a",
+        "SELECT TOP 1 reverse_outer_c.cid FROM reverse_outer_a RIGHT JOIN (reverse_outer_b RIGHT JOIN reverse_outer_c ON reverse_outer_b.id=reverse_outer_c.b) ON reverse_outer_a.id=reverse_outer_c.a"
+    })assert(!nativeQueryDesignFromSql(db,unsupported));
+    QTimer::singleShot(0,&window,[&]{
+        auto* editor=qobject_cast<QDialog*>(QApplication::activeModalWidget());assert(editor&&editor->objectName()=="native-query-designer");
+        editor->findChild<QLineEdit*>("native-query-name")->setText(name);auto* source=editor->findChild<QPlainTextEdit*>("native-query-sql");source->setPlainText(original);
+        const auto open=[&](bool modify){
+            QTimer::singleShot(0,editor,[&,modify]{
+                auto* dialog=qobject_cast<QDialog*>(QApplication::activeModalWidget());assert(dialog&&dialog->objectName()=="native-query-builder");
+                auto* grid=dialog->findChild<QTableWidget*>("native-query-builder-fields");assert(grid&&grid->rowCount()==8&&grid->item(2,1)->text()=="reverse_outer_c.cid");
+                assert(dialog->findChild<QComboBox*>("native-query-builder-source")->currentText()=="reverse_outer_c");
+                QTimer::singleShot(0,dialog,[&]{
+                    auto* joinsDialog=qobject_cast<QDialog*>(QApplication::activeModalWidget());assert(joinsDialog&&joinsDialog->objectName()=="native-query-joins");
+                    const auto preview=joinsDialog->findChild<QPlainTextEdit*>("native-query-join-sql")->toPlainText();assert(preview.count("LEFT JOIN")==3);joinsDialog->reject();
+                });dialog->findChild<QPushButton*>("native-query-builder-joins")->click();
+                if(modify)grid->item(2,4)->setText(">= 102");
+                auto* apply=dialog->findChild<QPushButton*>("native-query-builder-apply");assert(apply&&apply->isEnabled());apply->click();
+            });editor->findChild<QPushButton*>("native-query-design")->click();
+        };
+        open(false);assert(source->toPlainText()==original);open(true);assert(source->toPlainText()!=original);
+        auto changed=executeAccessQueryPlan(db,compileAccessQuery(source->toPlainText()),{});assert(changed.rows.size()==2);
+        QSqlQuery expected(db);assert(expected.exec("SELECT a.id,b.id,c.cid,d.marker FROM reverse_outer_c c LEFT JOIN reverse_outer_d d ON c.cid=d.c LEFT JOIN reverse_outer_b b ON b.id=c.b LEFT JOIN reverse_outer_a a ON a.id=c.a WHERE c.cid>=102 ORDER BY c.cid,d.marker"));
+        for(const auto& row:changed.rows){assert(expected.next());for(int i=0;i<4;++i)assert(row[i]==expected.value(i));}assert(!expected.next());expected.finish();
+        editor->findChild<QPushButton*>("native-query-run")->click();auto* grid=editor->findChild<QTableView*>();assert(grid&&grid->model()->rowCount()==2&&grid->model()->index(1,0).data().isNull()&&grid->model()->index(1,2).data().toInt()==103);
+        editor->findChild<QPushButton*>("native-query-save")->click();
+    });action(window,"+ Abfrage")->trigger();
+    const auto revision=findNativeDocument(db,"query",name);assert(revision&&QJsonDocument::fromJson(revision->definition.toUtf8()).object().value("visual_query").toObject().value("design").toObject().value("table").toString()=="reverse_outer_c");
+    assert(window.deleteDatabaseObject(1,name).value("error").toInt()==0);assert(sql.exec("DROP TABLE reverse_outer_a"));assert(sql.exec("DROP TABLE reverse_outer_b"));assert(sql.exec("DROP TABLE reverse_outer_c"));assert(sql.exec("DROP TABLE reverse_outer_d"));
+}
+
 void testNativeProjectGuiExtensions(MainWindow& window,QSqlDatabase db,const std::function<void(const char*)>& phase) {
     testNativeFocusedRequery(window,db);
     testNativeDataFieldFocus(window,db);
@@ -4164,6 +4221,7 @@ void testNativeProjectGuiExtensions(MainWindow& window,QSqlDatabase db,const std
     testNativeQueryNegatedExclusionsReverse(window,db);phase("native negated integer exclusion reverse");
     testNativeQueryCalendarDateReverse(window,db);phase("native calendar date expression reverse");
     testNativeQueryCalculatedCriterionReverse(window,db);phase("native calculated field criteria reverse");
+    testNativeQueryNestedRightReverse(window,db);phase("native nested right orientation reverse");
     testNativePhysicalDefaultKeys(window,db);
     testNativeActivePhysicalDefaultKeys(window,db);
     testNativeJoinedQueryDatasheet(window,db);phase("native joined query editable datasheet");

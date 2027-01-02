@@ -120,7 +120,7 @@ QString designSql(QSqlDatabase db,const QJsonObject& design) {
         if(calculated) {const auto expression=row.value("expression").toString().trimmed();if(expression.size()>4096)throw VbaRuntimeError(5,"Berechneter Ausdruck ist zu lang.");reference='('+accessVisualQueryScalarExpression(expression)+')';}
         else {const auto source=row.value("table").toString(table);const auto key=source.toCaseFolded()+QChar(0)+field.toCaseFolded();if(!sources.fields.value(source).contains(field) || used.contains(key))throw VbaRuntimeError(5,"Ein Feld fehlt oder wurde mehrfach aufgenommen.");used.insert(key);reference=quoted(source)+'.'+quoted(field);}
         const bool visible=row.value("visible").toBool();const auto alias=row.value("alias").toString().trimmed();
-        if(calculated && alias.isEmpty())throw VbaRuntimeError(5,"Berechnetes Feld benötigt einen Alias.");
+        if(calculated && visible && alias.isEmpty())throw VbaRuntimeError(5,"Sichtbares berechnetes Feld benötigt einen Alias.");
         const auto total=row.value("total").toString("Group By");if(!totalModes.contains(total))throw VbaRuntimeError(5,"Ungültige Aggregatfunktion.");
         const bool where=totals && total=="Where";
         const bool expressionTotal=total=="Expression";
@@ -222,7 +222,7 @@ public:
         (void)symbol(";");if(pos_!=tokens_.size())throw ReverseReject{};
     }
     QString table;QList<ReverseJoin> joins;QList<ReverseProjection> projection;ReverseGroups criteria,having;QList<ReverseExpression> grouping;QList<ReverseOrder> order;
-    bool distinct{},distinctRow{},topPercent{},reordered{};int top{};
+    bool distinct{},distinctRow{},topPercent{},reordered{},outerReversed{};int top{};
     static bool fullyWrapped(const QList<ReverseToken>& tokens,qsizetype first,qsizetype last){
         if(first>=last||tokens[first].kind!=ReverseToken::Symbol||tokens[last].kind!=ReverseToken::Symbol||tokens[first].raw!="("||tokens[last].raw!=")")return false;
         int depth=0;
@@ -507,15 +507,25 @@ private:
             if(reordered&&kind!="INNER")throw ReverseReject{};
             requireWord("JOIN");
             if(symbol("(")){
-                // Only a connected pure INNER equijoin graph is associative
-                // for this bounded representation. Keep the original root
-                // and all qualified conjuncts, never flatten an outer tree.
-                if(kind!="INNER")throw ReverseReject{};
-                const auto leftTable=table;const auto leftJoins=joins;table.clear();joins.clear();reordered=false;
+                const auto leftTable=table;const auto leftJoins=joins;const bool leftReordered=reordered,leftOuterReversed=outerReversed;
+                table.clear();joins.clear();reordered=false;outerReversed=false;
                 sourceExpression(depth+1);requireSymbol(")");
-                const auto rightTable=table;const auto rightJoins=joins;table=leftTable;joins=leftJoins;
+                const auto rightTable=table;const auto rightJoins=joins;const bool rightReordered=reordered,rightOuterReversed=outerReversed;
                 requireWord("ON");const auto conditions=joinConjunction(0);
-                flattenInnerTree(rightTable,rightJoins,conditions);
+                if(kind=="INNER"){
+                    // Only a connected pure INNER equijoin graph is
+                    // associative. Never flatten a mixed outer subtree.
+                    if(leftOuterReversed||rightOuterReversed)throw ReverseReject{};
+                    table=leftTable;joins=leftJoins;reordered=leftReordered||rightReordered;outerReversed=false;
+                    flattenInnerTree(rightTable,rightJoins,conditions);
+                }else if(kind=="RIGHT"){
+                    // Exact orientation identity: leaf RIGHT JOIN (tree)
+                    // is (tree) LEFT JOIN leaf. This does not reassociate
+                    // any outer joins or change the right subtree itself.
+                    if(!leftJoins.isEmpty()||leftReordered||leftOuterReversed||rightReordered)throw ReverseReject{};
+                    table=rightTable;joins=rightJoins;reordered=false;outerReversed=true;
+                    joins.append({leftTable,{},"LEFT",conditions});
+                }else throw ReverseReject{};
             }else{
                 ReverseJoin join;join.kind=kind;join.table=identifier();if(word("AS"))join.alias=identifier();
                 requireWord("ON");join.conditions=joinConjunction(0);joins.append(join);
@@ -529,7 +539,7 @@ private:
 std::optional<NativeQueryDesign> reverseSelection(QSqlDatabase database,const QString& sql){
     try{
         SimpleQueryReverse parsed(sql);parsed.parse();
-        if(parsed.reordered){
+        if(parsed.reordered||parsed.outerReversed){
             if(parsed.top||parsed.distinctRow)return {};
             const auto orderSensitive=[](const QString& mode){return mode=="First"||mode=="Last";};
             for(const auto& row:parsed.projection)if(orderSensitive(row.total)||!row.wildcard.isEmpty())return {};
@@ -557,7 +567,7 @@ std::optional<NativeQueryDesign> reverseSelection(QSqlDatabase database,const QS
         };
         const auto table=physical(parsed.table);QMap<QString,QStringList> schemas;QMap<QString,QSet<QString>> integerFields;
         const auto verifyIntegerSource=[&](const QString& source,const QString& identity){
-            if(!parsed.reordered)return;
+            if(!parsed.reordered&&!parsed.outerReversed)return;
             QSqlQuery schema(database);schema.prepare("SELECT sql FROM main.sqlite_master WHERE type='table' AND name=? COLLATE NOCASE");schema.addBindValue(source);
             if(!schema.exec()||!schema.next()||schema.value(0).toString().trimmed().startsWith("CREATE VIRTUAL",Qt::CaseInsensitive))throw ReverseReject{};
             schema.finish();if(!schema.exec("PRAGMA main.table_xinfo("+quoted(source)+")"))throw ReverseReject{};
@@ -589,7 +599,7 @@ std::optional<NativeQueryDesign> reverseSelection(QSqlDatabase database,const QS
             verifyIntegerSource(joinedTable,identity);schemas.insert(identity,nativeQuerySources(database,joinedTable,{}).fields.value(joinedTable));QJsonArray conditions;
             for(const auto& comparison:item.conditions){
                 auto left=resolve(comparison.left),right=resolve(comparison.right);auto op=comparison.op;
-                if(parsed.reordered&&(op!="="||!integerFields.value(left.table).contains(left.field)||!integerFields.value(right.table).contains(right.field)))throw ReverseReject{};
+                if((parsed.reordered||parsed.outerReversed)&&(op!="="||!integerFields.value(left.table).contains(left.field)||!integerFields.value(right.table).contains(right.field)))throw ReverseReject{};
                 // Normalize only the field-comparison direction; preserve
                 // the actual join order/type and all conjuncts.
                 if(left.table==identity){std::swap(left,right);op=reverseOperator(op);}
@@ -633,15 +643,15 @@ std::optional<NativeQueryDesign> reverseSelection(QSqlDatabase database,const QS
             if(ref.table.isEmpty()&&aliases.contains(ref.field.toCaseFolded()))throw ReverseReject{};
             return resolve(ref);
         };
-        QList<ReverseResolved> grouping;QSet<QString> groupKeys;QStringList expectedGroupOrder;
+        QSet<QString> groupKeys;QStringList expectedGroupOrder;
         for(const auto& item:parsed.grouping){
             if(!item.calculated.isEmpty()){
                 const auto key=SimpleQueryReverse::scalarKey(item.calculated);
-                if(groupKeys.contains(key)||!calculatedIndices.contains(modeKey(item.calculated,"Group By")))throw ReverseReject{};
+                if(groupKeys.contains(key))throw ReverseReject{};
                 groupKeys.insert(key);expectedGroupOrder.append(key);
             }else{
                 const auto field=resolveExpression(item.ref);if(groupKeys.contains(field.key()))throw ReverseReject{};
-                groupKeys.insert(field.key());grouping.append(field);expectedGroupOrder.append(field.key());
+                groupKeys.insert(field.key());expectedGroupOrder.append(field.key());
             }
         }
         if(totals){
@@ -688,7 +698,15 @@ std::optional<NativeQueryDesign> reverseSelection(QSqlDatabase database,const QS
         }
         while(nextVisible<output.size())rows.append(output[nextVisible++]);
         const auto rowIndex=[&](const ReverseResolved& field){for(int i=0;i<rows.size();++i)if(rowKey(rows[i])==field.key())return i;return -1;};
-        for(const auto& field:grouping)if(rowIndex(field)<0)rows.append(fieldRow(field,false));
+        for(const auto& item:parsed.grouping){
+            if(item.calculated.isEmpty()){
+                const auto field=resolveExpression(item.ref);if(rowIndex(field)<0)rows.append(fieldRow(field,false));
+            }else{
+                const auto key=SimpleQueryReverse::scalarKey(item.calculated);bool exists=false;
+                for(const auto& row:rows)if(row.value("total").toString()=="Group By"&&row.contains("expression")&&rowKey(row)==key){exists=true;break;}
+                if(!exists){auto row=fieldRow({table,{}},false);row.insert("expression",item.calculated);rows.append(row);}
+            }
+        }
         // Preserve the actual grouping priority; the native grid uses its
         // row order for both field projection and group list.
         QStringList groupOrder;

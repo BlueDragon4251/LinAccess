@@ -698,3 +698,31 @@ group expression and HAVING condition: 71 of 98 original query artifacts
 recover, 68 identical typed row multisets (222,179 rows, five additional rows),
 three matching missing-parameter errors (3061); no accepted mismatches.
 This checks the cash-float query design, not full original day closeout.
+
+### Nested RIGHT orientation and hidden calculated group keys
+
+The bounded source recovery preserves a right-nested outer tree by the exact
+orientation identity of a single left leaf RIGHT JOIN (right subtree) as
+(right subtree) LEFT JOIN the leaf. The right subtree remains grouped as
+before, and its qualified integer equality predicates and distinct ordinary
+physical sources are checked. Mixed associative outer transformations,
+complex left operands, order-sensitive totals, TOP, DISTINCTROW and wildcard
+remain outside this reordered path. A calculated grouping expression not
+projected in the SQL can now be an actual unchecked grid row without an
+invented output alias; the original grouping priority must still be exact.
+
+The actual design test verifies null-preserving nested outer joins including
+duplicate matches; unchanged SQL, editing a criterion, real Run and Save
+succeed. A separate hidden calculated group key yields identical results.
+The pinned original comparison additionally recovers qryBon2: 72 of 98
+original query artifacts recover, 69 identical typed row multisets
+(222,179 rows), three matching missing-parameter errors (3061); no accepted
+mismatches. Its basket is empty in the initial snapshot.
+
+A separate actual original barcode/parking/restore regression checks both
+qryBon2 and qryBon after the unchanged source handlers populate the basket.
+Each returns one equal nonempty row, identical column metadata and identical
+typed serialized row digest for original versus reconstructed SQL. The
+original park/restore and source-row rollback assertions remain intact.
+This comparison is now retained in the existing exact Kassa corpus test,
+not a new mock or new test catalogue entry.

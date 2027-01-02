@@ -15,6 +15,7 @@
 #include "access_table_import.hpp"
 #include "access_autonumber.hpp"
 #include "access_query.hpp"
+#include "native_query_builder.hpp"
 #include "dao_database.hpp"
 #include "sqlite_execution.hpp"
 #include "jet_sql_functions.hpp"
@@ -2545,6 +2546,21 @@ void verifyOriginalParkingWorkflow(QSqlDatabase db,const QString& formName,const
         QCoreApplication::sendPostedEvents(nullptr,QEvent::DeferredDelete);assert(!parking || !parking->isVisible());
         checkedSourceRow("tblBonParken","WHERE ZahlTmp="+QString::number(group));
         checkedSourceRow("tblBon","");
+        // Compare both exact original saved basket QueryDefs against their
+        // actual reconstructed visual SQL while the unchanged original
+        // barcode/parking handlers have populated the basket. No physical
+        // source edits or synthetic SQL rows are introduced by this check.
+        const auto typedDigest=[](const QVariantList& row){
+            QByteArray bytes;QDataStream stream(&bytes,QIODevice::WriteOnly);stream<<row;
+            return QCryptographicHash::hash(bytes,QCryptographicHash::Sha256);
+        };
+        for(const auto& name:QStringList{"qryBon2","qryBon"}){
+            const auto source=accessQuerySource(db,name);const auto visual=nativeQueryDesignFromSql(db,source);assert(visual);
+            const auto left=executeAccessQueryPlan(db,compileAccessQuery(source),{}),right=executeAccessQueryPlan(db,compileAccessQuery(visual->sql),{});
+            assert(left.columns==right.columns&&left.columnTypes==right.columnTypes&&left.rows.size()==1&&right.rows.size()==1);
+            assert(typedDigest(left.rows[0])==typedDigest(right.rows[0]));
+            std::cout<<"Original restored basket query "<<name.toStdString()<<": one populated exact typed row verified\n";
+        }
         assert(q.exec("SELECT ReNr FROM tblBon")&&q.next()&&q.value(0).toDouble()==number&&!q.next());q.finish();
         assert(tableDigest("tblBonParkplatz")==parkingBefore);
         assert(tableDigest("tblJournal")==journalBefore&&tableDigest("tblRechnungenDetails")==detailsBefore&&tableDigest("tblRechnungskopf")==headersBefore);
