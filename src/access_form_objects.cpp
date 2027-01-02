@@ -277,6 +277,18 @@ public:
         auto& preview = checked();
         auto* widget = control();
         const auto key = text(name).toCaseFolded();
+        if(key=="section") {
+            if(!args.empty())throw linaccess::VbaRuntimeError(450,"Control Section takes no arguments");
+            for(const auto& definition:preview.layout_.controls)if(definition.name.compare(name_,Qt::CaseInsensitive)==0) {
+                static const QStringList sections{"Section","FormHeader","FormFooter","PageHeader","PageFooter"};
+                const int index=sections.indexOf(definition.section);
+                if(index>=0&&preview.layout_.sectionHeights.contains(definition.section))return linaccess::VbaValue::integer(index);
+                for(const auto& band:preview.layout_.reportGroupSections)if(band.section==definition.section&&band.levelProven&&band.level>=0&&band.level<10)
+                    return linaccess::VbaValue::integer(5+2*band.level+(band.header?0:1));
+                throw linaccess::VbaRuntimeError(3251,"Control section identity is unavailable");
+            }
+            throw linaccess::VbaRuntimeError(2465,"Control definition unavailable");
+        }
         if(controlGeometryProperty(key)) {
             if(!args.empty())throw linaccess::VbaRuntimeError(450,"Control geometry property takes no arguments");
             const auto& definition=geometryDefinition(preview,widget);
@@ -838,6 +850,7 @@ public:
     void assign(std::string_view name,const linaccess::VbaValue& value) override {
         auto& preview = checked(); auto* widget = control();
         const auto key = text(name).toCaseFolded();
+        if(key=="section")throw linaccess::VbaRuntimeError(3251,"Runtime reassignment to another section is not supported");
         if(controlGeometryProperty(key)) {
             const QPointer<QWidget> initial(widget);
             const auto scalar=linaccess::scalarVbaValue(value);
@@ -2669,6 +2682,13 @@ public:
             if(preview.layout_.width<0||preview.layout_.width>32767)throw linaccess::VbaRuntimeError(6,"Form Width Integer overflow");
             return linaccess::VbaValue::integer(static_cast<std::int16_t>(preview.layout_.width));
         }
+        if(key=="currentsectionleft"||key=="currentsectiontop") {
+            auto* area=detailScrollArea(preview);
+            const qint64 twips=-qint64((key=="currentsectionleft"?area->horizontalScrollBar():area->verticalScrollBar())->value())*15;
+            if(twips<std::numeric_limits<std::int16_t>::min()||twips>std::numeric_limits<std::int16_t>::max())
+                throw linaccess::VbaRuntimeError(6,"Current section position Integer overflow");
+            return linaccess::VbaValue::integer(static_cast<std::int16_t>(twips));
+        }
         if(key=="insidewidth"||key=="insideheight") {
             auto* area=insideFormArea(preview);
             const qint64 twips=qint64(key=="insidewidth"?area->viewport()->width():area->viewport()->height())*15;
@@ -2861,7 +2881,7 @@ public:
     }
     linaccess::VbaValue objectMember(std::string_view name,const std::vector<linaccess::VbaValue>& args) override {
         const auto key=text(name).toCaseFolded();
-        if (!args.empty() || key=="grouplevel" || (report_ && key=="dategrouping") || key=="page" || key=="pages" || key=="name" || key=="caption" || key=="visible" || key=="tag" || key=="dataentry" || key=="allowadditions" || key=="allowdeletions" || key=="allowedits" || key=="allowfilters" || nativeRectanglePropertyName(key) || key=="recordsource" || key=="recordsettype" || key=="recordset" || key=="recordsetclone" || key=="bookmark" || key=="currentrecord" || key=="openargs" || key=="modal" || key=="popup" || key=="dirty" || key=="newrecord" || key=="controls" || key=="requery" || key=="refresh" || key=="recalc" || key=="repaint" || key=="undo" || key=="onundo" || key=="onerror" || key=="ondblclick" || key=="keypreview" || key=="timerinterval" || key=="cycle" || key=="rowheight" || key=="currentview" || key=="defaultview" || key=="viewsallowed" || key=="width" || key=="insidewidth" || key=="insideheight" || key=="windowleft" || key=="windowtop" || key=="windowwidth" || key=="windowheight" || key=="autocenter" || key=="autoresize" || key=="controlbox" || key=="closebutton" || key=="minmaxbuttons" || key=="borderstyle" || key=="navigationbuttons" || key=="recordselectors" || key=="scrollbars" || key=="move" || key=="setfocus" || (!report_&&key=="activecontrol") || key=="filter" || key=="filteron" || key=="orderby" || key=="orderbyon")
+        if (!args.empty() || key=="grouplevel" || (report_ && key=="dategrouping") || key=="page" || key=="pages" || key=="name" || key=="caption" || key=="visible" || key=="tag" || key=="dataentry" || key=="allowadditions" || key=="allowdeletions" || key=="allowedits" || key=="allowfilters" || nativeRectanglePropertyName(key) || key=="recordsource" || key=="recordsettype" || key=="recordset" || key=="recordsetclone" || key=="bookmark" || key=="currentrecord" || key=="openargs" || key=="modal" || key=="popup" || key=="dirty" || key=="newrecord" || key=="controls" || key=="requery" || key=="refresh" || key=="recalc" || key=="repaint" || key=="undo" || key=="onundo" || key=="onerror" || key=="ondblclick" || key=="keypreview" || key=="timerinterval" || key=="cycle" || key=="rowheight" || key=="currentview" || key=="defaultview" || key=="viewsallowed" || key=="width" || key=="currentsectionleft" || key=="currentsectiontop" || key=="insidewidth" || key=="insideheight" || key=="windowleft" || key=="windowtop" || key=="windowwidth" || key=="windowheight" || key=="autocenter" || key=="autoresize" || key=="controlbox" || key=="closebutton" || key=="minmaxbuttons" || key=="borderstyle" || key=="navigationbuttons" || key=="recordselectors" || key=="scrollbars" || key=="move" || key=="setfocus" || (!report_&&key=="activecontrol") || key=="filter" || key=="filteron" || key=="orderby" || key=="orderbyon")
             return member(name,args);
         if (auto value=checked().getModuleMember(name,true)) return *value;
         return objectItem(bytes(checked().controlMemberName(text(name))));
@@ -2891,6 +2911,18 @@ public:
             const auto scalar=linaccess::scalarVbaValue(value);
             if(scalar.kind==linaccess::VbaValue::Kind::Null)throw linaccess::VbaRuntimeError(94,"Invalid Null Form Width");
             checked().setSingleFormExtent({},static_cast<int>(linaccess::coerceVbaModuleValue(scalar,"integer").number));return;
+        }
+        if(key=="currentsectionleft"||key=="currentsectiontop") {
+            const auto scalar=linaccess::scalarVbaValue(value);
+            if(scalar.kind==linaccess::VbaValue::Kind::Null)throw linaccess::VbaRuntimeError(94,"Invalid Null current section position");
+            const auto twips=linaccess::coerceVbaModuleValue(scalar,"integer").number;
+            auto& current=checked();auto* area=detailScrollArea(current);
+            auto* bar=key=="currentsectionleft"?area->horizontalScrollBar():area->verticalScrollBar();
+            const int desired=qRound(-twips/15.0);
+            if(twips>0||desired<bar->minimum()||desired>bar->maximum())
+                throw linaccess::VbaRuntimeError(3251,"Requested current section position is outside the visible scroll range");
+            bar->setValue(desired);if(bar->value()!=desired)throw linaccess::VbaRuntimeError(3251,"Current section scroll position was not accepted");
+            (void)detailScrollArea(checked());return;
         }
         if(key=="insidewidth"||key=="insideheight") {
             const auto scalar=linaccess::scalarVbaValue(value);
@@ -3175,6 +3207,18 @@ public:
         objectItem(bytes(preview.controlMemberName(text(name)))).object->assign("Value",value);
     }
 private:
+    QAbstractScrollArea* detailScrollArea(AccessFormPreview& preview) const {
+        auto* area=insideFormArea(preview);
+        if(preview.layout_.defaultView!=0||preview.layout_.sectionOffsets.value("Section",-1)!=0||
+            preview.layout_.sectionHeights.value("FormHeader")!=0||preview.layout_.sectionHeights.value("FormFooter")!=0||
+            preview.layout_.sectionHeights.value("Section")<=0)
+            throw linaccess::VbaRuntimeError(3251,"Current section scroll position requires a detail-only single form");
+        const auto* canvas=area->viewport()->findChild<QWidget*>("access-form-canvas",Qt::FindDirectChildrenOnly);
+        if(!canvas||area->horizontalScrollBar()->minimum()!=0||area->verticalScrollBar()->minimum()!=0||
+            canvas->mapTo(area->viewport(),QPoint{})!=QPoint(-area->horizontalScrollBar()->value(),-area->verticalScrollBar()->value()))
+            throw linaccess::VbaRuntimeError(3251,"Current section scroll position is not represented by the native canvas");
+        return area;
+    }
     QAbstractScrollArea* insideFormArea(AccessFormPreview& preview) const {
         (void)normalWindowProject(preview);
         const auto areas=preview.findChildren<QAbstractScrollArea*>("access-form-scroll-area");

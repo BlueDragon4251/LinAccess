@@ -1273,6 +1273,9 @@ End Sub
 Function ReadWidth() As Integer
 ReadWidth=Me.Width
 End Function
+Function ReadControlSection() As Integer
+ReadControlSection=Me!Value.Section
+End Function
 )VBA";
     AccessFormPreview form("NativeFormExtent",source,code,database,&window);form.show();QApplication::processEvents();QApplication::setActiveWindow(&form);
     auto root=makePreviewFormObject(form);auto header=root->member("Section",{VbaValue::integer(1)}).object;
@@ -1282,6 +1285,9 @@ End Function
     assert(canvas&&title&&editor&&foot);
     const auto property=[](const auto& object,const std::string& name,int twips){const auto result=object->member(name,{});assert(result.kind==VbaValue::Kind::Number&&result.numericType==VbaValue::NumericType::Integer&&result.number==twips);};
     property(root,"Width",7500);property(header,"Height",900);property(detail,"Height",3000);property(footer,"Height",600);
+    property(root->objectItem("Title").object,"Section",1);property(value,"Section",0);property(root->objectItem("Footer").object,"Section",2);
+    assert(errorFrom([&]{value->assign("Section",VbaValue::integer(1));})==3251);
+    assert(errorFrom([&]{root->member("CurrentSectionTop",{});})==3251);
     assert(canvas->size()==QSize(570,390));assert(title->geometry()==QRect(10,10,120,30)&&editor->geometry()==QRect(20,90,120,30)&&foot->geometry()==QRect(10,270,120,20));
     // Existing runtime section colors are part of the actual layout and must
     // follow the resized sections, rather than keep stale paint rectangles.
@@ -1293,6 +1299,8 @@ End Function
     assert(title->geometry()==QRect(10,10,120,30)&&editor->geometry()==QRect(20,110,120,30)&&foot->geometry()==QRect(10,310,120,20));
     QApplication::processEvents();const auto raster=canvas->grab().toImage();
     assert(raster.pixelColor(3,70)==QColor(255,255,0)&&raster.pixelColor(3,90)==QColor(0,255,0)&&raster.pixelColor(3,310)==QColor(0,0,255));
+    const auto sectionRead=form.executeProcedure("ReadControlSection",args);
+    assert(sectionRead.status==linaccess::VbaExecutionStatus::Completed&&sectionRead.typedReturnValue&&sectionRead.typedReturnValue->number==0);
     const auto read=form.executeProcedure("ReadWidth",args);assert(read.status==linaccess::VbaExecutionStatus::Completed&&read.typedReturnValue&&read.typedReturnValue->number==9000);
     assert(errorFrom([&]{root->assign("Width",VbaValue::integer(600));})==3251);
     assert(errorFrom([&]{header->assign("Height",VbaValue::integer(300));})==3251);
@@ -1329,6 +1337,13 @@ End Sub
 Function ReadInsideWidth() As Long
 ReadInsideWidth=Me.InsideWidth
 End Function
+Sub ScrollDetail()
+Me.CurrentSectionLeft=-450
+Me.CurrentSectionTop=-600
+End Sub
+Function ReadDetailTop() As Integer
+ReadDetailTop=Me.CurrentSectionTop
+End Function
 )VBA";
     AccessFormPreview form("NativeFormInterior",source,code,database,&window);form.show();form.resize(520,360);QApplication::processEvents();QApplication::setActiveWindow(&form);
     auto root=makePreviewFormObject(form);auto* area=form.findChild<QAbstractScrollArea*>("access-form-scroll-area");
@@ -1357,6 +1372,18 @@ End Function
     assert(area->viewport()->size()==expected&&form.size()==windowSize+QSize(20,10));
     assert(area->horizontalScrollBar()->value()==horizontalOffset&&area->verticalScrollBar()->value()==verticalOffset);
     assert(area->horizontalScrollBar()->isVisible()&&area->verticalScrollBar()->isVisible());
+    const auto position=[](const auto& object,const std::string& name,int twips){const auto result=object->member(name,{});assert(result.kind==VbaValue::Kind::Number&&result.numericType==VbaValue::NumericType::Integer&&result.number==twips);};
+    position(root,"CurrentSectionLeft",-1800);position(root,"CurrentSectionTop",-2250);
+    const auto scroll=form.executeProcedure("ScrollDetail",args);assert(scroll.status==linaccess::VbaExecutionStatus::Completed);
+    assert(area->horizontalScrollBar()->value()==30&&area->verticalScrollBar()->value()==40);
+    position(root,"CurrentSectionLeft",-450);position(root,"CurrentSectionTop",-600);
+    const auto detailTop=form.executeProcedure("ReadDetailTop",args);assert(detailTop.status==linaccess::VbaExecutionStatus::Completed&&detailTop.typedReturnValue&&detailTop.typedReturnValue->number==-600);
+    assert(errorFrom([&]{root->assign("CurrentSectionLeft",VbaValue::integer(15));})==3251);
+    assert(errorFrom([&]{root->assign("CurrentSectionTop",VbaValue::integer(-32768));})==3251);
+    assert(errorFrom([&]{root->assign("CurrentSectionTop",VbaValue{});})==94);
+    assert(area->horizontalScrollBar()->value()==30&&area->verticalScrollBar()->value()==40);
+    assert(errorFrom([&]{root->member("CurrentSectionTop",{VbaValue::integer(0)});})==450);
+    position(root->objectItem("Title").object,"Section",0);
     assert(!root->member("Dirty",{}).boolean&&form.close());window.focusDatabaseWindow();
 }
 
