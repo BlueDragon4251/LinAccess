@@ -838,3 +838,24 @@ accepted, 70 exact typed row multiset matches (236,310 rows), eight matched
 missing-context errors, zero mismatches. The recovered original receipt
 search adds 14,131 rows to the differential proof; this does not establish
 receipt output or daily-close success.
+
+## Ranked groups across equivalent nested INNER joins
+
+The narrow associative integer-equijoin path now also recovers a fixed
+TOP count when an explicit GROUP BY is ordered by direct integral Max/Min
+aggregates. Unordered TOP, TOP PERCENT, outer reversal, DISTINCTROW and
+other ranked aggregates remain outside this extension. Access 2003's
+[TOP predicate documentation](https://documentation.help/MS-Office-Access-2003/dasqlalldistinct.htm)
+specifies that equal values at the boundary are retained. The complete
+boundary tie set is therefore verified, not a particular order within a tie.
+
+The native design test selects two tied highest groups from TOP 1, retains
+the original SQL on no-op, edits the real TOP control and executes/saves the
+result. A lower group and a Null maximum remain distinct. The exact Kassa
+differential now recovers qryltzteRe, with 79 of 98 original artifacts
+accepted, 71 exact typed row multiset matches (236,311 rows), eight matched
+missing-context errors, no mismatches. The unchanged original Kassa invoice
+handler also posts a disposable test invoice; its original latest-receipt
+query, saved query and visual reconstruction return the same single typed
+receipt row and independently checked currency amount. The historical print
+refusal and retry behavior remain unchanged; this is not a print success.

@@ -574,8 +574,16 @@ std::optional<NativeQueryDesign> reverseSelection(QSqlDatabase database,const QS
         if(parsed.outerReversed&&parsed.joins.size()>1&&parsed.joins.first().kind=="RIGHT"&&parsed.joins.first().alias.isEmpty()){
             std::swap(parsed.table,parsed.joins.first().table);parsed.joins.first().kind="LEFT";
         }
+        // TOP with an explicit integer Max/Min order over a pure
+        // equijoin grouping preserves the complete boundary tie set:
+        // Access 2003 TOP does not choose between equal ordering values.
+        // Leave unordered, percentage, outer-reversed, and other ranked
+        // aggregate cases outside this proven associative normalization.
+        const bool rankedInnerGroups=parsed.reordered&&!parsed.outerReversed&&parsed.top>0&&!parsed.topPercent&&!parsed.distinct&&!parsed.distinctRow&&!parsed.grouping.isEmpty()&&!parsed.order.isEmpty()&&
+            std::all_of(parsed.order.cbegin(),parsed.order.cend(),[](const auto& item){return item.calculated.isEmpty()&&(item.total=="Max"||item.total=="Min");})&&
+            std::all_of(parsed.projection.cbegin(),parsed.projection.cend(),[](const auto& item){return item.total=="Group By"||(item.calculated.isEmpty()&&(item.total=="Max"||item.total=="Min"));});
         if(parsed.reordered||parsed.outerReversed){
-            if(parsed.top||parsed.distinctRow)return {};
+            if((parsed.top&&!rankedInnerGroups)||parsed.distinctRow)return {};
             const auto orderSensitive=[](const QString& mode){return mode=="First"||mode=="Last";};
             for(const auto& row:parsed.projection)if(orderSensitive(row.total)||!row.wildcard.isEmpty())return {};
             for(const auto& row:parsed.order)if(orderSensitive(row.total))return {};
@@ -724,6 +732,7 @@ std::optional<NativeQueryDesign> reverseSelection(QSqlDatabase database,const QS
                 auto row=output[nextVisible++];row.insert("sort",item.direction);rows.append(row);continue;
             }
             const auto field=resolveExpression(item.ref);const auto key=fieldModeKey(field,item.total);validMode(field,item.total);
+            if(rankedInnerGroups&&!integerFields.value(field.table).contains(field.field))throw ReverseReject{};
             if(sortKeys.contains(key))throw ReverseReject{};sortKeys.insert(key);
             if(indices.contains(key)){
                 int at=-1;for(const auto candidate:indices.value(key))if(candidate>=nextVisible){at=candidate;break;}

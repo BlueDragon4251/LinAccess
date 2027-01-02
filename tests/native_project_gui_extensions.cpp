@@ -1,3 +1,4 @@
+#include <QSpinBox>
 #include "jet_sql_functions.hpp"
 #include <QScopeGuard>
 #include <cmath>
@@ -4364,6 +4365,51 @@ void testNativeCalculatedNestedRightRootReverse(MainWindow& window,QSqlDatabase 
     assert(window.deleteDatabaseObject(1,name).value("error").toInt()==0);assert(sql.exec("DROP TABLE reverse_nested_a"));assert(sql.exec("DROP TABLE reverse_nested_b"));assert(sql.exec("DROP TABLE reverse_nested_c"));assert(sql.exec("DROP TABLE reverse_nested_d"));
 }
 
+void testNativeRankedNestedInnerGroupsReverse(MainWindow& window,QSqlDatabase db) {
+    using namespace linaccess;
+    QSqlQuery sql(db);
+    assert(sql.exec("CREATE TABLE reverse_rank_a(id INTEGER PRIMARY KEY)"));
+    assert(sql.exec("CREATE TABLE reverse_rank_b(id INTEGER PRIMARY KEY,label TEXT)"));
+    assert(sql.exec("CREATE TABLE reverse_rank_c(cid INTEGER PRIMARY KEY,a INTEGER,b INTEGER,score INTEGER4)"));
+    assert(sql.exec("INSERT INTO reverse_rank_a VALUES(1),(2)"));
+    assert(sql.exec("INSERT INTO reverse_rank_b VALUES(10,'A'),(20,'B'),(30,'C'),(40,'D')"));
+    assert(sql.exec("INSERT INTO reverse_rank_c VALUES(100,1,10,10),(101,1,10,5),(102,2,20,10),(103,2,30,9),(104,1,40,NULL),(105,99,30,99)"));sql.finish();
+    const QString name="Native ranked nested inner groups";
+    const QString original="SELECT TOP 1 Max(reverse_rank_c.score) AS highest, reverse_rank_b.label FROM reverse_rank_a INNER JOIN (reverse_rank_b INNER JOIN reverse_rank_c ON reverse_rank_b.id=reverse_rank_c.b) ON reverse_rank_a.id=reverse_rank_c.a GROUP BY reverse_rank_b.label ORDER BY Max(reverse_rank_c.score) DESC;";
+    const auto recovered=nativeQueryDesignFromSql(db,original);assert(recovered);
+    assert(recovered->state.value("top").toInt()==1&&recovered->state.value("totals").toBool()&&recovered->state.value("joins").toArray().size()==2);
+    const auto fields=recovered->state.value("fields").toArray();assert(fields.size()==2&&fields[0].toObject().value("total").toString()=="Max"&&fields[0].toObject().value("sort").toInt()==2);
+    const auto before=executeAccessQueryPlan(db,compileAccessQuery(original),{}),after=executeAccessQueryPlan(db,compileAccessQuery(recovered->sql),{});
+    assert(before.columns==after.columns&&before.columnTypes==after.columnTypes&&before.rows.size()==2&&after.rows.size()==2);
+    const auto groups=[](const auto& rows){QSet<QString> labels;for(const auto& row:rows){assert(row[0].toInt()==10);labels.insert(row[1].toString());}return labels;};
+    assert(groups(before.rows)==groups(after.rows)&&groups(after.rows)==QSet<QString>({"A","B"}));
+    for(const auto* unsupported:{
+        "SELECT TOP 1 Max(reverse_rank_c.score) AS highest,reverse_rank_b.label FROM reverse_rank_a INNER JOIN (reverse_rank_b INNER JOIN reverse_rank_c ON reverse_rank_b.id=reverse_rank_c.b) ON reverse_rank_a.id=reverse_rank_c.a GROUP BY reverse_rank_b.label",
+        "SELECT TOP 10 PERCENT Max(reverse_rank_c.score) AS highest,reverse_rank_b.label FROM reverse_rank_a INNER JOIN (reverse_rank_b INNER JOIN reverse_rank_c ON reverse_rank_b.id=reverse_rank_c.b) ON reverse_rank_a.id=reverse_rank_c.a GROUP BY reverse_rank_b.label ORDER BY Max(reverse_rank_c.score) DESC",
+        "SELECT TOP 1 Sum(reverse_rank_c.score) AS highest,reverse_rank_b.label FROM reverse_rank_a INNER JOIN (reverse_rank_b INNER JOIN reverse_rank_c ON reverse_rank_b.id=reverse_rank_c.b) ON reverse_rank_a.id=reverse_rank_c.a GROUP BY reverse_rank_b.label ORDER BY Sum(reverse_rank_c.score) DESC",
+        "SELECT TOP 1 Max(reverse_rank_b.label) AS highest,reverse_rank_a.id FROM reverse_rank_a INNER JOIN (reverse_rank_b INNER JOIN reverse_rank_c ON reverse_rank_b.id=reverse_rank_c.b) ON reverse_rank_a.id=reverse_rank_c.a GROUP BY reverse_rank_a.id ORDER BY Max(reverse_rank_b.label) DESC"
+    })assert(!nativeQueryDesignFromSql(db,unsupported));
+    QTimer::singleShot(0,&window,[&]{
+        auto* editor=qobject_cast<QDialog*>(QApplication::activeModalWidget());assert(editor&&editor->objectName()=="native-query-designer");
+        editor->findChild<QLineEdit*>("native-query-name")->setText(name);auto* source=editor->findChild<QPlainTextEdit*>("native-query-sql");source->setPlainText(original);
+        const auto open=[&](bool modify){
+            QTimer::singleShot(0,editor,[&,modify]{
+                auto* dialog=qobject_cast<QDialog*>(QApplication::activeModalWidget());assert(dialog&&dialog->objectName()=="native-query-builder");
+                auto* grid=dialog->findChild<QTableWidget*>("native-query-builder-fields");assert(grid&&grid->rowCount()==7&&grid->item(0,1)->data(Qt::UserRole+1).toString()=="Max");
+                auto* top=dialog->findChild<QSpinBox*>("native-query-builder-top");assert(top&&top->value()==1);
+                if(modify)top->setValue(3);
+                auto* apply=dialog->findChild<QPushButton*>("native-query-builder-apply");assert(apply&&apply->isEnabled());apply->click();
+            });editor->findChild<QPushButton*>("native-query-design")->click();
+        };
+        open(false);assert(source->toPlainText()==original);open(true);assert(source->toPlainText()!=original);
+        auto changed=executeAccessQueryPlan(db,compileAccessQuery(source->toPlainText()),{});assert(changed.rows.size()==3&&changed.rows[2][0].toInt()==9&&changed.rows[2][1].toString()=="C");
+        editor->findChild<QPushButton*>("native-query-run")->click();auto* grid=editor->findChild<QTableView*>();assert(grid&&grid->model()->rowCount()==3&&grid->model()->index(2,1).data().toString()=="C");
+        editor->findChild<QPushButton*>("native-query-save")->click();
+    });action(window,"+ Abfrage")->trigger();
+    const auto revision=findNativeDocument(db,"query",name);assert(revision&&QJsonDocument::fromJson(revision->definition.toUtf8()).object().value("visual_query").toObject().value("design").toObject().value("top").toInt()==3);
+    assert(window.deleteDatabaseObject(1,name).value("error").toInt()==0);assert(sql.exec("DROP TABLE reverse_rank_a"));assert(sql.exec("DROP TABLE reverse_rank_b"));assert(sql.exec("DROP TABLE reverse_rank_c"));
+}
+
 void testNativeProjectGuiExtensions(MainWindow& window,QSqlDatabase db,const std::function<void(const char*)>& phase) {
     testNativeFocusedRequery(window,db);
     testNativeDataFieldFocus(window,db);
@@ -4394,6 +4440,7 @@ void testNativeProjectGuiExtensions(MainWindow& window,QSqlDatabase db,const std
     testNativeQueryRepeatedFieldsReverse(window,db);phase("native repeated physical field reverse");
     testNativeGroupedPhysicalExpressionReverse(window,db);phase("native grouped physical expression reverse");
     testNativeCalculatedNestedRightRootReverse(window,db);phase("native calculated nested right root reverse");
+    testNativeRankedNestedInnerGroupsReverse(window,db);phase("native ranked nested inner groups reverse");
     testNativePhysicalDefaultKeys(window,db);
     testNativeActivePhysicalDefaultKeys(window,db);
     testNativeJoinedQueryDatasheet(window,db);phase("native joined query editable datasheet");

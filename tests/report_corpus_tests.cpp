@@ -2433,6 +2433,12 @@ void verifyOriginalBarcodeSales(QSqlDatabase db,const QString& formName,const QB
             const auto source=accessQuerySource(db,"qryltzteRe");const auto direct=executeAccessQueryPlan(db,compileAccessQuery(source),{}),saved=executeAccessQueryPlan(db,compileAccessQuery("SELECT * FROM [qryltzteRe]"),{});
             assert(saved.rows.size()==1&&saved.rows==direct.rows);const auto column=saved.columns.indexOf("ArtSumme");
             assert(column>=0&&saved.columnTypes.value(column)=="CURRENCY_TICKS"&&saved.rows[0][column].toLongLong()==total);
+            const auto visual=nativeQueryDesignFromSql(db,source);assert(visual);
+            const auto rebuilt=executeAccessQueryPlan(db,compileAccessQuery(visual->sql),{});
+            const auto digest=[](const QVariantList& row){QByteArray bytes;QDataStream stream(&bytes,QIODevice::WriteOnly);stream<<row;assert(stream.status()==QDataStream::Ok);return QCryptographicHash::hash(bytes,QCryptographicHash::Sha256);};
+            assert(rebuilt.rows.size()==1&&rebuilt.columns==direct.columns&&rebuilt.columnTypes==direct.columnTypes&&digest(rebuilt.rows[0])==digest(direct.rows[0]));
+            std::cout<<"Original freshly posted ranked receipt recovered: one exact typed row verified\n";
+
             const auto first=counts();
             assert(first[4].toLongLong()==before[4].toLongLong()+1&&first[5].toLongLong()==before[5].toLongLong()+1);
             // Inspect the exact first open item and its generated article.
