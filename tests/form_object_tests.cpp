@@ -4127,6 +4127,87 @@ End Sub
     std::cout<<"Native calculated numeric conditions: actual Currency cache, field-value and cross-control styles, Null, navigation and Undo verified\n";
 }
 
+
+void testNativeConditionalFieldText() {
+    using namespace linaccess;
+    const NativeConditionalStyle style{false,false,false,0,16777215};
+    const auto quote=nativeConditionalRule(2,VbaValue::string(R"EXPR("A""B")EXPR"),{},style);
+    assert(quote.type==0&&quote.textComparison()&&quote.matches(VbaValue::string("a\"b"))&&!quote.matches(VbaValue::string("AB"))&&!quote.matches(VbaValue{}));
+    const auto empty=nativeConditionalRule(2,VbaValue::string(R"EXPR("")EXPR"),{},style);
+    assert(empty.matches(VbaValue::string(""))&&empty.matches(VbaValue::empty())&&!empty.matches(VbaValue{}));
+    const auto numericText=nativeConditionalRule(2,VbaValue::string(R"EXPR("100")EXPR"),{},style);
+    assert(numericText.matches(VbaValue::string("100")));int error=0;try{(void)numericText.matches(VbaValue::integer(100));}catch(const VbaRuntimeError& e){error=e.number;}assert(error==3251);
+    for(const std::string bad:{R"EXPR("A" & "B")EXPR",R"EXPR("A)EXPR",R"EXPR("Ä")EXPR","Seattle"}){
+        error=0;try{(void)nativeConditionalRule(2,VbaValue::string(bad),{},style);}catch(const VbaRuntimeError& e){error=e.number;}assert(error==3251);
+    }
+    error=0;try{(void)nativeConditionalRule(4,VbaValue::string(R"EXPR("Seattle")EXPR"),{},style);}catch(const VbaRuntimeError& e){error=e.number;}assert(error==3251);
+    auto db=QSqlDatabase::addDatabase("QSQLITE","native-conditional-field-text");db.setDatabaseName(":memory:");assert(db.open());
+    QSqlQuery query(db);assert(query.exec("CREATE TABLE CityConditionRows(ID INTEGER4 PRIMARY KEY,City TEXT)"));
+    assert(query.exec("INSERT INTO CityConditionRows VALUES(1,'Seattle'),(2,'seattle'),(3,'Portland'),(4,''),(5,NULL),(6,'A\"B')"));query.finish();
+    const QByteArray source=R"FORM(Begin Form
+RecordSource ="CityConditionRows"
+DefaultView =0
+ViewsAllowed =1
+Width =5000
+AllowAdditions =0
+Begin Section
+Height =900
+Begin TextBox
+Name ="City"
+ControlSource ="City"
+ForeColor =0
+BackColor =16777215
+Width =2600
+Height =300
+End
+Begin TextBox
+Name ="KeyID"
+ControlSource ="ID"
+Top =400
+Width =1600
+Height =300
+End
+End
+End
+)FORM";
+    const QByteArray code=R"VBA(
+Public Sub InstallFieldTextRules()
+Dim rules As Access.FormatConditions
+Dim first As Access.FormatCondition
+Dim second As Access.FormatCondition
+Set rules = Me.City.FormatConditions
+Set first = rules.Add(acFieldValue, acEqual, """Seattle""")
+first.ForeColor = 255
+Set second = rules.Add(acFieldValue, acNotEqual, """Seattle""")
+second.BackColor = 65280
+End Sub
+)VBA";
+    AccessFormPreview preview("Text field value conditions",source,code,db);preview.show();QApplication::processEvents();
+    auto root=makePreviewFormObject(preview);
+    auto* city=preview.findChild<QLineEdit*>("access-control-City");auto* selector=preview.findChild<QComboBox*>("access-record-selector");assert(city&&selector);
+    std::vector<VbaValue> args;const auto install=preview.executeProcedure("InstallFieldTextRules",args);
+    if(install.status!=VbaExecutionStatus::Completed)std::cerr<<"Field text rule setup error "<<install.errorNumber<<" line "<<install.line<<'\n';
+    assert(install.status==VbaExecutionStatus::Completed);
+    const auto state=[&](bool equal,bool different){
+        assert(city->palette().color(QPalette::Active,QPalette::Text)==(equal?QColor(Qt::red):QColor(Qt::black)));
+        assert(city->palette().color(QPalette::Active,QPalette::Base)==(different?QColor(Qt::green):QColor(Qt::white)));
+        assert(!city->property("la_conditional_error").toInt());
+    };
+    const auto record=[&](int row){selector->setCurrentIndex(row+1);QApplication::processEvents();assert(root->item("KeyID").asNumber()==row+1&&!preview.hasUnsavedChanges());};
+    state(true,false);record(1);state(true,false);record(2);state(false,true);
+    root->assignItem("City",VbaValue::string("SEATTLE"));state(true,false);assert(preview.hasUnsavedChanges());
+    root->member("Undo",{});state(false,true);assert(!preview.hasUnsavedChanges());
+    record(3);state(false,true);record(4);state(false,false);record(5);state(false,true);
+    auto rules=root->objectMember("City",{}).object->objectMember("FormatConditions",{}).object;
+    assert(rules->member("Count",{}).asNumber()==2);auto first=rules->objectMember("Item",{VbaValue::integer(0)}).object;
+    assert(first->member("Expression1",{}).asText()==R"EXPR("Seattle")EXPR");
+    first->member("Modify",{VbaValue::integer(0),VbaValue::integer(2),VbaValue::string(R"EXPR("A""B")EXPR")});
+    state(true,false);assert(first->member("Expression1",{}).asText()==R"EXPR("A""B")EXPR");
+    assert(query.exec("SELECT City FROM CityConditionRows ORDER BY ID")&&query.next()&&query.value(0).toString()=="Seattle"&&query.next()&&query.value(0).toString()=="seattle"&&query.next()&&query.value(0).toString()=="Portland"&&query.next()&&query.value(0).toString().isEmpty()&&!query.value(0).isNull()&&query.next()&&query.value(0).isNull()&&query.next()&&query.value(0).toString()=="A\"B"&&!query.next());query.finish();
+    assert(preview.close());
+    std::cout<<"Native field-value text conditions: quoted literals, case-insensitive equality, Null/empty, VBA Modify and Undo verified\n";
+}
+
 void testNativeConditionalReferenceEvidence() {
     using namespace linaccess;
     // Synthetic fixture, not an Access 11 observation of the original Kassa.
@@ -4192,6 +4273,13 @@ End
     const auto first=result->supported["amount"].front(),second=result->supported["captiontext"].front();
     assert(first.style.bold&&first.style.foreColor==255&&first.matches(VbaValue::integer(99))&&!first.matches(VbaValue::integer(100)));
     assert(second.expressionControl=="Amount"&&second.matches(VbaValue::integer(100))&&!second.matches(VbaValue::integer(101)));
+    auto fieldTextRule=baseRule;fieldTextRule["operator"]=2;
+    fieldTextRule["expression1"]=QJsonObject{{"managed_type","String"},{"value",R"EXPR("Seattle")EXPR"}};
+    auto fieldTextControl=text;fieldTextControl["rules"]=QJsonArray{fieldTextRule};
+    result=read(packet(QJsonArray{numeric,fieldTextControl}));
+    assert(result&&result->complete()&&result->supported["captiontext"].front().type==0&&
+        result->supported["captiontext"].front().matches(VbaValue::string("seattle"))&&
+        !result->supported["captiontext"].front().matches(VbaValue::string("Portland")));
     const QJsonObject unavailable{{"control","CaptionText"},{"status","unavailable"},{"stage","FormatConditions"},{"hresult","0x80070057"}};
     result=read(packet(QJsonArray{numeric,unavailable}));
     assert(result&&!result->complete()&&result->supported.size()==1&&result->unavailable.contains("captiontext"));
@@ -4493,6 +4581,7 @@ void testFormObjects() {
     testNativeConditionalExpressionRules();
     testNativeConditionalTextReferences();
     testNativeConditionalCalculatedNumbers();
+    testNativeConditionalFieldText();
     testNativeConditionalReferenceEvidence();
     testNativeWindowChrome();
     testNativeNullControlFormat();

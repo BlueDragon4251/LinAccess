@@ -42,6 +42,32 @@ inline std::string nativeConditionalFoldText(const VbaValue& value) {
     }
     return result;
 }
+inline std::string_view nativeConditionalTrim(std::string_view value) {
+    constexpr std::string_view whitespace=" \t";
+    const auto first=value.find_first_not_of(whitespace);
+    if(first==std::string_view::npos)return {};
+    return value.substr(first,value.find_last_not_of(whitespace)-first+1);
+}
+// An explicit Access string literal only. Do not treat an unquoted
+// identifier or numeric-looking Text Variant as a field name or guess
+// its intended collation/type. Access escapes quotes by doubling them.
+inline VbaValue nativeConditionalQuotedText(std::string_view literal) {
+    literal=nativeConditionalTrim(literal);
+    if(literal.empty()||literal.front()!='"')throw VbaRuntimeError(3251,"Conditional text needs a quoted literal");
+    std::string result;bool closed=false;
+    for(std::size_t at=1;at<literal.size();++at){
+        if(literal[at]=='"'){
+            if(at+1<literal.size()&&literal[at+1]=='"'){result+='"';++at;}
+            else {
+                if(at+1!=literal.size())throw VbaRuntimeError(3251,"Unexpected tokens after conditional text literal");
+                closed=true;break;
+            }
+        }else result+=literal[at];
+        if(result.size()>255)throw VbaRuntimeError(3251,"Conditional text literal exceeds supported bound");
+    }
+    if(!closed)throw VbaRuntimeError(3251,"Unterminated conditional text literal");
+    auto value=VbaValue::string(std::move(result));(void)nativeConditionalFoldText(value);return value;
+}
 struct NativeConditionalStyle {
     bool bold{},italic{},underline{};
     std::int32_t foreColor{},backColor{};
@@ -86,17 +112,18 @@ inline NativeConditionalRule nativeConditionalRule(int op,const VbaValue& first,
     if(op<0||op>7)throw VbaRuntimeError(5,"Conditional operator out of range");
     const bool two=op==0||op==1;
     if(two!=second.has_value())throw VbaRuntimeError(450,"Conditional comparison argument count");
-    auto value=scalarVbaValue(first),lower=nativeConditionalNumber(value,true);
+    auto value=scalarVbaValue(first);
+    if(value.kind==VbaValue::Kind::Text&&nativeConditionalTrim(value.text).starts_with('"')){
+        if(op!=2&&op!=3)throw VbaRuntimeError(3251,"Only conditional text equality/inequality is supported");
+        NativeConditionalRule rule;rule.op=op;rule.first=value;rule.lower=nativeConditionalQuotedText(value.text);rule.style=style;
+        rule.predicate=op==2?NativeConditionalRule::Predicate::TextEqual:NativeConditionalRule::Predicate::TextNotEqual;
+        return rule;
+    }
+    auto lower=nativeConditionalNumber(value,true);
     auto upper=second?nativeConditionalNumber(*second,true):VbaValue{};
     // Keep the established order rather than inventing semantics for swapped bounds.
     if(two&&decimalCompare(lower,upper)>0)throw VbaRuntimeError(3251,"Reversed conditional range not supported");
     return {op,value,second?scalarVbaValue(*second):VbaValue{},lower,upper,style};
-}
-inline std::string_view nativeConditionalTrim(std::string_view value) {
-    constexpr std::string_view whitespace=" \t";
-    const auto first=value.find_first_not_of(whitespace);
-    if(first==std::string_view::npos)return {};
-    return value.substr(first,value.find_last_not_of(whitespace)-first+1);
 }
 inline bool nativeConditionalStartsNoCase(std::string_view value,std::string_view prefix) {
     if(value.size()<prefix.size())return false;
@@ -139,18 +166,7 @@ inline NativeConditionalRule nativeConditionalExpression(const VbaValue& input,N
         if(op<0||remainder.empty())throw VbaRuntimeError(3251,"Conditional expression requires a direct comparison");
         if(remainder.front()=='"'){
             if(op!=2&&op!=3)throw VbaRuntimeError(3251,"Only conditional text equality/inequality is supported");
-            std::string literal;bool closed=false;
-            for(std::size_t at=1;at<remainder.size();++at){
-                if(remainder[at]=='"'){
-                    if(at+1<remainder.size()&&remainder[at+1]=='"'){literal+='"';++at;continue;}
-                    if(at+1!=remainder.size())throw VbaRuntimeError(3251,"Unexpected tokens after conditional text literal");
-                    closed=true;break;
-                }
-                literal+=remainder[at];
-                if(literal.size()>255)throw VbaRuntimeError(3251,"Conditional text literal exceeds supported bound");
-            }
-            if(!closed)throw VbaRuntimeError(3251,"Unterminated conditional text literal");
-            result.lower=VbaValue::string(std::move(literal));(void)nativeConditionalFoldText(result.lower);
+            result.lower=nativeConditionalQuotedText(remainder);
             result.style=style;
             predicate=op==2?NativeConditionalRule::Predicate::TextEqual:NativeConditionalRule::Predicate::TextNotEqual;
         }else result=nativeConditionalRule(op,VbaValue::string(std::string(remainder)),{},style);

@@ -239,3 +239,18 @@ comparison, a Null row, typed VBA rule creation, navigation and Undo.
 Original calculated controls, including register totals, still need
 their matching Access 11 condition metadata; arbitrary condition
 expressions and unsupported calculation types remain guarded.
+
+### Explicit text field-value equality
+
+Access 2003's [control troubleshooting help](https://documentation.help/MS-Office-Access-2003/actrbTroubleshootControls.htm)
+also describes formatting based on text in the selected control using
+Field Value Is. The bounded native field-value lane now accepts an
+explicit double-quoted printable ASCII string literal for Equal and
+Not Equal. Doubled quotation marks are decoded, and the original
+expression text is retained for collection readback. The existing
+case-insensitive bounded text comparison applies to both field-value
+and expression rules; Empty/zero-length text are distinct from Null.
+No unquoted identifier, numeric-to-text coercion or unproved locale
+ordering is inferred. The actual typed VBA form checks Add/Modify,
+navigation, first-match order and Undo. This is not a claim of full
+Access 2003 collation or original binary-format interpretation.
