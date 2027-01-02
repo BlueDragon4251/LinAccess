@@ -550,3 +550,29 @@ now includes qryltzteBonID and qryRechnungen_nurGeldflussOKassaIntBuch2.
 multisets (206,472 rows), three matching missing-parameter errors (3061),
 no mismatched accepted execution. This does not claim the entire original
 receipt printing or daily closure workflow is finished.
+
+### Calculated group keys and sort expressions
+
+A projected deterministic scalar expression can now serve as an actual
+Group By design row when the same tokenized expression occurs in GROUP BY.
+An ORDER BY expression can also recover the exact projected calculated row
+(and total mode). Field or function spelling is case-insensitive, but literal
+text and token kinds are not folded or otherwise rewritten. The implementation
+retains projection and grouping priority and refuses an unprojected calculated
+group/sort key, unmatched expressions, or an ambiguous output-alias order.
+No hidden calculated alias is invented.
+
+The actual design test recovers Format$ date components as grouping and
+descending sort keys plus a Sum(IIf(...)) calculated operand, compares all
+typed results to the original and an independently evaluated SQL grouping,
+preserves unchanged SQL, edits the total, runs and saves. A distinct calculated
+aggregate sort also recovers only when its exact projected expression matches.
+
+The pinned original differential audit now additionally recovers qryBon,
+qryTagesbericht, qryTagesberichtKassa and qryTagesBerichte_alleTagegruppiert.
+59 of 98 original query artifacts recover; 56 original/generated typed row
+multisets match (207,434 rows, including 962 newly compared rows), and three
+have matching missing-parameter error 3061. No accepted query differs in
+result or availability. This recovers the data-source design, not the
+still-unavailable Access 11 report group metadata or full original report
+printing and closing workflows.

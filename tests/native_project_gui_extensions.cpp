@@ -3833,6 +3833,55 @@ void testNativeQueryCalculatedTotalsReverse(MainWindow& window,QSqlDatabase db) 
     assert(window.deleteDatabaseObject(1,name).value("error").toInt()==0);assert(sql.exec("DROP TABLE reverse_agg"));
 }
 
+void testNativeQueryCalculatedGroupingReverse(MainWindow& window,QSqlDatabase db) {
+    using namespace linaccess;
+    QSqlQuery sql(db);assert(sql.exec("CREATE TABLE reverse_grouped(stamp DATETIME,amount INTEGER,active INTEGER)"));
+    assert(sql.exec("INSERT INTO reverse_grouped VALUES('2025-01-03 12:00:00',10,-1),('2025-01-14 08:00:00',20,-1),('2025-02-01 09:00:00',7,-1),('2025-02-05 13:01:00',80,0),('2024-12-10 10:00:00',5,-1)"));sql.finish();
+    const QString name="Native calculated grouping";
+    const QString original="SELECT DISTINCTROW Format$([stamp],'yyyy') AS Jahr,Format$([stamp],'mm') AS Monat,Sum(IIf([active],[amount],0)) AS Summe FROM reverse_grouped GROUP BY FORMAT$([stamp], 'yyyy'),Format$([stamp],'mm') ORDER BY Format$([stamp],'yyyy') DESC, Format$([stamp],'mm') DESC;";
+    const auto recovered=nativeQueryDesignFromSql(db,original);assert(recovered);
+    const auto fields=recovered->state.value("fields").toArray();assert(fields.size()==3&&recovered->state.value("totals").toBool());
+    assert(fields[0].toObject().value("expression").toString()=="Format$([stamp],'yyyy')"&&fields[0].toObject().value("total").toString()=="Group By"&&fields[0].toObject().value("sort").toInt()==2);
+    assert(fields[1].toObject().value("expression").toString()=="Format$([stamp],'mm')"&&fields[1].toObject().value("sort").toInt()==2&&fields[2].toObject().value("total").toString()=="Sum");
+    const auto before=executeAccessQueryPlan(db,compileAccessQuery(original),{}),after=executeAccessQueryPlan(db,compileAccessQuery(recovered->sql),{});
+    assert(before.columns==after.columns&&before.columnTypes==after.columnTypes&&before.rows==after.rows&&after.rows.size()==3);
+    const auto compareIndependent=[&](const auto& rows,int multiplier){
+        QSqlQuery expected(db);assert(expected.exec("SELECT strftime('%Y',stamp),strftime('%m',stamp),SUM(CASE WHEN active<>0 THEN amount ELSE 0 END) FROM reverse_grouped GROUP BY strftime('%Y',stamp),strftime('%m',stamp) ORDER BY 1 DESC,2 DESC"));
+        for(const auto& row:rows){assert(expected.next());assert(row[0].toString()==expected.value(0).toString()&&row[1].toString()==expected.value(1).toString()&&row[2].toDouble()==expected.value(2).toDouble()*multiplier);}assert(!expected.next());
+    };
+    compareIndependent(after.rows,1);
+    const auto aggregateOrder=nativeQueryDesignFromSql(db,"SELECT Format$([stamp],'yyyy') AS Jahr,Sum(amount*2) AS total FROM reverse_grouped GROUP BY Format$([stamp],'yyyy') ORDER BY Sum(amount*2) DESC");
+    assert(aggregateOrder&&aggregateOrder->state.value("fields").toArray()[1].toObject().value("sort").toInt()==2);
+    for(const auto* unsupported:{
+        "SELECT Format$([stamp],'yyyy') AS Jahr,Sum(amount) AS total FROM reverse_grouped GROUP BY Format$([stamp],'YYYY')",
+        "SELECT Sum(amount) AS total FROM reverse_grouped GROUP BY Format$([stamp],'yyyy')",
+        "SELECT Format$([stamp],'yyyy') AS Jahr,Format$([stamp],'mm') AS Monat,Sum(amount) AS total FROM reverse_grouped GROUP BY Format$([stamp],'mm'),Format$([stamp],'yyyy')",
+        "SELECT Format$([stamp],'yyyy') AS Jahr,Sum(amount) AS total FROM reverse_grouped GROUP BY Format$([stamp],'yyyy') ORDER BY Jahr",
+        "SELECT Format$([stamp],'yyyy') AS Jahr,Sum(amount) AS total FROM reverse_grouped GROUP BY Format$([stamp],'yyyy') ORDER BY Sum(amount*2)"
+    })assert(!nativeQueryDesignFromSql(db,unsupported));
+    QString edited;
+    QTimer::singleShot(0,&window,[&]{
+        auto* editor=qobject_cast<QDialog*>(QApplication::activeModalWidget());assert(editor&&editor->objectName()=="native-query-designer");
+        editor->findChild<QLineEdit*>("native-query-name")->setText(name);auto* source=editor->findChild<QPlainTextEdit*>("native-query-sql");source->setPlainText(original);
+        const auto open=[&](bool modify){
+            QTimer::singleShot(0,editor,[&,modify]{
+                auto* dialog=qobject_cast<QDialog*>(QApplication::activeModalWidget());assert(dialog&&dialog->objectName()=="native-query-builder");
+                auto* grid=dialog->findChild<QTableWidget*>("native-query-builder-fields");assert(grid&&grid->rowCount()==6);
+                assert(grid->item(0,1)->text()=="Format$([stamp],'yyyy')"&&grid->item(0,1)->data(Qt::UserRole+1).toString()=="Group By"&&qobject_cast<QComboBox*>(grid->cellWidget(0,3))->currentIndex()==2);
+                assert(grid->item(1,1)->data(Qt::UserRole+1).toString()=="Group By"&&qobject_cast<QComboBox*>(grid->cellWidget(1,3))->currentIndex()==2&&grid->item(2,1)->data(Qt::UserRole+1).toString()=="Sum");
+                if(modify)grid->item(2,1)->setText("IIf([active],[amount]*2,0)");
+                auto* apply=dialog->findChild<QPushButton*>("native-query-builder-apply");assert(apply&&apply->isEnabled());apply->click();
+            });editor->findChild<QPushButton*>("native-query-design")->click();
+        };
+        open(false);assert(source->toPlainText()==original);open(true);edited=source->toPlainText();assert(edited!=original);
+        const auto result=executeAccessQueryPlan(db,compileAccessQuery(edited),{});assert(result.rows.size()==3);compareIndependent(result.rows,2);
+        editor->findChild<QPushButton*>("native-query-run")->click();auto* grid=editor->findChild<QTableView*>();assert(grid&&grid->model()->rowCount()==3&&grid->model()->index(0,2).data().toDouble()==14&&grid->model()->index(1,2).data().toDouble()==60);
+        editor->findChild<QPushButton*>("native-query-save")->click();
+    });action(window,"+ Abfrage")->trigger();
+    const auto revision=findNativeDocument(db,"query",name);assert(revision&&QJsonDocument::fromJson(revision->definition.toUtf8()).object().value("visual_query").toObject().value("design").toObject().value("fields").toArray()[0].toObject().value("expression").toString()=="Format$([stamp],'yyyy')");
+    assert(window.deleteDatabaseObject(1,name).value("error").toInt()==0);assert(sql.exec("DROP TABLE reverse_grouped"));
+}
+
 void testNativeProjectGuiExtensions(MainWindow& window,QSqlDatabase db,const std::function<void(const char*)>& phase) {
     testNativeFocusedRequery(window,db);
     testNativeDataFieldFocus(window,db);
@@ -3851,6 +3900,7 @@ void testNativeProjectGuiExtensions(MainWindow& window,QSqlDatabase db,const std
     testNativeQueryRightJoinBudget(window,db);phase("native optimized right join reverse");
     testNativeQueryWildcardReverse(window,db);phase("native wildcard projection reverse");
     testNativeQueryCalculatedTotalsReverse(window,db);phase("native calculated total operands reverse");
+    testNativeQueryCalculatedGroupingReverse(window,db);phase("native calculated grouping and ordering reverse");
     testNativePhysicalDefaultKeys(window,db);
     testNativeActivePhysicalDefaultKeys(window,db);
     testNativeJoinedQueryDatasheet(window,db);phase("native joined query editable datasheet");

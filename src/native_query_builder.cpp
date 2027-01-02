@@ -148,11 +148,11 @@ QString designSql(QSqlDatabase db,const QJsonObject& design) {
 struct ReverseReject {};
 struct ReverseToken { enum Kind{Word,Identifier,Literal,Number,Symbol} kind;QString text,raw;qsizetype start{},end{}; };
 struct ReverseRef { QString table,field; };
-struct ReverseExpression {ReverseRef ref;QString total{"Group By"};};
+struct ReverseExpression {ReverseRef ref;QString total{"Group By"},calculated;};
 struct ReverseProjection { ReverseRef ref;QString alias,total{"Group By"},calculated,wildcard; };
 struct ReverseCriterion { ReverseRef ref;QString tail,total{"Group By"}; };
 using ReverseGroups=QList<QList<ReverseCriterion>>;
-struct ReverseOrder { ReverseRef ref;int direction{1};QString total{"Group By"}; };
+struct ReverseOrder { ReverseRef ref;int direction{1};QString total{"Group By"},calculated; };
 struct ReverseJoinCondition {ReverseRef left,right;QString op;};
 struct ReverseJoin {QString table,alias,kind;QList<ReverseJoinCondition> conditions;};
 struct ReverseResolved {QString table,field;QString key()const{return table.toCaseFolded()+QChar(0)+field.toCaseFolded();}};
@@ -187,20 +187,30 @@ public:
         }while(symbol(","));
         requireWord("FROM");sourceExpression(0);
         if(word("WHERE"))criteria=disjunction(0,false);
-        if(word("GROUP")){requireWord("BY");do{grouping.append(reference(true));if(grouping.size()>255)throw ReverseReject{};}while(symbol(","));}
+        if(word("GROUP")){requireWord("BY");do{grouping.append(groupingItem());if(grouping.size()>255)throw ReverseReject{};}while(symbol(","));}
         if(word("HAVING"))having=disjunction(0,true);
         if(word("ORDER")){
             requireWord("BY");
             do{
-                const auto expr=expression(true);ReverseOrder item{expr.ref,1,expr.total};
+                const auto expr=orderExpression();ReverseOrder item{expr.ref,1,expr.total,expr.calculated};
                 if(word("DESC"))item.direction=2;else (void)word("ASC");
                 order.append(item);if(order.size()>255)throw ReverseReject{};
             }while(symbol(","));
         }
         (void)symbol(";");if(pos_!=tokens_.size())throw ReverseReject{};
     }
-    QString table;QList<ReverseJoin> joins;QList<ReverseProjection> projection;ReverseGroups criteria,having;QList<ReverseRef> grouping;QList<ReverseOrder> order;
+    QString table;QList<ReverseJoin> joins;QList<ReverseProjection> projection;ReverseGroups criteria,having;QList<ReverseExpression> grouping;QList<ReverseOrder> order;
     bool distinct{},distinctRow{},topPercent{};int top{};
+    static QString scalarKey(const QString& scalar){
+        // Token identity, not SQL evaluation or case folding of literal
+        // values. Retain token kinds and boundaries, including brackets.
+        SimpleQueryReverse parsed(scalar);QString key=QChar(0);
+        for(const auto& token:parsed.tokens_){
+            const auto part=(token.kind==ReverseToken::Word||token.kind==ReverseToken::Identifier)?token.text.toCaseFolded():token.raw;
+            key+=QString::number(int(token.kind))+":"+QString::number(part.size())+":"+part;
+        }
+        return key;
+    }
 private:
     bool word(const QString& name){if(pos_>=tokens_.size()||tokens_[pos_].kind!=ReverseToken::Word||tokens_[pos_].text.compare(name,Qt::CaseInsensitive)!=0)return false;++pos_;return true;}
     bool symbol(const QString& value){if(pos_>=tokens_.size()||tokens_[pos_].kind!=ReverseToken::Symbol||tokens_[pos_].text!=value)return false;++pos_;return true;}
@@ -257,8 +267,14 @@ private:
             ++pos_;
         }
         if(depth||pos_==before||!atWord("AS"))throw ReverseReject{};
+        const auto calculated=scalarSpan(before,true);
+        requireWord("AS");const auto alias=identifier();
+        if(!atSymbol(",")&&!atWord("FROM"))throw ReverseReject{};
+        return {{},alias,calculated.total,calculated.calculated};
+    }
+    ReverseExpression scalarSpan(qsizetype before,bool allowAggregate){
         qsizetype scalarFirst=before,scalarLast=pos_-1;QString mode="Group By";
-        if(tokens_[before].kind==ReverseToken::Word&&before+2<pos_&&tokens_[before+1].raw=="("&&tokens_[pos_-1].raw==")"){
+        if(allowAggregate&&tokens_[before].kind==ReverseToken::Word&&before+2<pos_&&tokens_[before+1].raw=="("&&tokens_[pos_-1].raw==")"){
             for(const auto& candidate:totalModes){
                 if(candidate=="Group By"||candidate=="Where"||tokens_[before].text.compare(candidate,Qt::CaseInsensitive)!=0)continue;
                 int level=0;bool enclosed=true;
@@ -279,9 +295,31 @@ private:
         // authored calculated grid rows; no live objects or external values
         // or nested aggregate expressions.
         (void)accessScalarDomainExpression(scalar,true);
-        requireWord("AS");const auto alias=identifier();
-        if(!atSymbol(",")&&!atWord("FROM"))throw ReverseReject{};
-        return {{},alias,mode,scalar};
+        return {{},mode,scalar};
+    }
+    template<typename End> void scanScalar(const End& end){
+        int depth=0;
+        while(pos_<tokens_.size()){
+            if(depth==0&&end())break;
+            if(atSymbol("(")){if(++depth>16)throw ReverseReject{};}
+            else if(atSymbol(")")){if(--depth<0)throw ReverseReject{};}
+            ++pos_;
+        }
+        if(depth)throw ReverseReject{};
+    }
+    ReverseExpression groupingItem(){
+        const auto before=pos_;
+        const auto end=[&]{return pos_==tokens_.size()||atSymbol(",")||atSymbol(";")||atWord("HAVING")||atWord("ORDER");};
+        try{const auto ref=reference(true);if(!end())throw ReverseReject{};return {ref,"Group By",{}};}
+        catch(const ReverseReject&){pos_=before;}
+        scanScalar(end);if(pos_==before||!end())throw ReverseReject{};return scalarSpan(before,false);
+    }
+    ReverseExpression orderExpression(){
+        const auto before=pos_;
+        const auto end=[&]{return pos_==tokens_.size()||atSymbol(",")||atSymbol(";")||atWord("ASC")||atWord("DESC");};
+        try{const auto expr=expression(true);if(!end())throw ReverseReject{};return expr;}
+        catch(const ReverseReject&){pos_=before;}
+        scanScalar(end);if(pos_==before||!end())throw ReverseReject{};return scalarSpan(before,true);
     }
     QString literal(){
         int depth=0;while(symbol("("))if(++depth>8)throw ReverseReject{};
@@ -433,16 +471,17 @@ std::optional<NativeQueryDesign> reverseSelection(QSqlDatabase database,const QS
         const auto fieldRow=[&](const ReverseResolved& ref,bool visible,const QString& alias={},const QString& total=QString("Group By")){
             return QJsonObject{{"name",ref.field},{"table",ref.table},{"visible",visible},{"alias",alias},{"sort",0},{"criteria",""},{"or_criteria",QJsonArray{}},{"total",total}};
         };
-        QList<QJsonObject> output;QMap<QString,int> indices;QSet<QString> aliases;
+        QList<QJsonObject> output;QMap<QString,int> indices,calculatedIndices;QSet<QString> aliases;
+        const auto modeKey=[](const QString& expression,const QString& total){return SimpleQueryReverse::scalarKey(expression)+QChar(0)+total;};
         for(const auto& item:parsed.projection){
             if(!item.wildcard.isEmpty()){
                 if(totals||!joins.isEmpty()||parsed.projection.size()!=1||(item.wildcard=="source"&&match(schemas.keys(),item.ref.table)!=table))throw ReverseReject{};
                 auto row=fieldRow({table,"*"},true);row.insert("wildcard",item.wildcard);output.append(row);continue;
             }
             if(!item.calculated.isEmpty()){
-                // Grouped expression ordering/identity is not inferred.
-                if((totals&&item.total=="Group By")||item.alias.isEmpty())throw ReverseReject{};
-
+                if(item.alias.isEmpty())throw ReverseReject{};
+                const auto key=modeKey(item.calculated,item.total);if(calculatedIndices.contains(key))throw ReverseReject{};
+                calculatedIndices.insert(key,output.size());
                 aliases.insert(item.alias.toCaseFolded());
                 auto row=fieldRow({table,{}},true,item.alias,item.total);row.insert("expression",item.calculated);output.append(row);continue;
             }
@@ -456,15 +495,21 @@ std::optional<NativeQueryDesign> reverseSelection(QSqlDatabase database,const QS
             if(ref.table.isEmpty()&&aliases.contains(ref.field.toCaseFolded()))throw ReverseReject{};
             return resolve(ref);
         };
-        QList<ReverseResolved> grouping;QSet<QString> groupKeys;
-        for(const auto& ref:parsed.grouping){
-            const auto field=resolveExpression(ref);if(groupKeys.contains(field.key()))throw ReverseReject{};
-            groupKeys.insert(field.key());grouping.append(field);
+        QList<ReverseResolved> grouping;QSet<QString> groupKeys;QStringList expectedGroupOrder;
+        for(const auto& item:parsed.grouping){
+            if(!item.calculated.isEmpty()){
+                const auto key=SimpleQueryReverse::scalarKey(item.calculated);
+                if(groupKeys.contains(key)||!calculatedIndices.contains(modeKey(item.calculated,"Group By")))throw ReverseReject{};
+                groupKeys.insert(key);expectedGroupOrder.append(key);
+            }else{
+                const auto field=resolveExpression(item.ref);if(groupKeys.contains(field.key()))throw ReverseReject{};
+                groupKeys.insert(field.key());grouping.append(field);expectedGroupOrder.append(field.key());
+            }
         }
         const auto validMode=[&](const ReverseResolved& field,const QString& total){
             if(totals&&total!="Where"&&(groupKeys.contains(field.key())!=(total=="Group By")))throw ReverseReject{};
         };
-        const auto rowKey=[](const QJsonObject& row){return ReverseResolved{row.value("table").toString(),row.value("name").toString()}.key();};
+        const auto rowKey=[](const QJsonObject& row){if(row.contains("expression"))return SimpleQueryReverse::scalarKey(row.value("expression").toString());return ReverseResolved{row.value("table").toString(),row.value("name").toString()}.key();};
         for(const auto& item:parsed.projection)if(item.calculated.isEmpty()&&item.wildcard.isEmpty())validMode(resolve(item.ref),item.total);
         QList<QJsonObject> rows;QSet<QString> sortKeys;
         int nextVisible=0;
@@ -472,6 +517,14 @@ std::optional<NativeQueryDesign> reverseSelection(QSqlDatabase database,const QS
         // followed by hidden criterion/sort fields in their actual order.
         if(output.size()==1&&output[0].contains("wildcard")){rows.append(output[0]);nextVisible=1;}
         for(const auto& item:parsed.order){
+            if(!item.calculated.isEmpty()){
+                const auto key=modeKey(item.calculated,item.total);
+                if(sortKeys.contains(key)||!calculatedIndices.contains(key))throw ReverseReject{};
+                sortKeys.insert(key);
+                const auto at=calculatedIndices.value(key);if(at<nextVisible)throw ReverseReject{};
+                while(nextVisible<at)rows.append(output[nextVisible++]);
+                auto row=output[nextVisible++];row.insert("sort",item.direction);rows.append(row);continue;
+            }
             const auto field=resolveExpression(item.ref);const auto key=field.key();validMode(field,item.total);
             if(sortKeys.contains(key))throw ReverseReject{};sortKeys.insert(key);
             if(indices.contains(key)){
@@ -487,9 +540,8 @@ std::optional<NativeQueryDesign> reverseSelection(QSqlDatabase database,const QS
         for(const auto& field:grouping)if(rowIndex(field)<0)rows.append(fieldRow(field,false));
         // Preserve the actual grouping priority; the native grid uses its
         // row order for both field projection and group list.
-        QStringList groupOrder,expectedGroupOrder;
+        QStringList groupOrder;
         for(const auto& row:rows)if(row.value("total").toString()=="Group By")groupOrder.append(rowKey(row));
-        for(const auto& field:grouping)expectedGroupOrder.append(field.key());
         if(totals&&groupOrder!=expectedGroupOrder)throw ReverseReject{};
         const int groupCount=std::max({1,int(parsed.criteria.size()),int(parsed.having.size())});
         // Separate WHERE/HAVING alternatives are individually expressible,
