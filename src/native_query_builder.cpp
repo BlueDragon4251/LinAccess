@@ -111,6 +111,11 @@ QString designSql(QSqlDatabase db,const QJsonObject& design) {
     const auto count=design.value("groups").toInt(1);if(count<1 || count>8)throw VbaRuntimeError(3251,"Abfrageentwurf unterstützt1..8 Kriteriengruppen.");
     const bool activeWildcard=std::any_of(rows.cbegin(),rows.cend(),[](const auto& value){const auto row=value.toObject();return row.contains("wildcard")&&row.value("visible").toBool();});
     QStringList projection,sort,grouping;QVector<QStringList> predicates(count),having(count);const bool totals=design.value("totals").toBool();QSet<QString> used,labels,previousAliases,physicalNames;for(const auto& names:sources.fields)for(const auto& name:names)physicalNames.insert(name.toCaseFolded());bool wildcardSeen=false,wildcardOutput=false;
+    // Access exposes same-named fields from two different joined sources
+    // using qualified field names. Keep the actual physical projection,
+    // never synthesize aliases for these columns. Only accept this case if
+    // the prepared native Access metadata proves every qualified name.
+    QMap<QString,QList<QPair<int,QString>>> implicitLabels;
     QSet<QString> groupedPhysical,projectedAliases;
     for(const auto& value:rows){
         const auto row=value.toObject();const auto source=row.value("table").toString(table),name=row.value("name").toString();
@@ -152,7 +157,15 @@ QString designSql(QSqlDatabase db,const QJsonObject& design) {
         if(totals && total=="Group By")grouping.append(reference);
         if(totals && total!="Group By" && !where && !expressionTotal)reference=total+'('+reference+')';
         if(visible) {
-            const auto label=alias.isEmpty() ? field : alias;if(labels.contains(label.toCaseFolded())) throw VbaRuntimeError(5,"Ausgabefelder benötigen eindeutige Namen.");labels.insert(label.toCaseFolded());
+            const auto label=alias.isEmpty()?field:alias,key=label.toCaseFolded();
+            const auto qualified=row.value("table").toString(table)+'.'+field;
+            if(labels.contains(key)){
+                const auto previous=implicitLabels.value(key);
+                if(calculated||!alias.isEmpty()||!implicitLabels.contains(key)||design.value("action").toObject().value("type").toString("select")!="select"||
+                   std::any_of(previous.cbegin(),previous.cend(),[&](const auto& item){return item.second.compare(qualified,Qt::CaseInsensitive)==0;}))
+                    throw VbaRuntimeError(5,"Ausgabefelder benötigen eindeutige Namen.");
+            }else labels.insert(key);
+            if(!calculated&&alias.isEmpty())implicitLabels[key].append({static_cast<int>(projection.size()),qualified});
             projection.append(reference+(alias.isEmpty() ? QString{} : " AS "+quoted(alias)));
             if(!alias.isEmpty()&&!physicalNames.contains(alias.toCaseFolded()))previousAliases.insert(alias.toCaseFolded());
         }
@@ -177,7 +190,14 @@ QString designSql(QSqlDatabase db,const QJsonObject& design) {
     if(!grouping.isEmpty())sql+=" GROUP BY "+grouping.join(", ");
     const auto aggregatePredicate=combine(having);if(!aggregatePredicate.isEmpty()){(void)accessWhereClause(aggregatePredicate);sql+=" HAVING "+aggregatePredicate;}
     if(!sort.isEmpty()) sql+=" ORDER BY "+sort.join(", ");
-    const auto selection=compileAccessQuery(header+sql);if(selection.daoQueryType!=0 || !selection.makeTable.isEmpty())throw VbaRuntimeError(3251,"Entwurfsquelle muss eine Auswahlabfrage sein.");(void)accessQueryColumns(db,selection);
+    const auto selection=compileAccessQuery(header+sql);if(selection.daoQueryType!=0 || !selection.makeTable.isEmpty())throw VbaRuntimeError(3251,"Entwurfsquelle muss eine Auswahlabfrage sein.");const auto projectedColumns=accessQueryColumns(db,selection);
+    bool qualifiedCollision=false;
+    for(const auto& entries:implicitLabels)if(entries.size()>1){
+        qualifiedCollision=true;
+        for(const auto& entry:entries)if(projectedColumns.value(entry.first)!=entry.second)throw VbaRuntimeError(5,"Doppelte Ausgabefeldnamen benötigen nachgewiesene qualifizierte Namen.");
+    }
+    if(qualifiedCollision){QSet<QString> actualNames;for(const auto& name:projectedColumns){const auto key=name.toCaseFolded();if(actualNames.contains(key))throw VbaRuntimeError(5,"Ausgabefelder benötigen eindeutige Namen.");actualNames.insert(key);}}
+
     if(design.contains("action") && !design.value("action").isObject())throw VbaRuntimeError(5,"Ungültige Aktionsmetadaten.");const auto action=design.value("action").toObject();const auto type=action.value("type").toString("select");QString into;
     if(type=="make_table")into=prefix+" INTO "+quoted(action.value("target").toString().trimmed())+sql.mid(prefix.size());
     const auto physicalSource=design.value("joins").toArray().isEmpty() && !totals && !distinct && !distinctRow && top==0 && sort.isEmpty() && db.tables(QSql::Tables).contains(table) ? table : QString{};const auto result=nativeQueryActionSql(db,action,header,sql,into,physicalSource,predicate);if(type!="select"){const auto plan=compileAccessQuery(result);if((type=="make_table" && plan.daoQueryType!=80) || (type=="append" && plan.daoQueryType!=64) || (type=="update" && plan.daoQueryType!=48) || (type=="delete" && plan.daoQueryType!=32))throw VbaRuntimeError(3251,"Aktionsabfrage konnte nicht als gewünschter Typ übersetzt werden.");QSqlQuery metadata(db);if(!metadata.prepare(plan.sql))throw VbaRuntimeError(3251,("Aktionsabfrage konnte nicht vorbereitet werden: "+metadata.lastError().databaseText()).toUtf8().toStdString());}
@@ -188,7 +208,7 @@ QString designSql(QSqlDatabase db,const QJsonObject& design) {
 // views need not preserve the historic arrangement, but must keep SQL meaning.
 struct ReverseReject {};
 struct ReverseToken { enum Kind{Word,Identifier,Literal,Number,Symbol} kind;QString text,raw;qsizetype start{},end{}; };
-struct ReverseRef { QString table,field; };
+struct ReverseRef { QString table,field,nestedLeaf; };
 struct ReverseExpression {ReverseRef ref;QString total{"Group By"},calculated;};
 struct ReverseProjection { ReverseRef ref;QString alias,total{"Group By"},calculated,wildcard; };
 struct ReverseCriterion { ReverseRef ref;QString tail,total{"Group By"},calculated; };
@@ -281,7 +301,9 @@ private:
     }
     ReverseRef reference(bool wrapped){
         int depth=0;if(wrapped)while(symbol("("))if(++depth>8)throw ReverseReject{};
-        ReverseRef result{{},identifier()};if(symbol(".")){result.table=result.field;result.field=identifier();}
+        ReverseRef result{{},identifier()};if(symbol(".")){result.table=result.field;result.field=identifier();
+            if(symbol(".")){result.nestedLeaf=identifier();result.field+='.'+result.nestedLeaf;if(result.field.size()>64)throw ReverseReject{};}
+        }
         while(depth--)requireSymbol(")");return result;
     }
     ReverseExpression expression(bool allowAggregate){
@@ -621,7 +643,18 @@ std::optional<NativeQueryDesign> reverseSelection(QSqlDatabase database,const QS
         verifyIntegerSource(table,table);schemas.insert(table,nativeQuerySources(database,table,{}).fields.value(table));QJsonArray joins;
         const auto resolve=[&](const ReverseRef& ref)->ReverseResolved{
             if(!ref.table.isEmpty()){
-                const auto source=match(schemas.keys(),ref.table);return {source,match(schemas.value(source),ref.field)};
+                const auto source=match(schemas.keys(),ref.table);
+                if(!ref.nestedLeaf.isEmpty()){
+                    // Access can address the qualified output of a saved
+                    // query using query.source.field. Only resolve this
+                    // against the actual temporary view's qualified
+                    // metadata; never interpret an ordinary table as a
+                    // navigation path or guess a missing field.
+                    if(!parsed.joins.isEmpty()||source!=table||!parsed.grouping.isEmpty()||!parsed.having.isEmpty())throw ReverseReject{};
+                    QSqlQuery saved(database);saved.prepare("SELECT 1 FROM temp.sqlite_master WHERE type='view' AND name=? COLLATE NOCASE");saved.addBindValue(source);
+                    if(!saved.exec()||!saved.next()||accessQuerySource(database,source).trimmed().isEmpty())throw ReverseReject{};
+                }
+                return {source,match(schemas.value(source),ref.field)};
             }
             ReverseResolved found;
             for(auto it=schemas.cbegin();it!=schemas.cend();++it)for(const auto& field:it.value())if(field.compare(ref.field,Qt::CaseInsensitive)==0){
@@ -679,8 +712,14 @@ std::optional<NativeQueryDesign> reverseSelection(QSqlDatabase database,const QS
             }
             const auto field=resolve(item.ref);const auto key=fieldModeKey(field,item.total);
             indices[key].append(output.size());
-            if(!item.alias.isEmpty()&&item.alias.compare(field.field,Qt::CaseInsensitive)!=0)aliases.insert(item.alias.toCaseFolded());
-            output.append(fieldRow(field,true,item.alias,item.total));
+            if(!item.ref.nestedLeaf.isEmpty()&&item.total!="Group By")throw ReverseReject{};
+            // The Access three-part form exposes its terminal name if
+            // there is no explicit AS. Canonical two-part quoted field
+            // access needs that exact output alias to preserve the same
+            // prepared projection. The original SQL is retained on no-op.
+            const auto alias=item.alias.isEmpty()?item.ref.nestedLeaf:item.alias;
+            if(!alias.isEmpty()&&alias.compare(field.field,Qt::CaseInsensitive)!=0)aliases.insert(alias.toCaseFolded());
+            output.append(fieldRow(field,true,alias,item.total));
         }
         const auto resolveExpression=[&](const ReverseRef& ref){
             if(ref.table.isEmpty()&&aliases.contains(ref.field.toCaseFolded()))throw ReverseReject{};

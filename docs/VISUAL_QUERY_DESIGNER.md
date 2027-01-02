@@ -859,3 +859,36 @@ handler also posts a disposable test invoice; its original latest-receipt
 query, saved query and visual reconstruction return the same single typed
 receipt row and independently checked currency amount. The historical print
 refusal and retry behavior remain unchanged; this is not a print success.
+
+## Qualified same-named source fields and saved-query children
+
+A selection with two unaliased physical fields of the same name from
+different joined sources now preserves their Access-qualified output names.
+This is accepted only when the actual prepared selection metadata proves
+the exact qualified names, all outputs remain unique, and the original
+projection stays physical. Repeated occurrences of the same unaliased
+source field, explicit alias collisions and action-query duplicate names
+remain refused. The native grid still stores the actual source and field
+identity, without invented field aliases.
+
+A three-part saved-query reference such as query.source.field is also
+accepted for a single saved selection source when its native temporary view
+and saved query definition prove the actual composed qualified field name.
+A two-part quoted canonical field and the terminal output name preserve
+the same prepared metadata; the unchanged original SQL is retained on
+no-op. Ordinary table navigation paths and missing fields remain refused.
+
+The real editor saves a joined TOP query with both sets of qualified names,
+then creates a child query using that genuinely saved parent, verifies
+the same columns/types and rows, edits a child criterion and saves it.
+The pinned original differential now additionally recovers
+qry_tbl_dzt_angemeldet and its saved child query
+~sq_fufrm_qry_tbl_dzt_angemeldet. Across 98 original artifacts, 81 recover;
+73 exact typed row multisets agree (236,313 rows), eight matched
+missing-context errors, no mismatches. This compares the original currently
+logged-on journal selection, not an actual authentication or login flow.
+
+The separate exact original corpus test compares both one-row results and
+all actual prepared column names, types and serialized row digests. It
+also independently matches the child's five columns to the correct
+qualified parent columns and verifies the unchanged original row digest.

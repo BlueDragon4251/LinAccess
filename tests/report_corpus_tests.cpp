@@ -3836,6 +3836,27 @@ void verifyOriginalEmbeddedJournalFocus(QSqlDatabase db,const QDir& directory,co
     std::cout<<"Original register embedded journal navigation: visible control, first/next/previous/last, record 30000 and named parent refusal verified\n";
 }
 
+void verifyOriginalQualifiedLogonProjection(QSqlDatabase db) {
+    using namespace linaccess;
+    const auto digest=[](const QVariantList& row){QByteArray bytes;QDataStream stream(&bytes,QIODevice::WriteOnly);stream<<row;assert(stream.status()==QDataStream::Ok);return QCryptographicHash::hash(bytes,QCryptographicHash::Sha256);};
+    const auto compare=[&](const QString& name){
+        const auto source=accessQuerySource(db,name);const auto visual=nativeQueryDesignFromSql(db,source);assert(visual);
+        const auto direct=executeAccessQueryPlan(db,compileAccessQuery(source),{}),rebuilt=executeAccessQueryPlan(db,compileAccessQuery(visual->sql),{});
+        assert(direct.rows.size()==1&&rebuilt.rows.size()==1&&direct.columns==rebuilt.columns&&direct.columnTypes==rebuilt.columnTypes&&digest(direct.rows[0])==digest(rebuilt.rows[0]));return direct;
+    };
+    const auto parent=compare("qry_tbl_dzt_angemeldet"),child=compare("~sq_fufrm_qry_tbl_dzt_angemeldet");
+    const QStringList expectedFields{"JournalID","Bediener","Zeitpunkt","Zeit","Status"};
+    assert(parent.columns.size()==12&&child.columns==expectedFields);
+    QVariantList independentlyProjected;
+    for(int col=0;col<expectedFields.size();++col){
+        const int position=parent.columns.indexOf("qry_tblAnmeldeJournal."+expectedFields[col]);
+        assert(position>=0&&parent.columnTypes[position]==child.columnTypes[col]);
+        independentlyProjected.append(parent.rows[0][position]);
+    }
+    assert(digest(independentlyProjected)==digest(child.rows[0]));
+    std::cout<<"Original qualified logon parent and child: two exact typed rows and independently matched projected columns verified\n";
+}
+
 void testCashFloatOnly(const QDir& directory,const QJsonArray& objects,const QString& mdb) {
     // Exact user-selected Access 11 handoff. Keep this independent of the
     // historical corpus's snapshot-specific state and expected row counts.
@@ -3855,7 +3876,7 @@ void testCashFloatOnly(const QDir& directory,const QJsonArray& objects,const QSt
         assert(query.prepare("INSERT INTO _la_access_artifacts(kind,name,source_bytes,status,format,source_sha256) VALUES(?,?,?,?,?,?)"));query.addBindValue(kind);query.addBindValue(name);query.addBindValue(bytes);query.addBindValue(artifact["status"].toString());query.addBindValue(artifact["format"].toString());query.addBindValue(QString::fromLatin1(expected));assert(query.exec());query.finish();
     }
     assert(!definition.isEmpty()&&!code.isEmpty()&&linaccess::installAccessQueryViews(db)>0);
-    const auto original=cashRowDigest(db);verifyOriginalJournalFocus(db,directory,objects);assert(cashRowDigest(db)==original);verifyOriginalEmbeddedJournalFocus(db,directory,objects);assert(cashRowDigest(db)==original);verifyOriginalQualifiedMissingProjection(db);verifyOriginalMissingSavedProjection(db);verifyOriginalCompoundMissingProjection(db);verifyOriginalDirectFormParameter(db);assert(cashRowDigest(db)==original);assert(db.transaction());
+    const auto original=cashRowDigest(db);verifyOriginalQualifiedLogonProjection(db);assert(cashRowDigest(db)==original);verifyOriginalJournalFocus(db,directory,objects);assert(cashRowDigest(db)==original);verifyOriginalEmbeddedJournalFocus(db,directory,objects);assert(cashRowDigest(db)==original);verifyOriginalQualifiedMissingProjection(db);verifyOriginalMissingSavedProjection(db);verifyOriginalCompoundMissingProjection(db);verifyOriginalDirectFormParameter(db);assert(cashRowDigest(db)==original);assert(db.transaction());
     {
         QMainWindow window;auto* toolbar=window.addToolBar("Project");toolbar->addAction("Test command");toolbar->setEnabled(false);auto* menu=window.menuBar();menu->addMenu("Project")->addAction(toolbar->actions().first());menu->setEnabled(false);
         AccessFormPreview form(formName,definition,code,db,&window);form.show();QApplication::setActiveWindow(&form);QApplication::processEvents();

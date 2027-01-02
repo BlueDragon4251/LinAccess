@@ -4410,6 +4410,78 @@ void testNativeRankedNestedInnerGroupsReverse(MainWindow& window,QSqlDatabase db
     assert(window.deleteDatabaseObject(1,name).value("error").toInt()==0);assert(sql.exec("DROP TABLE reverse_rank_a"));assert(sql.exec("DROP TABLE reverse_rank_b"));assert(sql.exec("DROP TABLE reverse_rank_c"));
 }
 
+void testNativeQualifiedDuplicateProjectionReverse(MainWindow& window,QSqlDatabase db) {
+    using namespace linaccess;
+    QSqlQuery sql(db);
+    assert(sql.exec("CREATE TABLE reverse_dup_a(id INTEGER PRIMARY KEY,label TEXT,link INTEGER)"));
+    assert(sql.exec("CREATE TABLE reverse_dup_b(id INTEGER PRIMARY KEY,label TEXT)"));
+    assert(sql.exec("INSERT INTO reverse_dup_a VALUES(5,'a5',100),(7,'a7',200),(8,'orphan',999)"));
+    assert(sql.exec("INSERT INTO reverse_dup_b VALUES(100,'b100'),(200,'b200')"));sql.finish();
+    const QString name="Native qualified duplicate projection";
+    const QString original="SELECT TOP 1 reverse_dup_a.id,reverse_dup_a.label,reverse_dup_b.id,reverse_dup_b.label FROM reverse_dup_a INNER JOIN reverse_dup_b ON reverse_dup_a.link=reverse_dup_b.id ORDER BY reverse_dup_a.id DESC,reverse_dup_b.id DESC;";
+    const auto recovered=nativeQueryDesignFromSql(db,original);assert(recovered);
+    const auto fields=recovered->state.value("fields").toArray();assert(fields.size()==4&&fields[0].toObject().value("alias").toString().isEmpty()&&fields[2].toObject().value("alias").toString().isEmpty());
+    const auto before=executeAccessQueryPlan(db,compileAccessQuery(original),{}),after=executeAccessQueryPlan(db,compileAccessQuery(recovered->sql),{});
+    const QStringList expectedNames{"reverse_dup_a.id","reverse_dup_a.label","reverse_dup_b.id","reverse_dup_b.label"};
+    assert(before.columns==expectedNames&&before.columns==after.columns&&before.columnTypes==after.columnTypes&&before.rows==after.rows&&after.rows.size()==1);
+    assert(after.rows[0][0].toInt()==7&&after.rows[0][1].toString()=="a7"&&after.rows[0][2].toInt()==200&&after.rows[0][3].toString()=="b200");
+    for(const auto* unsupported:{
+        "SELECT reverse_dup_a.id,reverse_dup_a.id FROM reverse_dup_a",
+        "SELECT reverse_dup_a.id AS same,reverse_dup_b.id AS same FROM reverse_dup_a INNER JOIN reverse_dup_b ON reverse_dup_a.link=reverse_dup_b.id",
+        "SELECT reverse_dup_a.id,reverse_dup_b.id,reverse_dup_a.label AS [reverse_dup_b.id] FROM reverse_dup_a INNER JOIN reverse_dup_b ON reverse_dup_a.link=reverse_dup_b.id"
+    })assert(!nativeQueryDesignFromSql(db,unsupported));
+    QTimer::singleShot(0,&window,[&]{
+        auto* editor=qobject_cast<QDialog*>(QApplication::activeModalWidget());assert(editor&&editor->objectName()=="native-query-designer");
+        editor->findChild<QLineEdit*>("native-query-name")->setText(name);auto* source=editor->findChild<QPlainTextEdit*>("native-query-sql");source->setPlainText(original);
+        const auto open=[&](bool modify){
+            QTimer::singleShot(0,editor,[&,modify]{
+                auto* dialog=qobject_cast<QDialog*>(QApplication::activeModalWidget());assert(dialog&&dialog->objectName()=="native-query-builder");
+                auto* grid=dialog->findChild<QTableWidget*>("native-query-builder-fields");assert(grid&&grid->rowCount()==5&&grid->item(0,1)->text()=="reverse_dup_a.id"&&grid->item(2,1)->text()=="reverse_dup_b.id"&&grid->item(0,2)->text().isEmpty());
+                auto* top=dialog->findChild<QSpinBox*>("native-query-builder-top");assert(top&&top->value()==1);
+                if(modify)top->setValue(2);
+                auto* apply=dialog->findChild<QPushButton*>("native-query-builder-apply");assert(apply&&apply->isEnabled());apply->click();
+            });editor->findChild<QPushButton*>("native-query-design")->click();
+        };
+        open(false);assert(source->toPlainText()==original);open(true);assert(source->toPlainText()!=original);
+        auto changed=executeAccessQueryPlan(db,compileAccessQuery(source->toPlainText()),{});assert(changed.columns==expectedNames&&changed.rows.size()==2&&changed.rows[1][0].toInt()==5&&changed.rows[1][2].toInt()==100);
+        editor->findChild<QPushButton*>("native-query-run")->click();auto* grid=editor->findChild<QTableView*>();assert(grid&&grid->model()->rowCount()==2&&grid->model()->index(1,2).data().toInt()==100);
+        editor->findChild<QPushButton*>("native-query-save")->click();
+    });action(window,"+ Abfrage")->trigger();
+    const auto revision=findNativeDocument(db,"query",name);assert(revision&&QJsonDocument::fromJson(revision->definition.toUtf8()).object().value("visual_query").toObject().value("design").toObject().value("top").toInt()==2);
+    // The genuine saved query now has qualified output columns. Access
+    // permits query.source.field references to those names.
+    assert(installAccessQueryViews(db)>=0);
+    const QString childName="Native qualified child projection";
+    const QString childSql="SELECT [Native qualified duplicate projection].[reverse_dup_a].[id],[Native qualified duplicate projection].[reverse_dup_b].[label] FROM [Native qualified duplicate projection] ORDER BY [Native qualified duplicate projection].[reverse_dup_a].[id] DESC;";
+    const auto child=nativeQueryDesignFromSql(db,childSql);assert(child);
+    const auto childFields=child->state.value("fields").toArray();
+    assert(childFields.size()==2&&childFields[0].toObject().value("name").toString()=="reverse_dup_a.id"&&childFields[0].toObject().value("alias").toString()=="id"&&childFields[1].toObject().value("alias").toString()=="label");
+    const auto originalChild=executeAccessQueryPlan(db,compileAccessQuery(childSql),{}),rebuiltChild=executeAccessQueryPlan(db,compileAccessQuery(child->sql),{});
+    assert(originalChild.columns==QStringList({"id","label"})&&originalChild.columns==rebuiltChild.columns&&originalChild.columnTypes==rebuiltChild.columnTypes&&originalChild.rows==rebuiltChild.rows&&rebuiltChild.rows.size()==2&&rebuiltChild.rows[0][0].toInt()==7&&rebuiltChild.rows[0][1].toString()=="b200");
+    assert(sql.exec("CREATE TABLE reverse_dup_dotted([x.y] INTEGER4)"));sql.finish();
+    assert(!nativeQueryDesignFromSql(db,"SELECT [reverse_dup_dotted].[x].[y] FROM reverse_dup_dotted"));
+    assert(!nativeQueryDesignFromSql(db,"SELECT [Native qualified duplicate projection].[reverse_dup_a].[absent] FROM [Native qualified duplicate projection]"));
+    assert(sql.exec("DROP TABLE reverse_dup_dotted"));sql.finish();
+    QTimer::singleShot(0,&window,[&]{
+        auto* editor=qobject_cast<QDialog*>(QApplication::activeModalWidget());assert(editor&&editor->objectName()=="native-query-designer");
+        editor->findChild<QLineEdit*>("native-query-name")->setText(childName);auto* source=editor->findChild<QPlainTextEdit*>("native-query-sql");source->setPlainText(childSql);
+        const auto open=[&](bool modify){
+            QTimer::singleShot(0,editor,[&,modify]{
+                auto* dialog=qobject_cast<QDialog*>(QApplication::activeModalWidget());assert(dialog&&dialog->objectName()=="native-query-builder");
+                auto* grid=dialog->findChild<QTableWidget*>("native-query-builder-fields");assert(grid&&grid->rowCount()==4&&grid->item(0,1)->text()=="reverse_dup_a.id"&&grid->item(0,2)->text()=="id");
+                if(modify)grid->item(0,4)->setText(">= 7");
+                auto* apply=dialog->findChild<QPushButton*>("native-query-builder-apply");assert(apply&&apply->isEnabled());apply->click();
+            });editor->findChild<QPushButton*>("native-query-design")->click();
+        };
+        open(false);assert(source->toPlainText()==childSql);open(true);assert(source->toPlainText()!=childSql);
+        const auto rows=executeAccessQueryPlan(db,compileAccessQuery(source->toPlainText()),{});assert(rows.columns==QStringList({"id","label"})&&rows.rows.size()==1&&rows.rows[0][0].toInt()==7&&rows.rows[0][1].toString()=="b200");
+        editor->findChild<QPushButton*>("native-query-run")->click();auto* grid=editor->findChild<QTableView*>();assert(grid&&grid->model()->rowCount()==1&&grid->model()->index(0,1).data().toString()=="b200");
+        editor->findChild<QPushButton*>("native-query-save")->click();
+    });action(window,"+ Abfrage")->trigger();
+    assert(window.deleteDatabaseObject(1,childName).value("error").toInt()==0);
+    assert(window.deleteDatabaseObject(1,name).value("error").toInt()==0);assert(installAccessQueryViews(db)>=0);assert(sql.exec("DROP TABLE reverse_dup_a"));assert(sql.exec("DROP TABLE reverse_dup_b"));
+}
+
 void testNativeProjectGuiExtensions(MainWindow& window,QSqlDatabase db,const std::function<void(const char*)>& phase) {
     testNativeFocusedRequery(window,db);
     testNativeDataFieldFocus(window,db);
@@ -4441,6 +4513,7 @@ void testNativeProjectGuiExtensions(MainWindow& window,QSqlDatabase db,const std
     testNativeGroupedPhysicalExpressionReverse(window,db);phase("native grouped physical expression reverse");
     testNativeCalculatedNestedRightRootReverse(window,db);phase("native calculated nested right root reverse");
     testNativeRankedNestedInnerGroupsReverse(window,db);phase("native ranked nested inner groups reverse");
+    testNativeQualifiedDuplicateProjectionReverse(window,db);phase("native qualified duplicate projection reverse");
     testNativePhysicalDefaultKeys(window,db);
     testNativeActivePhysicalDefaultKeys(window,db);
     testNativeJoinedQueryDatasheet(window,db);phase("native joined query editable datasheet");
