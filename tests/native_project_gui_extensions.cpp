@@ -3374,6 +3374,7 @@ void testNativeQueryReverse(MainWindow& window,QSqlDatabase db) {
     assert(hidden&&compareSql(hidden->sql,"SELECT [Value],[row id] FROM [manual source] ORDER BY other ASC,[Value] DESC,[row id] ASC")==5);
     const auto distinct=nativeQueryDesignFromSql(db,"SELECT DISTINCT [Value] FROM [manual source] ORDER BY [Value]");assert(distinct&&distinct->state.value("distinct").toBool());
     const auto top=nativeQueryDesignFromSql(db,"SELECT TOP 2 [row id] FROM [manual source] ORDER BY [row id] DESC");assert(top&&top->state.value("top").toInt()==2);
+    const auto grouped=nativeQueryDesignFromSql(db,"SELECT [Value] FROM [manual source] GROUP BY [Value] ORDER BY [Value]");assert(grouped&&grouped->state.value("totals").toBool()&&compareSql(grouped->sql,"SELECT [Value] FROM [manual source] GROUP BY [Value] ORDER BY [Value]")==3);
     for(const auto* unsupported:{
         "SELECT * FROM [manual source]",
         "SELECT [Value],[row id] FROM [manual source] ORDER BY [row id],[Value]",
@@ -3381,7 +3382,6 @@ void testNativeQueryReverse(MainWindow& window,QSqlDatabase db) {
         "SELECT [Value] FROM [manual source] WHERE [row id]>1 AND [row id]<3",
         "SELECT [Value] AS [other] FROM [manual source] ORDER BY [other]",
         "SELECT [Value] FROM [manual source] AS m",
-        "SELECT [Value] FROM [manual source] GROUP BY [Value]",
         "SELECT [Value] FROM [manual source] UNION SELECT [Value] FROM [manual source]",
         "SELECT [Value] FROM [manual source] WHERE [row id] IN (SELECT [row id] FROM [manual source])",
         "SELECT [missing] FROM [manual source]",
@@ -3520,6 +3520,66 @@ void testNativeQueryJoinReverse(MainWindow& window,QSqlDatabase db) {
     for(const auto* table:{"reverse_parent","reverse_child","reverse_extra"}){assert(sql.exec(QString("DROP TABLE ")+table));sql.finish();}
 }
 
+void testNativeQueryTotalsReverse(MainWindow& window,QSqlDatabase db) {
+    using namespace linaccess;
+    QSqlQuery sql(db);assert(sql.exec("CREATE TABLE reverse_totals(category TEXT,amount INTEGER,qty INTEGER,active INTEGER)"));
+    assert(sql.exec("INSERT INTO reverse_totals VALUES('A',10,1,1),('A',20,2,1),('A',99,9,0),('B',5,3,1),('B',7,4,1),('B',NULL,NULL,1)"));sql.finish();
+    const auto compareSql=[&](const QString& candidate,const QString& reference){
+        QSqlQuery actual(db),expected(db);assert(actual.exec(compileAccessQuery(candidate).sql)&&expected.exec(reference));int count=0;
+        while(expected.next()){assert(actual.next());for(int i=0;i<expected.record().count();++i)assert(actual.value(i)==expected.value(i));++count;}
+        assert(!actual.next());return count;
+    };
+    const QString query="SELECT category, Sum(amount) AS total, Count(qty) AS entries FROM reverse_totals WHERE active=1 GROUP BY category HAVING Sum(amount)>10 ORDER BY category";
+    const auto totals=nativeQueryDesignFromSql(db,query);assert(totals&&totals->state.value("totals").toBool());
+    const auto fields=totals->state.value("fields").toArray();assert(fields.size()==4);
+    assert(fields[0].toObject().value("total").toString()=="Group By"&&fields[1].toObject().value("total").toString()=="Sum"&&fields[1].toObject().value("criteria").toString()=="> 10"&&fields[2].toObject().value("total").toString()=="Count");
+    assert(fields[3].toObject().value("total").toString()=="Where"&&!fields[3].toObject().value("visible").toBool()&&fields[3].toObject().value("criteria").toString()=="= 1");
+    assert(compareSql(totals->sql,"SELECT category,SUM(amount) AS total,COUNT(qty) AS entries FROM reverse_totals WHERE active=1 GROUP BY category HAVING SUM(amount)>10 ORDER BY category")==2);
+    const auto global=nativeQueryDesignFromSql(db,"SELECT Count(qty) AS entries FROM reverse_totals WHERE active=1");assert(global&&compareSql(global->sql,"SELECT COUNT(qty) AS entries FROM reverse_totals WHERE active=1")==1);
+    const auto hidden=nativeQueryDesignFromSql(db,"SELECT Sum(amount) AS total FROM reverse_totals GROUP BY category ORDER BY category");assert(hidden&&compareSql(hidden->sql,"SELECT SUM(amount) AS total FROM reverse_totals GROUP BY category ORDER BY category")==2);
+    const auto aggregateSort=nativeQueryDesignFromSql(db,"SELECT category,Sum(amount) AS total FROM reverse_totals WHERE active=1 GROUP BY category ORDER BY Sum(amount) DESC");assert(aggregateSort&&compareSql(aggregateSort->sql,"SELECT category,SUM(amount) AS total FROM reverse_totals WHERE active=1 GROUP BY category ORDER BY SUM(amount) DESC")==2);
+    for(const auto* unsupported:{
+        "SELECT Count(*) AS n FROM reverse_totals",
+        "SELECT Sum(amount) AS total FROM reverse_totals WHERE amount>0",
+        "SELECT category, active,Sum(amount) AS total FROM reverse_totals GROUP BY active,category",
+        "SELECT category,Sum(amount) AS total FROM reverse_totals GROUP BY category HAVING total>10",
+        "SELECT category,Sum(amount+qty) AS total FROM reverse_totals GROUP BY category",
+        "SELECT category,First(amount) AS total FROM reverse_totals GROUP BY category"
+    })assert(!nativeQueryDesignFromSql(db,unsupported));
+    auto dao=makeDaoDatabase(db);
+    dao->member("CreateQueryDef",{VbaValue::string("ReverseSavedTotalsSource"),VbaValue::string("SELECT category,amount,qty,active FROM reverse_totals")});
+    const QString savedSource="SELECT category,Sum(amount) AS total,Count(qty) AS entries FROM ReverseSavedTotalsSource WHERE active=1 GROUP BY category HAVING Sum(amount)>10 ORDER BY category;";
+    const auto saved=nativeQueryDesignFromSql(db,savedSource);assert(saved&&saved->state.value("table").toString()=="ReverseSavedTotalsSource");
+    assert(compareSql(saved->sql,"SELECT category,SUM(amount) AS total,COUNT(qty) AS entries FROM reverse_totals WHERE active=1 GROUP BY category HAVING SUM(amount)>10 ORDER BY category")==2);
+    const QString name="Native recovered totals";
+    QTimer::singleShot(0,&window,[&]{
+        auto* editor=qobject_cast<QDialog*>(QApplication::activeModalWidget());assert(editor&&editor->objectName()=="native-query-designer");
+        editor->findChild<QLineEdit*>("native-query-name")->setText(name);auto* source=editor->findChild<QPlainTextEdit*>("native-query-sql");source->setPlainText(savedSource);
+        const auto open=[&](bool modify){
+            QTimer::singleShot(0,editor,[&,modify]{
+                auto* dialog=qobject_cast<QDialog*>(QApplication::activeModalWidget());assert(dialog&&dialog->objectName()=="native-query-builder");
+                assert(dialog->findChild<QComboBox*>("native-query-builder-source")->currentText()=="ReverseSavedTotalsSource");
+                auto* fields=dialog->findChild<QTableWidget*>("native-query-builder-fields");assert(fields&&fields->rowCount()==4);
+                assert(fields->item(0,1)->data(Qt::UserRole+1).toString()=="Group By"&&fields->item(1,1)->data(Qt::UserRole+1).toString()=="Sum"&&fields->item(2,1)->data(Qt::UserRole+1).toString()=="Count"&&fields->item(3,1)->data(Qt::UserRole+1).toString()=="Where");
+                QTimer::singleShot(0,dialog,[&]{
+                    auto* modal=qobject_cast<QDialog*>(QApplication::activeModalWidget());assert(modal&&modal->objectName()=="native-query-totals");
+                    assert(modal->findChild<QCheckBox*>("native-query-totals-enabled")->isChecked());auto* grid=modal->findChild<QTableWidget*>("native-query-total-fields");
+                    assert(grid&&qobject_cast<QComboBox*>(grid->cellWidget(1,1))->currentText()=="Sum"&&qobject_cast<QComboBox*>(grid->cellWidget(3,1))->currentText()=="Where");modal->reject();
+                });dialog->findChild<QPushButton*>("native-query-builder-totals")->click();
+                if(modify)fields->item(1,4)->setText(">20");
+                auto* apply=dialog->findChild<QPushButton*>("native-query-builder-apply");assert(apply&&apply->isEnabled());apply->click();
+            });editor->findChild<QPushButton*>("native-query-design")->click();
+        };
+        open(false);assert(source->toPlainText()==savedSource);open(true);assert(source->toPlainText()!=savedSource);
+        assert(compareSql(source->toPlainText(),"SELECT category,SUM(amount) AS total,COUNT(qty) AS entries FROM reverse_totals WHERE active=1 GROUP BY category HAVING SUM(amount)>20 ORDER BY category")==1);
+        editor->findChild<QPushButton*>("native-query-run")->click();auto* result=editor->findChild<QTableView*>();assert(result&&result->model()->rowCount()==1&&result->model()->index(0,0).data().toString()=="A"&&result->model()->index(0,1).data().toDouble()==30.0&&result->model()->index(0,2).data().toInt()==2);
+        editor->findChild<QPushButton*>("native-query-save")->click();
+    });action(window,"+ Abfrage")->trigger();
+    const auto revision=findNativeDocument(db,"query",name);assert(revision&&QJsonDocument::fromJson(revision->definition.toUtf8()).object().value("visual_query").toObject().value("design").toObject().value("totals").toBool());
+    assert(window.deleteDatabaseObject(1,name).value("error").toInt()==0&&window.deleteDatabaseObject(1,"ReverseSavedTotalsSource").value("error").toInt()==0);
+    assert(installAccessQueryViews(db)>=0);assert(sql.exec("SELECT count(*) FROM reverse_totals")&&sql.next()&&sql.value(0).toInt()==6);sql.finish();assert(sql.exec("DROP TABLE reverse_totals"));sql.finish();
+}
+
 void testNativeProjectGuiExtensions(MainWindow& window,QSqlDatabase db,const std::function<void(const char*)>& phase) {
     testNativeFocusedRequery(window,db);
     testNativeDataFieldFocus(window,db);
@@ -3532,6 +3592,7 @@ void testNativeProjectGuiExtensions(MainWindow& window,QSqlDatabase db,const std
     testNativeFormDesignerRevert(window,db);phase("native form saved-draft revert");
     testNativeQueryReverse(window,db);phase("native SQL to visual query reverse");
     testNativeQueryJoinReverse(window,db);phase("native joined SQL to visual query reverse");
+    testNativeQueryTotalsReverse(window,db);phase("native totals and saved-query source reverse");
     testNativePhysicalDefaultKeys(window,db);
     testNativeActivePhysicalDefaultKeys(window,db);
     testNativeJoinedQueryDatasheet(window,db);phase("native joined query editable datasheet");

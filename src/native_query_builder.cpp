@@ -136,9 +136,10 @@ QString designSql(QSqlDatabase db,const QJsonObject& design) {
 struct ReverseReject {};
 struct ReverseToken { enum Kind{Word,Identifier,Literal,Number,Symbol} kind;QString text,raw; };
 struct ReverseRef { QString table,field; };
-struct ReverseProjection { ReverseRef ref;QString alias; };
-struct ReverseCriterion { ReverseRef ref;QString tail; };
-struct ReverseOrder { ReverseRef ref;int direction{1}; };
+struct ReverseExpression {ReverseRef ref;QString total{"Group By"};};
+struct ReverseProjection { ReverseRef ref;QString alias,total{"Group By"}; };
+struct ReverseCriterion { ReverseRef ref;QString tail,total{"Group By"}; };
+struct ReverseOrder { ReverseRef ref;int direction{1};QString total{"Group By"}; };
 struct ReverseJoinCondition {ReverseRef left,right;QString op;};
 struct ReverseJoin {QString table,alias,kind;QList<ReverseJoinCondition> conditions;};
 struct ReverseResolved {QString table,field;QString key()const{return table.toCaseFolded()+QChar(0)+field.toCaseFolded();}};
@@ -168,23 +169,25 @@ public:
             topPercent=word("PERCENT");if(topPercent&&top>100)throw ReverseReject{};
         }
         do{
-            ReverseProjection item{reference(false),{}};
+            const auto expr=expression(true);ReverseProjection item{expr.ref,{},expr.total};
             if(word("AS"))item.alias=identifier();
             projection.append(item);if(projection.size()>255)throw ReverseReject{};
         }while(symbol(","));
         requireWord("FROM");sourceExpression(0);
-        if(word("WHERE"))criteria=conjunction(0);
+        if(word("WHERE"))criteria=conjunction(0,false);
+        if(word("GROUP")){requireWord("BY");do{grouping.append(reference(true));if(grouping.size()>255)throw ReverseReject{};}while(symbol(","));}
+        if(word("HAVING"))having=conjunction(0,true);
         if(word("ORDER")){
             requireWord("BY");
             do{
-                ReverseOrder item{reference(true),1};
+                const auto expr=expression(true);ReverseOrder item{expr.ref,1,expr.total};
                 if(word("DESC"))item.direction=2;else (void)word("ASC");
                 order.append(item);if(order.size()>255)throw ReverseReject{};
             }while(symbol(","));
         }
         (void)symbol(";");if(pos_!=tokens_.size())throw ReverseReject{};
     }
-    QString table;QList<ReverseJoin> joins;QList<ReverseProjection> projection;QList<ReverseCriterion> criteria;QList<ReverseOrder> order;
+    QString table;QList<ReverseJoin> joins;QList<ReverseProjection> projection;QList<ReverseCriterion> criteria,having;QList<ReverseRef> grouping;QList<ReverseOrder> order;
     bool distinct{},distinctRow{},topPercent{};int top{};
 private:
     bool word(const QString& name){if(pos_>=tokens_.size()||tokens_[pos_].kind!=ReverseToken::Word||tokens_[pos_].text.compare(name,Qt::CaseInsensitive)!=0)return false;++pos_;return true;}
@@ -204,31 +207,43 @@ private:
         ReverseRef result{{},identifier()};if(symbol(".")){result.table=result.field;result.field=identifier();}
         while(depth--)requireSymbol(")");return result;
     }
+    ReverseExpression expression(bool allowAggregate){
+        const auto before=pos_;
+        if(allowAggregate&&pos_<tokens_.size()&&tokens_[pos_].kind==ReverseToken::Word){
+            const auto token=tokens_[pos_].text;QString total;
+            for(const auto& mode:totalModes)if(mode!="Group By"&&mode!="Where"&&token.compare(mode,Qt::CaseInsensitive)==0){total=mode;break;}
+            if(!total.isEmpty()){
+                ++pos_;if(symbol("(")){auto ref=reference(true);requireSymbol(")");return {ref,total};}
+                pos_=before;
+            }
+        }
+        return {reference(true),"Group By"};
+    }
     QString literal(){
         int depth=0;while(symbol("("))if(++depth>8)throw ReverseReject{};
         const auto token=take();
         if(token.kind!=ReverseToken::Number&&token.kind!=ReverseToken::Literal&&(token.kind!=ReverseToken::Word||(token.text.compare("True",Qt::CaseInsensitive)!=0&&token.text.compare("False",Qt::CaseInsensitive)!=0)))throw ReverseReject{};
         while(depth--)requireSymbol(")");return token.raw;
     }
-    ReverseCriterion predicate(){
-        ReverseCriterion criterion{reference(true),{}};
+    ReverseCriterion predicate(bool allowAggregate){
+        const auto expr=expression(allowAggregate);ReverseCriterion criterion{expr.ref,{},expr.total};
         if(word("IS")){const bool negated=word("NOT");requireWord("NULL");criterion.tail=negated?"IS NOT NULL":"IS NULL";return criterion;}
         if(word("NOT")){requireWord("LIKE");criterion.tail="NOT LIKE ";}
         else if(word("LIKE"))criterion.tail="LIKE ";
         else{const auto op=take();if(op.kind!=ReverseToken::Symbol||!QSet<QString>{"=","<>","<",">","<=",">="}.contains(op.text))throw ReverseReject{};criterion.tail=op.text+' ';}
         criterion.tail+=literal();return criterion;
     }
-    QList<ReverseCriterion> term(int depth){
+    QList<ReverseCriterion> term(int depth,bool allowAggregate){
         if(depth>8)throw ReverseReject{};
         const auto before=pos_;
         if(symbol("(")){
-            try{auto list=conjunction(depth+1);requireSymbol(")");return list;}
+            try{auto list=conjunction(depth+1,allowAggregate);requireSymbol(")");return list;}
             catch(const ReverseReject&){pos_=before;}
         }
-        return {predicate()};
+        return {predicate(allowAggregate)};
     }
-    QList<ReverseCriterion> conjunction(int depth){
-        auto result=term(depth);while(word("AND")){result.append(term(depth));if(result.size()>255)throw ReverseReject{};}return result;
+    QList<ReverseCriterion> conjunction(int depth,bool allowAggregate){
+        auto result=term(depth,allowAggregate);while(word("AND")){result.append(term(depth,allowAggregate));if(result.size()>255)throw ReverseReject{};}return result;
     }
     ReverseJoinCondition joinPredicate(){
         ReverseJoinCondition condition{reference(true),{},{}};
@@ -277,7 +292,15 @@ std::optional<NativeQueryDesign> reverseSelection(QSqlDatabase database,const QS
             QString found;for(const auto& name:names)if(name.compare(wanted,Qt::CaseInsensitive)==0){if(!found.isEmpty())throw ReverseReject{};found=name;}
             if(found.isEmpty())throw ReverseReject{};return found;
         };
-        const auto available=database.tables(QSql::Tables);
+        auto available=database.tables(static_cast<QSql::TableType>(QSql::Tables|QSql::Views));available.removeDuplicates();
+        const auto present=[&](const QString& name){return std::any_of(available.cbegin(),available.cend(),[&](const auto& candidate){return candidate.compare(name,Qt::CaseInsensitive)==0;});};
+        bool missing=!present(parsed.table);for(const auto& join:parsed.joins)missing|=!present(join.table);
+        if(missing){
+            // The visual designer already installs supported saved selection
+            // QueryDefs as temporary views. No value callbacks are stepped.
+            if(installAccessQueryViews(database)<0)return {};
+            available=database.tables(static_cast<QSql::TableType>(QSql::Tables|QSql::Views));available.removeDuplicates();
+        }
         const auto physical=[&](const QString& name){
             const auto canonical=match(available,name);
             if(canonical.startsWith("_la_",Qt::CaseInsensitive)||canonical.startsWith("__la_top_",Qt::CaseInsensitive)||canonical.startsWith("sqlite_",Qt::CaseInsensitive))throw ReverseReject{};
@@ -321,8 +344,11 @@ std::optional<NativeQueryDesign> reverseSelection(QSqlDatabase database,const QS
         // Reuse the native source validator rather than invent a second
         // join implementation.
         (void)nativeQuerySources(database,table,joins);
-        const auto fieldRow=[&](const ReverseResolved& ref,bool visible,const QString& alias={}){
-            return QJsonObject{{"name",ref.field},{"table",ref.table},{"visible",visible},{"alias",alias},{"sort",0},{"criteria",""},{"or_criteria",QJsonArray{}},{"total","Group By"}};
+        bool totals=!parsed.grouping.isEmpty()||!parsed.having.isEmpty();
+        for(const auto& item:parsed.projection)totals|=item.total!="Group By";
+        for(const auto& item:parsed.order)totals|=item.total!="Group By";
+        const auto fieldRow=[&](const ReverseResolved& ref,bool visible,const QString& alias={},const QString& total=QString("Group By")){
+            return QJsonObject{{"name",ref.field},{"table",ref.table},{"visible",visible},{"alias",alias},{"sort",0},{"criteria",""},{"or_criteria",QJsonArray{}},{"total",total}};
         };
         QList<QJsonObject> output;QMap<QString,int> indices;QSet<QString> aliases;
         for(const auto& item:parsed.projection){
@@ -330,38 +356,58 @@ std::optional<NativeQueryDesign> reverseSelection(QSqlDatabase database,const QS
             if(indices.contains(key))throw ReverseReject{};
             indices.insert(key,output.size());
             if(!item.alias.isEmpty()&&item.alias.compare(field.field,Qt::CaseInsensitive)!=0)aliases.insert(item.alias.toCaseFolded());
-            output.append(fieldRow(field,true,item.alias));
+            output.append(fieldRow(field,true,item.alias,item.total));
         }
         const auto resolveExpression=[&](const ReverseRef& ref){
-            // Do not guess whether an unqualified reference means an alias
-            // or an actual field when those names can conflict.
             if(ref.table.isEmpty()&&aliases.contains(ref.field.toCaseFolded()))throw ReverseReject{};
             return resolve(ref);
         };
+        QList<ReverseResolved> grouping;QSet<QString> groupKeys;
+        for(const auto& ref:parsed.grouping){
+            const auto field=resolveExpression(ref);if(groupKeys.contains(field.key()))throw ReverseReject{};
+            groupKeys.insert(field.key());grouping.append(field);
+        }
+        const auto validMode=[&](const ReverseResolved& field,const QString& total){
+            if(totals&&total!="Where"&&(groupKeys.contains(field.key())!=(total=="Group By")))throw ReverseReject{};
+        };
+        const auto rowKey=[](const QJsonObject& row){return ReverseResolved{row.value("table").toString(),row.value("name").toString()}.key();};
+        for(const auto& item:parsed.projection)validMode(resolve(item.ref),item.total);
         QList<QJsonObject> rows;QSet<QString> sortKeys;
         int nextVisible=0;
         for(const auto& item:parsed.order){
-            const auto field=resolveExpression(item.ref);const auto key=field.key();
+            const auto field=resolveExpression(item.ref);const auto key=field.key();validMode(field,item.total);
             if(sortKeys.contains(key))throw ReverseReject{};sortKeys.insert(key);
             if(indices.contains(key)){
-                const auto at=indices.value(key);if(at<nextVisible)throw ReverseReject{}; // QBE visible order is fixed.
+                const auto at=indices.value(key);if(at<nextVisible||output[at].value("total").toString()!=item.total)throw ReverseReject{};
                 while(nextVisible<at)rows.append(output[nextVisible++]);
                 auto row=output[nextVisible++];row.insert("sort",item.direction);rows.append(row);
             }else{
-                auto row=fieldRow(field,false);row.insert("sort",item.direction);rows.append(row);
+                auto row=fieldRow(field,false,{},item.total);row.insert("sort",item.direction);rows.append(row);
             }
         }
         while(nextVisible<output.size())rows.append(output[nextVisible++]);
+        const auto rowIndex=[&](const ReverseResolved& field){for(int i=0;i<rows.size();++i)if(rowKey(rows[i])==field.key())return i;return -1;};
+        for(const auto& field:grouping)if(rowIndex(field)<0)rows.append(fieldRow(field,false));
+        // Preserve the actual grouping priority; the native grid uses its
+        // row order for both field projection and group list.
+        QStringList groupOrder,expectedGroupOrder;
+        for(const auto& row:rows)if(row.value("total").toString()=="Group By")groupOrder.append(rowKey(row));
+        for(const auto& field:grouping)expectedGroupOrder.append(field.key());
+        if(totals&&groupOrder!=expectedGroupOrder)throw ReverseReject{};
         QSet<QString> criterionKeys;
-        for(const auto& item:parsed.criteria){
-            const auto field=resolveExpression(item.ref);const auto key=field.key();
-            if(criterionKeys.contains(key))throw ReverseReject{};criterionKeys.insert(key);
-            int at=-1;for(int i=0;i<rows.size();++i)if(ReverseResolved{rows[i].value("table").toString(),rows[i].value("name").toString()}.key()==key){at=i;break;}
-            if(at<0){rows.append(fieldRow(field,false));at=rows.size()-1;}
-            rows[at].insert("criteria",item.tail);
-        }
+        const auto addCriteria=[&](const QList<ReverseCriterion>& criteria,bool having){
+            for(const auto& item:criteria){
+                const auto field=resolveExpression(item.ref);const auto key=field.key();const auto mode=totals&&!having?QString("Where"):item.total;
+                if(criterionKeys.contains(key))throw ReverseReject{};criterionKeys.insert(key);validMode(field,mode);
+                int at=rowIndex(field);
+                if(at<0){rows.append(fieldRow(field,false,{},mode));at=rows.size()-1;}
+                if(rows[at].value("total").toString()!=mode)throw ReverseReject{};
+                rows[at].insert("criteria",item.tail);
+            }
+        };
+        addCriteria(parsed.criteria,false);addCriteria(parsed.having,true);
         QJsonArray grid;for(const auto& row:rows)grid.append(row);
-        const QJsonObject state{{"version",4},{"table",table},{"distinct",parsed.distinct},{"distinctRow",parsed.distinctRow},{"top",parsed.top},{"topPercent",parsed.topPercent},{"totals",false},{"joins",joins},{"action",QJsonObject{}},{"groups",1},{"parameters",QJsonArray{}},{"fields",grid}};
+        const QJsonObject state{{"version",4},{"table",table},{"distinct",parsed.distinct},{"distinctRow",parsed.distinctRow},{"top",parsed.top},{"topPercent",parsed.topPercent},{"totals",totals},{"joins",joins},{"action",QJsonObject{}},{"groups",1},{"parameters",QJsonArray{}},{"fields",grid}};
         const auto generated=designSql(database,state);const auto originalPlan=compileAccessQuery(sql),canonicalPlan=compileAccessQuery(generated);
         if(originalPlan.daoQueryType!=0||!originalPlan.makeTable.isEmpty()||!originalPlan.parameters.isEmpty()||canonicalPlan.daoQueryType!=0||!canonicalPlan.parameters.isEmpty())return {};
         QVector<QString> originalTypes,canonicalTypes;

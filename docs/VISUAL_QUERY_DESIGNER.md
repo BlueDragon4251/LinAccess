@@ -21,8 +21,8 @@ has been selected.
 
 Saving an owned query records optional visual_query metadata with a SHA256 of
 its exact SQL text and the design. It is reused only for matching text; manual SQL
-changes remove stale visual metadata on save. Existing SQL in the bounded physical-table selection and left-deep join
-subset can now be recovered into the grid. Unknown/advanced SQL remains in the SQL editor, with an explicit notice
+changes remove stale visual metadata on save. Existing SQL in the bounded selection, left-deep join and grouping subset
+over available tables and saved-query views can now be recovered into the grid. Unknown/advanced SQL remains in the SQL editor, with an explicit notice
 that applying a new design replaces it; the visual dialog does not guess its structure. Project/generation entry guards reject design,
 run and save for a closed/replaced project; full callback/window scheduling remains
 outside this scope. Imported sources remain outside this
@@ -403,3 +403,31 @@ After this expansion the read-only pinned Access 11 Kassa audit accepted
 13 of 98 original query artifacts. All 13 original/canonical typed row
 multisets matched, totaling 161,930 rows. No unavailable or mismatched
 result occurred; the remaining queries are not claimed as visual round trips.
+
+
+### Existing totals and saved selection-query sources
+
+The reverse adapter also resolves actual installed saved selection-query views
+and restores explicit aggregate fields, GROUP BY, HAVING, and separate hidden
+Where rows, following Access 2003
+[totals query design](https://documentation.help/MS-Office-Access-2003/acdecCalculateSumAverageOtherTotalInQueryS.htm).
+Available saved queries are installed through the existing prepare-only view
+mechanism. One field can appear in the currently supported grid only once;
+repeated uses in different total modes, calculated aggregate arguments,
+COUNT(*), alternate grouping order that cannot be represented, and ambiguous
+output-alias criteria are refused instead of approximated.
+
+The actual design grid restores Group By, Sum, Count and Where modes, separate
+before/after-aggregation conditions, and aggregate sorting. Tests recover
+global and grouped totals, hidden grouping keys, and a real saved QueryDef
+source with independent SQL comparison. They reopen the saved-source SQL in
+the visual editor, inspect existing total options, retain exact unchanged
+SQL, edit a HAVING condition and execute the resulting query.
+
+The pinned original Access 11 Kassa audit now accepts 34 of 98 original query
+artifacts. On the isolated read-only prepared copy, 31 original/generated typed
+row multisets match (176,357 rows in total). The other three both fail with
+the same DAO error 3061 when no missing parameter values are supplied.
+Neither originating nor reconstructed executions differ in availability or
+result multiplicities. These three are not counted as working original
+query executions. No arbitrary SQL reverse-parsing parity is claimed.
