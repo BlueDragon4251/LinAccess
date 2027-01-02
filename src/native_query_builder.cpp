@@ -139,6 +139,7 @@ struct ReverseRef { QString table,field; };
 struct ReverseExpression {ReverseRef ref;QString total{"Group By"};};
 struct ReverseProjection { ReverseRef ref;QString alias,total{"Group By"}; };
 struct ReverseCriterion { ReverseRef ref;QString tail,total{"Group By"}; };
+using ReverseGroups=QList<QList<ReverseCriterion>>;
 struct ReverseOrder { ReverseRef ref;int direction{1};QString total{"Group By"}; };
 struct ReverseJoinCondition {ReverseRef left,right;QString op;};
 struct ReverseJoin {QString table,alias,kind;QList<ReverseJoinCondition> conditions;};
@@ -174,9 +175,9 @@ public:
             projection.append(item);if(projection.size()>255)throw ReverseReject{};
         }while(symbol(","));
         requireWord("FROM");sourceExpression(0);
-        if(word("WHERE"))criteria=conjunction(0,false);
+        if(word("WHERE"))criteria=disjunction(0,false);
         if(word("GROUP")){requireWord("BY");do{grouping.append(reference(true));if(grouping.size()>255)throw ReverseReject{};}while(symbol(","));}
-        if(word("HAVING"))having=conjunction(0,true);
+        if(word("HAVING"))having=disjunction(0,true);
         if(word("ORDER")){
             requireWord("BY");
             do{
@@ -187,7 +188,7 @@ public:
         }
         (void)symbol(";");if(pos_!=tokens_.size())throw ReverseReject{};
     }
-    QString table;QList<ReverseJoin> joins;QList<ReverseProjection> projection;QList<ReverseCriterion> criteria,having;QList<ReverseRef> grouping;QList<ReverseOrder> order;
+    QString table;QList<ReverseJoin> joins;QList<ReverseProjection> projection;ReverseGroups criteria,having;QList<ReverseRef> grouping;QList<ReverseOrder> order;
     bool distinct{},distinctRow{},topPercent{};int top{};
 private:
     bool word(const QString& name){if(pos_>=tokens_.size()||tokens_[pos_].kind!=ReverseToken::Word||tokens_[pos_].text.compare(name,Qt::CaseInsensitive)!=0)return false;++pos_;return true;}
@@ -228,22 +229,41 @@ private:
     ReverseCriterion predicate(bool allowAggregate){
         const auto expr=expression(allowAggregate);ReverseCriterion criterion{expr.ref,{},expr.total};
         if(word("IS")){const bool negated=word("NOT");requireWord("NULL");criterion.tail=negated?"IS NOT NULL":"IS NULL";return criterion;}
+        if(word("BETWEEN")){const auto low=literal();requireWord("AND");criterion.tail="BETWEEN "+low+" AND "+literal();return criterion;}
+        if(word("IN")){
+            requireSymbol("(");QStringList values;
+            do{values.append(literal());if(values.size()>255)throw ReverseReject{};}while(symbol(","));
+            requireSymbol(")");criterion.tail="IN ("+values.join(", ")+")";return criterion;
+        }
         if(word("NOT")){requireWord("LIKE");criterion.tail="NOT LIKE ";}
         else if(word("LIKE"))criterion.tail="LIKE ";
         else{const auto op=take();if(op.kind!=ReverseToken::Symbol||!QSet<QString>{"=","<>","<",">","<=",">="}.contains(op.text))throw ReverseReject{};criterion.tail=op.text+' ';}
         criterion.tail+=literal();return criterion;
     }
-    QList<ReverseCriterion> term(int depth,bool allowAggregate){
+    ReverseGroups term(int depth,bool allowAggregate){
         if(depth>8)throw ReverseReject{};
         const auto before=pos_;
         if(symbol("(")){
-            try{auto list=conjunction(depth+1,allowAggregate);requireSymbol(")");return list;}
+            try{auto list=disjunction(depth+1,allowAggregate);requireSymbol(")");return list;}
             catch(const ReverseReject&){pos_=before;}
         }
-        return {predicate(allowAggregate)};
+        return {{predicate(allowAggregate)}};
     }
-    QList<ReverseCriterion> conjunction(int depth,bool allowAggregate){
-        auto result=term(depth,allowAggregate);while(word("AND")){result.append(term(depth,allowAggregate));if(result.size()>255)throw ReverseReject{};}return result;
+    ReverseGroups conjunction(int depth,bool allowAggregate){
+        auto result=term(depth,allowAggregate);
+        while(word("AND")){
+            const auto next=term(depth,allowAggregate);
+            // Do not distribute AND across OR groups or invent duplicate
+            // grid cells. Only preserve an already representable conjunction.
+            if(result.size()!=1||next.size()!=1)throw ReverseReject{};
+            result[0].append(next[0]);if(result[0].size()>255)throw ReverseReject{};
+        }
+        return result;
+    }
+    ReverseGroups disjunction(int depth,bool allowAggregate){
+        auto result=conjunction(depth,allowAggregate);
+        while(word("OR")){result.append(conjunction(depth,allowAggregate));if(result.size()>8)throw ReverseReject{};}
+        return result;
     }
     ReverseJoinCondition joinPredicate(){
         ReverseJoinCondition condition{reference(true),{},{}};
@@ -394,20 +414,31 @@ std::optional<NativeQueryDesign> reverseSelection(QSqlDatabase database,const QS
         for(const auto& row:rows)if(row.value("total").toString()=="Group By")groupOrder.append(rowKey(row));
         for(const auto& field:grouping)expectedGroupOrder.append(field.key());
         if(totals&&groupOrder!=expectedGroupOrder)throw ReverseReject{};
-        QSet<QString> criterionKeys;
-        const auto addCriteria=[&](const QList<ReverseCriterion>& criteria,bool having){
-            for(const auto& item:criteria){
-                const auto field=resolveExpression(item.ref);const auto key=field.key();const auto mode=totals&&!having?QString("Where"):item.total;
-                if(criterionKeys.contains(key))throw ReverseReject{};criterionKeys.insert(key);validMode(field,mode);
-                int at=rowIndex(field);
-                if(at<0){rows.append(fieldRow(field,false,{},mode));at=rows.size()-1;}
-                if(rows[at].value("total").toString()!=mode)throw ReverseReject{};
-                rows[at].insert("criteria",item.tail);
+        const int groupCount=std::max({1,int(parsed.criteria.size()),int(parsed.having.size())});
+        // Separate WHERE/HAVING alternatives are individually expressible,
+        // but the shared grid is ambiguous when both clauses are populated.
+        if(groupCount>1&&!parsed.criteria.isEmpty()&&!parsed.having.isEmpty())throw ReverseReject{};
+        const auto addCriteria=[&](const ReverseGroups& groups,bool having){
+            for(int group=0;group<groups.size();++group){
+                QSet<QString> criterionKeys;
+                for(const auto& item:groups[group]){
+                    const auto field=resolveExpression(item.ref);const auto key=field.key();const auto mode=totals&&!having?QString("Where"):item.total;
+                    if(criterionKeys.contains(key))throw ReverseReject{};criterionKeys.insert(key);validMode(field,mode);
+                    int at=rowIndex(field);
+                    if(at<0){rows.append(fieldRow(field,false,{},mode));at=rows.size()-1;}
+                    if(rows[at].value("total").toString()!=mode)throw ReverseReject{};
+                    if(group==0)rows[at].insert("criteria",item.tail);
+                    else{
+                        auto alternatives=rows[at].value("or_criteria").toArray();
+                        while(alternatives.size()<group)alternatives.append(QString{});
+                        alternatives.replace(group-1,item.tail);rows[at].insert("or_criteria",alternatives);
+                    }
+                }
             }
         };
         addCriteria(parsed.criteria,false);addCriteria(parsed.having,true);
         QJsonArray grid;for(const auto& row:rows)grid.append(row);
-        const QJsonObject state{{"version",4},{"table",table},{"distinct",parsed.distinct},{"distinctRow",parsed.distinctRow},{"top",parsed.top},{"topPercent",parsed.topPercent},{"totals",totals},{"joins",joins},{"action",QJsonObject{}},{"groups",1},{"parameters",QJsonArray{}},{"fields",grid}};
+        const QJsonObject state{{"version",4},{"table",table},{"distinct",parsed.distinct},{"distinctRow",parsed.distinctRow},{"top",parsed.top},{"topPercent",parsed.topPercent},{"totals",totals},{"joins",joins},{"action",QJsonObject{}},{"groups",groupCount},{"parameters",QJsonArray{}},{"fields",grid}};
         const auto generated=designSql(database,state);const auto originalPlan=compileAccessQuery(sql),canonicalPlan=compileAccessQuery(generated);
         if(originalPlan.daoQueryType!=0||!originalPlan.makeTable.isEmpty()||!originalPlan.parameters.isEmpty()||canonicalPlan.daoQueryType!=0||!canonicalPlan.parameters.isEmpty())return {};
         QVector<QString> originalTypes,canonicalTypes;

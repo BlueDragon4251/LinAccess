@@ -3378,7 +3378,7 @@ void testNativeQueryReverse(MainWindow& window,QSqlDatabase db) {
     for(const auto* unsupported:{
         "SELECT * FROM [manual source]",
         "SELECT [Value],[row id] FROM [manual source] ORDER BY [row id],[Value]",
-        "SELECT [Value] FROM [manual source] WHERE [row id]>1 OR [row id]<3",
+        "SELECT [Value] FROM [manual source] WHERE ([row id]>1 OR [row id]<3) AND [other] IS NOT NULL",
         "SELECT [Value] FROM [manual source] WHERE [row id]>1 AND [row id]<3",
         "SELECT [Value] AS [other] FROM [manual source] ORDER BY [other]",
         "SELECT [Value] FROM [manual source] AS m",
@@ -3580,6 +3580,57 @@ void testNativeQueryTotalsReverse(MainWindow& window,QSqlDatabase db) {
     assert(installAccessQueryViews(db)>=0);assert(sql.exec("SELECT count(*) FROM reverse_totals")&&sql.next()&&sql.value(0).toInt()==6);sql.finish();assert(sql.exec("DROP TABLE reverse_totals"));sql.finish();
 }
 
+void testNativeQueryCriteriaReverse(MainWindow& window,QSqlDatabase db) {
+    using namespace linaccess;
+    QSqlQuery sql(db);assert(sql.exec("CREATE TABLE reverse_criteria(id INTEGER PRIMARY KEY,category TEXT,amount INTEGER,active INTEGER)"));
+    assert(sql.exec("INSERT INTO reverse_criteria VALUES(1,'A',10,1),(2,'A',20,0),(3,'B',5,1),(4,'B',7,0),(5,'C',NULL,1),(6,'D',15,1),(7,'A',NULL,1)"));sql.finish();
+    const auto compareSql=[&](const QString& candidate,const QString& reference){
+        QSqlQuery actual(db),expected(db);assert(actual.exec(compileAccessQuery(candidate).sql)&&expected.exec(reference));int count=0;
+        while(expected.next()){assert(actual.next());for(int i=0;i<expected.record().count();++i)assert(actual.value(i)==expected.value(i));++count;}
+        assert(!actual.next());return count;
+    };
+    const QString original="SELECT id,category FROM reverse_criteria WHERE ((category IN ('A','D') AND amount BETWEEN 10 AND 20) OR (category='B' AND active=1) OR amount IS NULL) ORDER BY id;";
+    const auto recovered=nativeQueryDesignFromSql(db,original);assert(recovered&&recovered->state.value("groups").toInt()==3);
+    const auto fields=recovered->state.value("fields").toArray();assert(fields.size()==4);
+    assert(fields[1].toObject().value("criteria").toString()=="IN ('A', 'D')"&&fields[1].toObject().value("or_criteria").toArray()[0].toString()=="= 'B'");
+    assert(fields[2].toObject().value("criteria").toString()=="BETWEEN 10 AND 20"&&fields[2].toObject().value("or_criteria").toArray()[0].toString().isEmpty()&&fields[2].toObject().value("or_criteria").toArray()[1].toString()=="IS NULL");
+    assert(fields[3].toObject().value("criteria").toString().isEmpty()&&fields[3].toObject().value("or_criteria").toArray()[0].toString()=="= 1");
+    assert(compareSql(recovered->sql,original)==6);
+    const auto repeated=nativeQueryDesignFromSql(db,"SELECT id FROM reverse_criteria WHERE id<2 OR id>5 ORDER BY id");assert(repeated&&compareSql(repeated->sql,"SELECT id FROM reverse_criteria WHERE id<2 OR id>5 ORDER BY id")==3);
+    const auto precedence=nativeQueryDesignFromSql(db,"SELECT id FROM reverse_criteria WHERE category='A' OR category='B' AND active=1 ORDER BY id");assert(precedence&&compareSql(precedence->sql,"SELECT id FROM reverse_criteria WHERE category='A' OR category='B' AND active=1 ORDER BY id")==4);
+    const auto totals=nativeQueryDesignFromSql(db,"SELECT category,Sum(amount) AS total FROM reverse_criteria GROUP BY category HAVING Sum(amount)>25 OR Sum(amount)<13 ORDER BY category");
+    assert(totals&&compareSql(totals->sql,"SELECT category,SUM(amount) AS total FROM reverse_criteria GROUP BY category HAVING SUM(amount)>25 OR SUM(amount)<13 ORDER BY category")==2);
+    for(const auto* unsupported:{
+        "SELECT id FROM reverse_criteria WHERE (category='A' OR category='B') AND active=1",
+        "SELECT id FROM reverse_criteria WHERE id>1 AND id<5",
+        "SELECT id FROM reverse_criteria WHERE id IN (SELECT id FROM reverse_criteria)",
+        "SELECT id FROM reverse_criteria WHERE id BETWEEN 1 AND active",
+        "SELECT id FROM reverse_criteria WHERE id=1 OR id=2 OR id=3 OR id=4 OR id=5 OR id=6 OR id=7 OR id=8 OR id=9",
+        "SELECT category,Sum(amount) AS total FROM reverse_criteria WHERE active=1 GROUP BY category HAVING Sum(amount)>25 OR Sum(amount)<13"
+    })assert(!nativeQueryDesignFromSql(db,unsupported));
+    const QString name="Native recovered criteria";
+    QTimer::singleShot(0,&window,[&]{
+        auto* editor=qobject_cast<QDialog*>(QApplication::activeModalWidget());assert(editor&&editor->objectName()=="native-query-designer");
+        editor->findChild<QLineEdit*>("native-query-name")->setText(name);auto* source=editor->findChild<QPlainTextEdit*>("native-query-sql");source->setPlainText(original);
+        const auto open=[&](bool modify){
+            QTimer::singleShot(0,editor,[&,modify]{
+                auto* dialog=qobject_cast<QDialog*>(QApplication::activeModalWidget());assert(dialog&&dialog->objectName()=="native-query-builder");
+                auto* grid=dialog->findChild<QTableWidget*>("native-query-builder-fields");assert(grid&&grid->rowCount()==4&&grid->columnCount()==7);
+                assert(grid->item(1,4)->text()=="IN ('A', 'D')"&&grid->item(1,5)->text()=="= 'B'"&&grid->item(2,6)->text()=="IS NULL");
+                if(modify)grid->item(3,5)->setText("= 0");
+                auto* apply=dialog->findChild<QPushButton*>("native-query-builder-apply");assert(apply&&apply->isEnabled());apply->click();
+            });editor->findChild<QPushButton*>("native-query-design")->click();
+        };
+        open(false);assert(source->toPlainText()==original);open(true);assert(source->toPlainText()!=original);
+        assert(compareSql(source->toPlainText(),"SELECT id,category FROM reverse_criteria WHERE (category IN ('A','D') AND amount BETWEEN 10 AND 20) OR (category='B' AND active=0) OR amount IS NULL ORDER BY id")==6);
+        editor->findChild<QPushButton*>("native-query-run")->click();auto* result=editor->findChild<QTableView*>();assert(result&&result->model()->rowCount()==6&&result->model()->index(2,0).data().toInt()==4);
+        editor->findChild<QPushButton*>("native-query-save")->click();
+    });action(window,"+ Abfrage")->trigger();
+    const auto revision=findNativeDocument(db,"query",name);assert(revision&&QJsonDocument::fromJson(revision->definition.toUtf8()).object().value("visual_query").toObject().value("design").toObject().value("groups").toInt()==3);
+    assert(window.deleteDatabaseObject(1,name).value("error").toInt()==0);
+    assert(sql.exec("SELECT count(*) FROM reverse_criteria")&&sql.next()&&sql.value(0).toInt()==7);sql.finish();assert(sql.exec("DROP TABLE reverse_criteria"));
+}
+
 void testNativeProjectGuiExtensions(MainWindow& window,QSqlDatabase db,const std::function<void(const char*)>& phase) {
     testNativeFocusedRequery(window,db);
     testNativeDataFieldFocus(window,db);
@@ -3593,6 +3644,7 @@ void testNativeProjectGuiExtensions(MainWindow& window,QSqlDatabase db,const std
     testNativeQueryReverse(window,db);phase("native SQL to visual query reverse");
     testNativeQueryJoinReverse(window,db);phase("native joined SQL to visual query reverse");
     testNativeQueryTotalsReverse(window,db);phase("native totals and saved-query source reverse");
+    testNativeQueryCriteriaReverse(window,db);phase("native alternative criteria reverse");
     testNativePhysicalDefaultKeys(window,db);
     testNativeActivePhysicalDefaultKeys(window,db);
     testNativeJoinedQueryDatasheet(window,db);phase("native joined query editable datasheet");

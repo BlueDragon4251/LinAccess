@@ -431,3 +431,24 @@ the same DAO error 3061 when no missing parameter values are supplied.
 Neither originating nor reconstructed executions differ in availability or
 result multiplicities. These three are not counted as working original
 query executions. No arbitrary SQL reverse-parsing parity is claimed.
+
+### Alternative criteria recovered from SQL
+
+An existing selection can also recover up to eight explicit OR groups of
+AND-connected literal predicates, including BETWEEN bounds and IN lists.
+A field may have a separate comparison in each alternative; empty cells
+remain empty. The reverse parser keeps AND/OR precedence and parenthesized
+groups, without distributing nested disjunctions or rewriting a repeated
+field within one conjunction. A subquery inside IN, nonliteral range
+bounds, and simultaneous alternative WHERE/HAVING clauses remain in SQL
+view rather than being approximated.
+
+The actual design test recovers three alternative groups, checks the
+literal lists, range and empty cells, retains the original unchanged SQL,
+changes one alternative and executes the saved query. Independent SQL
+checks also cover AND precedence, repeated fields in different alternatives
+and alternative aggregate criteria. Repeating the pinned original Kassa
+comparison still yields 34 recoverable queries, 31 identical typed row
+multisets (176,357 rows) and three matching missing-parameter errors, with
+no mismatch. This improvement expands the native design vocabulary but
+does not by itself increase the number of recoverable Kassa queries.
