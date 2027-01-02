@@ -10,6 +10,7 @@
 #include "native_report_grouping.hpp"
 #include "native_report_control_geometry.hpp"
 #include "native_report_combo_lookup.hpp"
+#include "native_conditional_reference.hpp"
 #include "vba_qt_value.hpp"
 #include "vba_runtime.hpp"
 #include "vba_expression.hpp"
@@ -1482,9 +1483,40 @@ bool AccessFormPreview::renderReport(QPrinter& printer) {
     }
     if(layout_.reportPrintLimitations.contains("PageBreak")&&(!pageBreakSupported||breakSections.isEmpty()))return controlFailure("ReportPageBreak: Diese Seitenumbruch-Steuerelemente werden noch nicht vollständig unterstützt.");
     // An opaque Access rule can affect font metrics, visibility or colour.
-    // Do not produce a seemingly complete PDF by silently dropping it.
-    if(std::any_of(layout_.controls.cbegin(),layout_.controls.cend(),[](const auto& control){return control.conditionalFormatSeen;}))
-        return controlFailure("ReportConditionalFormat: Originale bedingte Formatierung noch nicht vollständig ausgewertet.");
+    // Only a complete, exact design-reference and fixed detail textboxes
+    // with directly typed same-band numeric operands can be recorded.
+    struct ConditionalPaintRule {linaccess::NativeConditionalRule condition;int column;};
+    QMap<QString,std::vector<ConditionalPaintRule>> conditionalPaint;
+    if(std::any_of(layout_.controls.cbegin(),layout_.controls.cend(),[](const auto& control){return control.conditionalFormatSeen;})){
+        const auto failure=[&]{return controlFailure("ReportConditionalFormat: Originale bedingte Formatierung noch nicht vollständig ausgewertet.");};
+        const auto source=property("la_conditional_report_source").toByteArray();
+        const auto evidence=linaccess::nativeConditionalReferenceFromProject(db_,source,"report",formName_);
+        if(source.isEmpty()||!evidence||!evidence->complete()||detailPrint||detailFormat||groupPrint||groupFormat||pageBorder||
+           !growers.isEmpty()||!shrinkers.isEmpty()||!hideDupColumns.isEmpty()||layout_.sectionCanGrow.value("Section")||layout_.sectionCanShrink.value("Section"))return failure();
+        try {
+            for(const auto& item:layout_.controls){
+                if(!item.conditionalFormatSeen)continue;
+                const auto key=item.name.toCaseFolded();const auto rules=evidence->supported.constFind(key);
+                if(item.conditionalFormatInvalid||item.type!="TextBox"||item.section!="Section"||!item.visible||item.displayWhen==2||
+                   item.backStyle!=1||item.runningSum||!qobject_cast<QLineEdit*>(controls_.value(key).data())||rules==evidence->supported.cend()||rules->empty())return failure();
+                std::vector<ConditionalPaintRule> verified;
+                for(const auto& rule:*rules){
+                    if(rule.textComparison())return failure();
+                    const auto name=rule.type==1?QString::fromUtf8(rule.expressionControl).toCaseFolded():key;
+                    const auto reference=std::find_if(layout_.controls.cbegin(),layout_.controls.cend(),[&](const auto& c){return c.name.toCaseFolded()==name;});
+                    if(reference==layout_.controls.cend()||reference->type!="TextBox"||reference->section!="Section"||reference->runningSum)return failure();
+                    auto field=reference->controlSource.trimmed();
+                    if(field.startsWith('[')&&field.endsWith(']'))field=field.mid(1,field.size()-2);
+                    int column=-1;
+                    for(int i=0;i<dataColumns_.size();++i)if(dataColumns_[i].compare(field,Qt::CaseInsensitive)==0){if(column>=0)return failure();column=i;}
+                    if(column<0||!QSet<QString>{"INTEGER","INT","INTEGER1","INTEGER2","INTEGER4","CURRENCY_TICKS","DECIMAL_EXACT"}.contains(runningColumnTypes[column].toUpper()))return failure();
+                    (void)resolveOleColor(rule.style.foreColor);(void)resolveOleColor(rule.style.backColor);
+                    verified.push_back({rule,column});
+                }
+                conditionalPaint.insert(key,std::move(verified));
+            }
+        }catch(const std::exception&){return failure();}
+    }
     std::optional<int> explicitDetailHeight;
     const auto savedSource=property("la_access_source_report_printer");
     if(savedSource.metaType()==QMetaType::fromType<linaccess::AccessReportPrinterSelection>()) {
@@ -2105,6 +2137,29 @@ bool AccessFormPreview::renderReport(QPrinter& printer) {
                     originalFonts.insert(it.key(),widget->font());widget->setFont(it.value());
                 }
             }catch(const std::exception& error){return printFailure(QString::fromUtf8(error.what()));}
+        }
+        // A recorded band uses its own actual row, not the current screen
+        // text or previous group's style. Restore both font and palette
+        // after every band, including early-return failures.
+        QMap<QString,QPalette> originalConditionalPalettes;
+        const auto restoreConditionalPalette=qScopeGuard([&]{for(auto it=originalConditionalPalettes.cbegin();it!=originalConditionalPalettes.cend();++it)if(saved.value(it.key()).widget)saved.value(it.key()).widget->setPalette(it.value());});
+        if(band.section=="Section"&&!conditionalPaint.isEmpty()){
+            if(band.record<=0||band.record>recordRows_.size())return controlFailure("ReportConditionalFormat: Datensatz fehlt.");
+            try{
+                for(auto it=conditionalPaint.cbegin();it!=conditionalPaint.cend();++it){
+                    const auto definition=std::find_if(layout_.controls.cbegin(),layout_.controls.cend(),[&](const auto& c){return c.name.toCaseFolded()==it.key();});
+                    auto* widget=saved.value(it.key()).widget.data();
+                    if(definition==layout_.controls.cend()||!widget)return controlFailure("ReportConditionalFormat: Steuerelement fehlt.");
+                    for(const auto& rule:it.value())if(rule.condition.matches(linaccess::qtFieldValue(recordRows_[band.record-1].value(rule.column),runningColumnTypes[rule.column]))){
+                        originalFonts.insert(it.key(),widget->font());originalConditionalPalettes.insert(it.key(),widget->palette());
+                        auto effective=*definition;const auto& style=rule.condition.style;
+                        effective.font.weight=style.bold?700:400;effective.font.italic=style.italic;effective.font.underline=style.underline;
+                        effective.foreColor=style.foreColor;effective.backColor=style.backColor;
+                        applyControlFont(widget,effective);applyForeColor(widget,effective);applyControlBackground(widget,effective);
+                        break;
+                    }
+                }
+            }catch(const std::exception&){return controlFailure("ReportConditionalFormat: Regelwert nicht vollständig unterstützt.");}
         }
         const int offset=qRound(layout_.sectionOffsets.value(band.section)/15.0)+band.slice;
         const QRect fragment(0,offset,canvas->width(),band.height);

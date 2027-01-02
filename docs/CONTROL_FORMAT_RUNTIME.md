@@ -193,3 +193,18 @@ No original rule binary, imported design, record or reference is altered
 by applying styles. A synthetic exact-source integration fixture tests both
 the field-value and cross-control reference, record changes, Undo, re-open,
 and the byte-exact source guard. It is not a real Kassa reference export.
+
+### Referenced numeric detail rules in a fixed report
+
+The report output path still refuses opaque or incomplete conditional
+metadata. An exact imported report source with a complete matching design
+reference may use its supported numeric conditions on fixed visible
+detail textboxes, including bounded direct same-detail numeric control
+references. Each recorded detail uses its actual typed row; the first
+matching rule supplies the style and the original font and palette are
+restored before the next band. No growth/shrink, duplicate hiding,
+section events, page drawing, group-band conditions or unsupported
+control/operand types are accepted in this lane. The original source,
+reference, report data and existing output file remain unchanged on
+refusal. Synthetic PDF and color checks are not a real Kassa report
+reference or proof of its group settings.

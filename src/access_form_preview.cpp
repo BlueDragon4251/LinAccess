@@ -3341,6 +3341,11 @@ AccessFormPreview::AccessFormPreview(QString formName, const QByteArray& source,
             if(requestedFormView==3)throw linaccess::VbaRuntimeError(3251,"Referenced conditional rules require supported Form View");
         }
     }
+    if(!recordSourceOverride&&layout_.kind==linaccess::AccessDocumentKind::Report&&
+       std::any_of(layout_.controls.cbegin(),layout_.controls.cend(),[](const auto& c){return c.conditionalFormatSeen;})) {
+        if(linaccess::nativeConditionalReferenceFromProject(db_,source,"report",formName_))
+            setProperty("la_conditional_report_source",source);
+    }
     if (recordSourceOverride) layout_.recordSource=std::move(*recordSourceOverride);
     if(linkedSubform_) {
         if(!embedded || dataMode!=2 || layout_.kind!=linaccess::AccessDocumentKind::Form || layout_.recordSource.trimmed()!=linkedSubform_->childTable || recordParameters_ || layout_.nativeQueryUpdateOnly)throw linaccess::VbaRuntimeError(3251,"Invalid linked subform");
