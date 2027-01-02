@@ -142,6 +142,7 @@ private:
     std::shared_ptr<linaccess::NativeConditionalCollection> nativeConditionalCollection(const QString& name);
     void refreshConditionalFormats();
     linaccess::NativeConditionalStyle nativeConditionalBaseStyle(const QString& name) const;
+    linaccess::VbaValue nativeConditionalOperand(const QString& target,const linaccess::NativeConditionalRule& rule) const;
 
     void buildControls(QWidget* canvas);
     struct ReadOnlySortAnchor {QString field;qlonglong key{};};

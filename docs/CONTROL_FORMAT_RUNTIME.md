@@ -93,3 +93,27 @@ The regression uses typed Access VBA declarations to add overlapping
 conditions, exercises the actual form and colors/fonts on record changes
 and Undo, checks exact numeric boundary comparisons, and retains the
 original data and opaque-rule refusal.
+
+### Explicit same-form conditional expressions
+
+The Access 2003 Help also documents the Expression Is alternative:
+[conditional formatting on a control](https://documentation.help/MS-Office-Access-2003/acdecConditionalFormattingInTextBoxOrOtherControlOnForm.htm).
+The bounded `acExpression` lane now supports one explicitly bracketed,
+directly bound numeric textbox in the same single form, a comparison
+against an exact numeric literal, or a direct `IsNull([Control])` /
+`Not IsNull([Control])` test. The textbox being styled can be textual:
+the condition reads the other proven numeric control's accepted Value,
+not its display string. Named and omitted arguments follow the documented
+Add/Modify shape; Operator/Expression2 are ignored for acExpression.
+The original expression string and condition Type remain distinct from
+the validated comparison and operand.
+
+The style pass does not execute general expressions, callbacks, VBA
+functions, or dynamically resolve names; absent, nonnumeric or calculated
+references and compound expressions are refused. Failed Add/Modify
+retains the existing conditions and record. The native regression uses
+actual Access VBA, three database rows, numeric edits, Undo, overlapping
+conditions and nulls, and verifies the unchanged underlying text/number
+values. Original imported binary rules, design persistence, broader
+expressions, report/continuous/datasheet styles and Windows-specific
+readback are still outside this bounded implementation.

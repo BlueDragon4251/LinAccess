@@ -3826,6 +3826,107 @@ End Sub
     std::cout<<"Native numeric FormatConditions: VBA creation, first-match styles, navigation, Undo, limits and opaque-source refusal verified\n";
 }
 
+void testNativeConditionalExpressionRules() {
+    using namespace linaccess;
+    const NativeConditionalStyle style{false,true,false,255,16777215};
+    const auto expression=nativeConditionalExpression(VbaValue::string(" [Betrag netto] <= 120.5 "),style);
+    assert(expression.type==1&&expression.expressionControl=="Betrag netto"&&expression.first.asText()==" [Betrag netto] <= 120.5 ");
+    assert(expression.matches(decimalLiteral("120.5"))&&!expression.matches(decimalLiteral("120.5001"))&&!expression.matches(VbaValue{}));
+    const auto isNull=nativeConditionalExpression(VbaValue::string("IsNull ( [Amount] )"),style);
+    const auto notNull=nativeConditionalExpression(VbaValue::string("Not ISNULL([Amount])"),style);
+    assert(isNull.matches(VbaValue{})&&!isNull.matches(VbaValue::integer(0))&&!notNull.matches(VbaValue{})&&notNull.matches(VbaValue::integer(0)));
+    for(const std::string bad:{"Rnd() > 0","[Amount]+1 > 0","[Amount] <= [Limit]","[Amount] <= 120 Or True","IsNull([Amount]) Or True","Not [Amount] <= 3","[Amount] = 1,2","[A[B] = 1","[Amount] = 1e5"}){
+        int error=0;try{(void)nativeConditionalExpression(VbaValue::string(bad),style);}catch(const VbaRuntimeError& failure){error=failure.number;}assert(error==3251);
+    }
+    auto db=QSqlDatabase::addDatabase("QSQLITE","native-conditional-expressions");db.setDatabaseName(":memory:");assert(db.open());
+    QSqlQuery query(db);assert(query.exec("CREATE TABLE ExpressionRows(ID INTEGER4 PRIMARY KEY, Amount INTEGER4, Note TEXT)"));
+    assert(query.exec("INSERT INTO ExpressionRows VALUES(1,110,'alpha'),(2,220,'beta'),(3,NULL,'gamma')"));query.finish();
+    const QByteArray source=R"FORM(Begin Form
+RecordSource ="ExpressionRows"
+DefaultView =0
+ViewsAllowed =1
+Width =5000
+AllowAdditions =0
+Begin Section
+Height =1500
+Begin TextBox
+Name ="Amount"
+ControlSource ="Amount"
+Width =1600
+Height =300
+End
+Begin TextBox
+Name ="Note"
+ControlSource ="Note"
+FontWeight =400
+ForeColor =0
+BackColor =16777215
+Top =400
+Width =2600
+Height =300
+End
+Begin TextBox
+Name ="KeyID"
+ControlSource ="ID"
+Top =800
+Width =2000
+Height =300
+End
+End
+End
+)FORM";
+    const QByteArray code=R"VBA(
+Public Sub InstallExpressions()
+Dim rules As Access.FormatConditions
+Dim condition As Access.FormatCondition
+Set rules = Me.Note.FormatConditions
+Set condition = rules.Add(Type:=acExpression, Expression1:="[Amount] <= 120")
+condition.ForeColor = 255
+condition.FontBold = True
+Set condition = rules.Add(acExpression, , "IsNull([Amount])")
+condition.BackColor = 65535
+End Sub
+)VBA";
+    AccessFormPreview preview("Native conditional referenced values",source,code,db);preview.show();QApplication::processEvents();
+    auto root=makePreviewFormObject(preview);
+    auto noteControl=root->objectMember("Note",{}).object;
+    auto* note=preview.findChild<QLineEdit*>("access-control-Note");
+    auto* selector=preview.findChild<QComboBox*>("access-record-selector");assert(note&&selector);
+    std::vector<VbaValue> none;const auto install=preview.executeProcedure("InstallExpressions",none);
+    if(install.status!=VbaExecutionStatus::Completed)std::cerr<<"Conditional expression VBA error "<<install.errorNumber<<" line "<<install.line<<'\n';
+    assert(install.status==VbaExecutionStatus::Completed);
+    auto rules=noteControl->objectMember("FormatConditions",{}).object;assert(rules&&rules->member("Count",{}).asNumber()==2);
+    const QColor black(0,0,0),white(255,255,255),red(255,0,0),yellow(255,255,0);
+    const auto appearance=[&](QColor foreground,QColor background,bool bold,const QString& value){
+        assert(note->palette().color(QPalette::Active,QPalette::Text)==foreground&&note->palette().color(QPalette::Active,QPalette::Base)==background);
+        assert(note->font().bold()==bold&&note->property("la_conditional_error").toInt()==0&&note->text()==value);
+    };
+    const auto record=[&](int row){selector->setCurrentIndex(row+1);QApplication::processEvents();assert(root->item("KeyID").asNumber()==row+1&&!preview.hasUnsavedChanges());};
+    appearance(red,white,true,"alpha");
+    record(1);appearance(black,white,false,"beta");
+    root->assignItem("Amount",VbaValue::longInteger(115));assert(preview.hasUnsavedChanges());appearance(red,white,true,"beta");
+    root->member("Undo",{});assert(!preview.hasUnsavedChanges()&&root->item("Amount").asNumber()==220);appearance(black,white,false,"beta");
+    record(2);appearance(black,yellow,false,"gamma");
+    auto first=rules->objectMember("Item",{VbaValue::integer(0)}).object;
+    assert(first->member("Type",{}).asNumber()==1&&first->member("Expression1",{}).asText()=="[Amount] <= 120"&&first->member("Expression2",{}).kind==VbaValue::Kind::Null);
+    int failure=0;try{(void)first->member("Operator",{});}catch(const VbaRuntimeError& e){failure=e.number;}assert(failure==3251);
+    const auto addInvalid=[&](std::string value,int expected){
+        int error=0;try{(void)rules->member("Add",{VbaValue::integer(1),VbaValue::missing(),VbaValue::string(std::move(value))});}catch(const VbaRuntimeError& e){error=e.number;}
+        assert(error==expected&&rules->member("Count",{}).asNumber()==2);
+    };
+    addInvalid("[Missing] = 1",2465);addInvalid("[Note] = 1",3251);addInvalid("[Amount]+1 > 0",3251);
+    failure=0;try{(void)rules->member("Add",{VbaValue::integer(0),VbaValue::integer(2),VbaValue::integer(1)});}catch(const VbaRuntimeError& e){failure=e.number;}assert(failure==3251&&rules->member("Count",{}).asNumber()==2);
+    failure=0;try{first->member("Modify",{VbaValue::integer(1),VbaValue::missing(),VbaValue::string("[Missing] = 1")});}catch(const VbaRuntimeError& e){failure=e.number;}assert(failure==2465&&first->member("Expression1",{}).asText()=="[Amount] <= 120");
+    first->member("Modify",{VbaValue::integer(1),VbaValue::integer(99),VbaValue::string("[KeyID] >= 2"),VbaValue::string("ignored")});
+    // First match wins, even when the second IsNull condition is also true.
+    appearance(red,white,true,"gamma");
+    record(0);appearance(black,white,false,"alpha");
+    rules->member("Delete",{});assert(rules->member("Count",{}).asNumber()==0);
+    assert(query.exec("SELECT Amount,Note FROM ExpressionRows ORDER BY ID")&&query.next()&&query.value(0).toInt()==110&&query.value(1).toString()=="alpha"&&query.next()&&query.value(0).toInt()==220&&query.value(1).toString()=="beta"&&query.next()&&query.value(0).isNull()&&query.value(1).toString()=="gamma"&&!query.next());query.finish();
+    assert(preview.close());
+    std::cout<<"Native conditional expressions: named and omitted arguments, cross-control formatting, IsNull, first-match and guarded mutations verified\n";
+}
+
 void testStandaloneCheckboxTripleState() {
     using namespace linaccess;
     // Use nullable integer fields, not an assertion that Jet Boolean storage
@@ -4038,6 +4139,7 @@ void testFormObjects() {
     testNativeRequiredDigitMasks();
     testNativeControlTips();
     testNativeConditionalFieldValueRules();
+    testNativeConditionalExpressionRules();
     testNativeWindowChrome();
     testNativeNullControlFormat();
     testNativeFormDatasheetMetadata();

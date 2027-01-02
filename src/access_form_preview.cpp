@@ -4054,15 +4054,28 @@ std::shared_ptr<linaccess::NativeConditionalCollection> AccessFormPreview::nativ
     if(!widget||found==layout_.controls.cend())throw VbaRuntimeError(2465,"Conditional control unavailable");
     if(layout_.kind!=AccessDocumentKind::Form||layout_.defaultView!=0||openingFormView_!=0||layout_.viewsAllowed!=1||
        closed_||closing_||!dataSourceAvailable_||found->type!="TextBox"||!qobject_cast<QLineEdit*>(widget)||
-       found->conditionalFormatSeen||found->backStyle!=1||found->controlSource.isEmpty()||found->controlSource.startsWith('='))
-        throw VbaRuntimeError(3251,"Conditional formatting requires a supported single-form numeric textbox without opaque source rules");
-    const auto type=widget->property("la_sql_type").toString().toUpper();
-    if(!QSet<QString>{"INTEGER","INT","INTEGER1","INTEGER2","INTEGER4","CURRENCY_TICKS","DECIMAL_EXACT"}.contains(type))
-        throw VbaRuntimeError(3251,"Conditional formatting requires exact numeric data");
+       found->conditionalFormatSeen||found->backStyle!=1)
+        throw VbaRuntimeError(3251,"Conditional formatting requires a supported single-form textbox without opaque source rules");
     if(auto* store=conditionalStore(false))if(auto existing=store->collections.value(key))return existing;
     auto collection=std::make_shared<NativeConditionalCollection>();collection->original=nativeConditionalBaseStyle(name);
     (void)resolveOleColor(collection->original.foreColor);(void)resolveOleColor(collection->original.backColor);
     conditionalStore(true)->collections.insert(key,collection);return collection;
+}
+linaccess::VbaValue AccessFormPreview::nativeConditionalOperand(const QString& target,const linaccess::NativeConditionalRule& rule) const {
+    using namespace linaccess;
+    // acFieldValue uses the target; acExpression can reference a different
+    // directly bound textbox in this same form. Never resolve a free-form
+    // expression or call a calculated/VBA control during a style pass.
+    const auto name=rule.type==1?QString::fromUtf8(rule.expressionControl):target;
+    const auto key=name.toCaseFolded();const auto* widget=controls_.value(key).data();
+    const auto found=std::find_if(layout_.controls.cbegin(),layout_.controls.cend(),[&](const auto& item){return item.name.toCaseFolded()==key;});
+    if(!widget||found==layout_.controls.cend())throw VbaRuntimeError(2465,"Conditional numeric reference unavailable");
+    if(found->type!="TextBox"||!qobject_cast<const QLineEdit*>(widget)||found->controlSource.trimmed().startsWith('=')||
+       columnIndex(found->controlSource,dataColumns_)<0)throw VbaRuntimeError(3251,"Conditional reference requires a directly bound numeric textbox");
+    const auto type=widget->property("la_sql_type").toString().toUpper();
+    if(!QSet<QString>{"INTEGER","INT","INTEGER1","INTEGER2","INTEGER4","CURRENCY_TICKS","DECIMAL_EXACT"}.contains(type))
+        throw VbaRuntimeError(3251,"Conditional reference requires exact numeric data");
+    return getFieldValue(key.toUtf8().toStdString());
 }
 void AccessFormPreview::refreshConditionalFormats() {
     using namespace linaccess;
@@ -4074,7 +4087,7 @@ void AccessFormPreview::refreshConditionalFormats() {
         if(!widget||found==layout_.controls.cend()||(at.value()->rules.empty()&&!at.value()->applied))continue;
         auto style=nativeConditionalBaseStyle(key);widget->setProperty("la_conditional_error",0);bool matched=false;
         try{
-            if(const auto* rule=at.value()->firstMatch(getFieldValue(key.toUtf8().toStdString()))){style=rule->style;matched=true;}
+            if(const auto* rule=at.value()->firstMatch([&](const NativeConditionalRule& candidate){return nativeConditionalOperand(key,candidate);})){style=rule->style;matched=true;}
         }catch(const VbaRuntimeError& error){widget->setProperty("la_conditional_error",error.number);}
         auto effective=*found;
         if(matched){effective.font.weight=style.bold?700:400;effective.font.italic=style.italic;effective.font.underline=style.underline;}

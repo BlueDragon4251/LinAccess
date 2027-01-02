@@ -239,10 +239,13 @@ int conditionalLong(const linaccess::VbaValue& value) {
 }
 linaccess::NativeConditionalRule conditionalRuleArguments(const std::vector<linaccess::VbaValue>& args,linaccess::NativeConditionalStyle style) {
     using namespace linaccess;
-    if(args.size()<3||args.size()>4)throw VbaRuntimeError(450,"Add/Modify requires Type, Operator and Expression1");
-    if(conditionalLong(args[0])!=0)throw VbaRuntimeError(3251,"Only acFieldValue conditional formatting is currently supported");
-    const auto op=conditionalLong(args[1]);
-    return nativeConditionalRule(op,args[2],args.size()==4&&args[3].kind!=VbaValue::Kind::Missing?std::optional<VbaValue>(args[3]):std::nullopt,style);
+    if(args.size()<3||args.size()>4||args[2].kind==VbaValue::Kind::Missing)throw VbaRuntimeError(450,"Add/Modify requires Type and Expression1");
+    const auto type=conditionalLong(args[0]);
+    if(type==1)return nativeConditionalExpression(args[2],style); // Operator/Expression2 are ignored.
+    if(type!=0)throw VbaRuntimeError(3251,"Conditional format type is not supported");
+    const auto op=args[1].kind==VbaValue::Kind::Missing?0:conditionalLong(args[1]);
+    const bool two=op==0||op==1;
+    return nativeConditionalRule(op,args[2],two&&args.size()==4&&args[3].kind!=VbaValue::Kind::Missing?std::optional<VbaValue>(args[3]):std::nullopt,style);
 }
 }
 class PreviewFormatConditionObject final:public linaccess::VbaObject,private PreviewObjectBase {
@@ -252,17 +255,20 @@ public:
         :PreviewObjectBase(preview),name_(std::move(name)),rule_(std::move(rule)){}
     bool isNativeType(std::string_view type) const override{return type=="access.formatcondition";}
     std::optional<linaccess::VbaArgumentSignature> argumentSignature(std::string_view name) const override {
-        if(text(name).compare("Modify",Qt::CaseInsensitive)==0)return linaccess::VbaArgumentSignature{{"Type","Operator","Expression1","Expression2"},3};
+        if(text(name).compare("Modify",Qt::CaseInsensitive)==0)return linaccess::VbaArgumentSignature{{"Type","Operator","Expression1","Expression2"},1};
         return {};
     }
     Value member(std::string_view name,const std::vector<Value>& args) override {
         using namespace linaccess;
         auto& preview=checked();auto owner=collection();const auto key=text(name).toCaseFolded();
-        if(key=="modify"){auto next=conditionalRuleArguments(args,rule_->style);next.object=rule_->object;*rule_=std::move(next);preview.refreshConditionalFormats();return {};}
+        if(key=="modify"){auto next=conditionalRuleArguments(args,rule_->style);(void)next.matches(preview.nativeConditionalOperand(name_,next));next.object=rule_->object;*rule_=std::move(next);preview.refreshConditionalFormats();return {};}
         if(key=="delete"){if(!args.empty())throw VbaRuntimeError(450,"Delete takes no arguments");auto& items=owner->rules;items.erase(std::find(items.begin(),items.end(),rule_));preview.refreshConditionalFormats();return {};}
         if(!args.empty())throw VbaRuntimeError(450,"FormatCondition property takes no arguments");
-        if(key=="type")return Value::longInteger(0);
-        if(key=="operator")return Value::longInteger(rule_->op);
+        if(key=="type")return Value::longInteger(rule_->type);
+        if(key=="operator"){
+            if(rule_->type!=0)throw VbaRuntimeError(3251,"The operator of an expression condition is not used");
+            return Value::longInteger(rule_->op);
+        }
         if(key=="expression1")return rule_->first;
         if(key=="expression2")return rule_->second;
         if(key=="fontbold")return Value::logical(rule_->style.bold);
@@ -301,7 +307,7 @@ public:
     bool isNativeType(std::string_view type) const override{return type=="access.formatconditions";}
     std::optional<linaccess::VbaArgumentSignature> argumentSignature(std::string_view name) const override {
         const auto key=text(name).toCaseFolded();
-        if(key=="add")return linaccess::VbaArgumentSignature{{"Type","Operator","Expression1","Expression2"},3};
+        if(key=="add")return linaccess::VbaArgumentSignature{{"Type","Operator","Expression1","Expression2"},1};
         if(key=="item")return linaccess::VbaArgumentSignature{{"Index"},1};
         return {};
     }
@@ -321,6 +327,7 @@ public:
         if(key=="add"){
             if(owner->rules.size()>=3)throw VbaRuntimeError(3251,"Access 2003 conditional format limit is three");
             auto rule=std::make_shared<NativeConditionalRule>(conditionalRuleArguments(args,preview.nativeConditionalBaseStyle(name_)));
+            (void)rule->matches(preview.nativeConditionalOperand(name_,*rule));
             owner->rules.push_back(rule);preview.refreshConditionalFormats();return reference(rule);
         }
         if(key=="delete"){if(!args.empty())throw VbaRuntimeError(450,"Delete takes no arguments");owner->rules.clear();preview.refreshConditionalFormats();return {};}
