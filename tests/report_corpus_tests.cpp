@@ -1,3 +1,4 @@
+#include "native_report_grouping.hpp"
 #include <QCheckBox>
 #include <QPrintPreviewWidget>
 #include "native_report_printer.hpp"
@@ -3315,13 +3316,24 @@ void verifyOriginalParkingRebind(QSqlDatabase db,const QDir& directory,const QJs
 
 void verifyOriginalReportPrinterSelection(const QDir& directory,const QJsonArray& objects) {
     using namespace linaccess;using Kind=AccessReportPrinterKind;
-    int defaults=0,named=0;
+    int defaults=0,named=0,sortOnlyReports=0;
     for(const auto& item:objects) {
         const auto artifact=item.toObject();if(artifact["kind"].toString()!="report")continue;
         QFile input(directory.filePath(artifact["file"].toString()));assert(input.open(QIODevice::ReadOnly));
         const auto bytes=input.readAll();assert(QCryptographicHash::hash(bytes,QCryptographicHash::Sha256).toHex()==artifact["sha256"].toString().toLatin1().toLower());
         const auto result=parseAccessReportPrinterSelection(decodeVbaSource(bytes));
         const auto name=artifact["name"].toString();const bool bon=name=="Druck ltzte Re Bon"||name=="DruckBonReSearch";
+        if(name=="Kassenbericht"||name=="Tagesbericht"||name=="Tagesberichte alle Tage gruppiert"){
+            const auto layout=parseAccessFormLayout(decodeVbaSource(bytes));assert(layout.reportGroups.size()==6&&layout.reportGroupSections.size()==6);
+            const QStringList sortFields{"Jahr","Monat","Tag"};
+            for(int i=0;i<6;++i){
+                assert(nativeReportSortOnlyLevel(layout,i)==(i<3));
+                if(i<3){const auto& group=layout.reportGroups[i];assert(group.controlSource==sortFields[i]&&group.sortOrder==true&&!group.groupOn&&!group.groupInterval&&!group.keepTogether);}
+            }
+            for(const auto& band:layout.reportGroupSections)assert(band.levelProven&&band.level>=3&&band.level<=5);
+            ++sortOnlyReports;
+        }
+
         assert(result.kind==(bon?Kind::Named:Kind::Default));
         assert(result.legacyDriverSettings&&result.legacyPageSettings&&result.prtMip&&result.publicDevMode);
         const auto& mip=*result.prtMip;const auto& mode=*result.publicDevMode;
@@ -3334,7 +3346,8 @@ void verifyOriginalReportPrinterSelection(const QDir& directory,const QJsonArray
             ++defaults;assert(result.device.isEmpty()&&mip.defaultSize&&mode.paperSize==9&&accessReportPortablePaperSize(mode)==QSize(2100,2970));
         }
     }
-    assert(defaults==7&&named==2);
+    assert(defaults==7&&named==2&&sortOnlyReports==3);
+    std::cout<<"Original day reports: nine proven sort-only levels, nine actual grouped levels still require original group metadata\n";
     std::cout<<"Original report printer selection/page metadata: seven default A4 targets, two named receipts with unknown medium; no printer names emitted\n";
 }
 

@@ -350,8 +350,68 @@ End
     QLocale::setDefault(previous);
 }
 
+void testSortOnlyReportSource() {
+    using namespace linaccess;
+    QTemporaryDir output;assert(output.isValid());auto db=QSqlDatabase::addDatabase("QSQLITE","native-sort-only-report");db.setDatabaseName(":memory:");assert(db.open());
+    QSqlQuery query(db);assert(query.exec("CREATE TABLE native_sort_only(id INTEGER PRIMARY KEY,region TEXT,rank INTEGER4,marker TEXT)"));
+    assert(query.exec("INSERT INTO native_sort_only VALUES(1,'A',2,'A_TWO'),(2,'B',2,'B_TWO_FIRST'),(3,'B',1,'B_ONE'),(4,'A',1,'A_ONE'),(5,'B',2,'B_TWO_SECOND')"));query.finish();
+    const QByteArray source=R"REPORT(Begin Report
+RecordSource ="SELECT id,region,rank,marker FROM native_sort_only ORDER BY id"
+Width =5000
+Begin BreakLevel
+ControlSource ="region"
+SortOrder =NotDefault
+End
+Begin BreakLevel
+ControlSource ="rank"
+SortOrder =0
+End
+Begin Section
+Name ="DetailSection"
+Height =400
+Begin TextBox
+Name ="MarkerText"
+ControlSource ="marker"
+Width =4900
+Height =300
+End
+End
+End
+)REPORT";
+    const auto layout=parseAccessFormLayout(QString::fromUtf8(source));
+    assert(layout.reportGroups.size()==2&&layout.reportGroupSections.isEmpty()&&nativeReportSortOnlyLevel(layout,0)&&nativeReportSortOnlyLevel(layout,1));
+    for(const auto& level:layout.reportGroups)assert(!level.groupHeader&&!level.groupFooter&&!level.groupOn&&!level.groupInterval&&!level.keepTogether);
+    const auto data=executeAccessQueryPlan(db,compileAccessQuery("SELECT id,region,rank,marker FROM native_sort_only ORDER BY id"),{});
+    const auto plan=nativeReportGrouping(layout,data.columns,data.types,data.rows,data.columnTypes);
+    assert(plan&&plan->order==QVector<int>({2,1,4,3,0})&&plan->levels.size()==2);
+    for(const auto& level:plan->levels)assert(level.header.isEmpty()&&level.footer.isEmpty()&&level.groupOn==0&&level.groupInterval==1&&level.keepTogether==0);
+    AccessFormPreview report("Sort-only imported report",source,{},db);
+    const auto target=output.filePath("sort-only.pdf");assert(report.hasDataSource()&&report.exportReportPdf(target));
+    auto root=makePreviewFormObject(report);auto group=root->member("GroupLevel",{VbaValue::integer(0)}).object;
+    assert(group->member("SortOrder",{}).truthy());int absent=0;try{(void)group->member("GroupOn",{});}catch(const VbaRuntimeError& error){absent=error.number;}assert(absent==3251);
+    const auto tool=QStandardPaths::findExecutable("pdftotext");
+    if(!tool.isEmpty()){
+        QProcess reader;reader.start(tool,{"-layout",target,"-"});assert(reader.waitForFinished(10000)&&reader.exitCode()==0);
+        const auto text=QString::fromUtf8(reader.readAllStandardOutput());qsizetype previous=-1;
+        for(const auto* marker:{"B_ONE","B_TWO_FIRST","B_TWO_SECOND","A_ONE","A_TWO"}){const auto position=text.indexOf(marker);assert(position>previous);previous=position;}
+    }
+    assert(report.close());QFile previous(target);assert(previous.open(QIODevice::ReadOnly));const auto pdf=previous.readAll();previous.close();assert(!pdf.isEmpty());
+    QList<QByteArray> unsupported;
+    auto noSort=source;noSort.replace("SortOrder =NotDefault\n","");unsupported.append(noSort);
+    auto interval=source;interval.replace("SortOrder =NotDefault\n","SortOrder =NotDefault\nGroupInterval =2\n");unsupported.append(interval);
+    auto header=source;header.replace("SortOrder =NotDefault\n","SortOrder =NotDefault\nGroupHeader =-1\n");unsupported.append(header);
+    auto unproven=source;unproven.replace("Begin Section\n","Begin BreakHeader\nName =\"UnknownBand\"\nHeight =100\nEnd\nBegin Section\n");unsupported.append(unproven);
+    for(const auto& invalid:unsupported){
+        AccessFormPreview rejected("Unsupported partial group",invalid,{},db);assert(rejected.hasDataSource()&&!rejected.exportReportPdf(target));
+        QFile protectedOutput(target);assert(protectedOutput.open(QIODevice::ReadOnly)&&protectedOutput.readAll()==pdf);protectedOutput.close();assert(rejected.close());
+    }
+    assert(query.exec("SELECT id FROM native_sort_only ORDER BY id"));for(int id=1;id<=5;++id)assert(query.next()&&query.value(0).toInt()==id);assert(!query.next());query.finish();db.close();
+    std::cout<<"Sort-only original metadata: native PDF ordering, absent runtime properties and guarded ambiguity verified\n";
+}
+
 void testReportEvents() {
     testImportedReportPageGeometry();
+    testSortOnlyReportSource();
     testDirectPrintOutTarget();
     testOpenReport();
     auto db = QSqlDatabase::addDatabase("QSQLITE","report-event-tests");

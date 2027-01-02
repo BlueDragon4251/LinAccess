@@ -105,3 +105,27 @@ details. Negative values, approximate Single/Double values, and unproven
 types are therefore not treated as verified Access-compatible ranges.
 Original Access output and grouping-origin parity remain open. Failed output
 does not overwrite an existing PDF.
+
+## Proven imported sort-only levels
+
+When a report has an explicit SortOrder on a field and no group header or
+footer at that level, and every existing group band has an explicit valid
+level association, the renderer can use that field as a raw sort key.
+Access 2003 requires a group header or footer before nondefault
+[GroupOn](https://learn.microsoft.com/en-us/previous-versions/office/developer/office-2003/aa195916(v=office.11)),
+[GroupInterval](https://learn.microsoft.com/en-us/previous-versions/office/developer/office-2003/aa195914(v=office.11))
+or group [KeepTogether](https://learn.microsoft.com/en-us/previous-versions/office/developer/office-2003/aa196190(v=office.11))
+settings can be assigned. Missing group settings are therefore not needed
+to render the proven sort-only level. Contradictory explicit settings,
+unproven band associations and missing SortOrder remain refused. The
+imported metadata is not populated or altered; missing GroupLevel VBA
+properties still raise the existing explicit unavailable error.
+
+The actual report PDF test verifies two imported sort levels with
+descending and ascending raw keys, stable ties, physical source rows
+unchanged, unavailable source metadata still unavailable to VBA, and
+refusal of ambiguous partial groups without replacing the earlier PDF.
+The exact three original day reports each have three proven sort-only
+levels (Jahr, Monat, Tag) with explicit descending order and no group band.
+Their three actual grouped levels still lack required original evidence;
+this is not a successful output of the original reports.

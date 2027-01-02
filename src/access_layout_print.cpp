@@ -658,8 +658,10 @@ bool closedReportProcedures(const QString& module,const QStringList& printHandle
 
 QString missingReportGroupSettings(const linaccess::AccessFormLayout& layout) {
     QStringList names;
-    for(const auto& group:layout.reportGroups) {
-        if(group.controlSource.value_or(QString{}).trimmed().isEmpty()) continue;
+    for(int index=0;index<layout.reportGroups.size();++index) {
+        const auto& group=layout.reportGroups[index];
+        if(group.controlSource.value_or(QString{}).trimmed().isEmpty())continue;
+        if(linaccess::nativeReportSortOnlyLevel(layout,index))continue;
         if(!group.sortOrder) names.append("SortOrder");
         if(!group.groupOn) names.append("GroupOn");
         if(!group.groupInterval) names.append("GroupInterval");

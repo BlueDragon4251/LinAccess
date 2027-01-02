@@ -86,24 +86,43 @@ inline VbaValue nativeReportGroupKey(const VbaValue& value,int mode,int interval
     default:throw VbaRuntimeError(3251,"Unsupported report grouping mode");
     }
 }
+// An explicit sorting level with no band can use its raw field key.
+// Access 2003's sorting/grouping properties require a header or footer
+// to set non-default GroupOn, GroupInterval or KeepTogether. Where no
+// band exists and every other band has a proven level link, these are
+// operational sort settings, not recovered source property values.
+inline bool nativeReportSortOnlyLevel(const AccessFormLayout& layout,int index) {
+    if(index<0||index>=layout.reportGroups.size())return false;
+    const auto& group=layout.reportGroups[index];
+    if(!group.controlSource||group.controlSource->trimmed().isEmpty()||!group.sortOrder||
+       group.groupHeader.value_or(false)||group.groupFooter.value_or(false)||
+       (group.groupOn&&*group.groupOn!=0)||(group.groupInterval&&*group.groupInterval!=1)||(group.keepTogether&&*group.keepTogether!=0))return false;
+    for(const auto& band:layout.reportGroupSections)if(!band.levelProven||band.level==index||band.level<0||band.level>=layout.reportGroups.size())return false;
+    return true;
+}
 inline std::optional<NativeReportGroupPlan> nativeReportGrouping(const AccessFormLayout& layout,const QStringList& columns,
     const QMap<QString,QString>& types,const QVector<QVariantList>& rows,const QVector<QString>& columnTypes={}) {
     NativeReportGroupPlan plan;bool inactive=false;QSet<QString> sections;
     for(int index=0;index<layout.reportGroups.size();++index) {
         const auto& source=layout.reportGroups[index];const auto expression=source.controlSource.value_or(QString()).trimmed();
         if(expression.isEmpty()) {if(source.groupHeader.value_or(false) || source.groupFooter.value_or(false)) return {};inactive=true;continue;}
-        // No missing source properties are replaced with guessed Access defaults.
-        if(inactive || !source.sortOrder || !source.groupHeader || !source.groupFooter || !source.groupOn || !source.groupInterval || !source.keepTogether
-            || *source.keepTogether<0 || *source.keepTogether>2) return {};
+        // The narrow sort-only case needs no grouping interval or
+        // pagination property. All real grouped bands still require
+        // complete source evidence. Do not modify imported metadata.
+        const bool sortOnly=nativeReportSortOnlyLevel(layout,index);
+        if(inactive||!source.sortOrder||(!sortOnly&&(!source.groupHeader||!source.groupFooter||!source.groupOn||!source.groupInterval||!source.keepTogether)))return {};
+        const bool header=source.groupHeader.value_or(false),footer=source.groupFooter.value_or(false);
+        const int groupOn=source.groupOn.value_or(0),groupInterval=source.groupInterval.value_or(1),keepTogether=source.keepTogether.value_or(0);
+        if(keepTogether<0||keepTogether>2)return {};
         auto field=expression;if(field.startsWith('[') && field.endsWith(']')) {field=field.mid(1,field.size()-2);field.replace("]]","]");}
         int column=-1;for(int i=0;i<columns.size();++i) if(columns[i].compare(field,Qt::CaseInsensitive)==0) {if(column>=0) return {};column=i;}
         if(column<0) return {};
         // The runtime type map intentionally carries only special conversion
         // types; prepared per-position metadata also proves ordinary Text.
         const auto type=columnTypes.value(column,types.value(columns[column].toCaseFolded())).toUpper();if(type=="BLOB" || type.contains("BINARY")) return {};
-        if(!nativeReportGroupModeSupported(type,*source.groupOn,*source.groupInterval,layout.reportDateGrouping) ||
-            ((*source.groupOn || *source.keepTogether) && !*source.groupHeader && !*source.groupFooter)) return {};
-        NativeReportGroupPlan::Level level{column,*source.sortOrder,{},{},false,*source.groupOn,*source.groupInterval,*source.keepTogether};
+        if(!nativeReportGroupModeSupported(type,groupOn,groupInterval,layout.reportDateGrouping) ||
+            ((groupOn||keepTogether)&&!header&&!footer))return {};
+        NativeReportGroupPlan::Level level{column,*source.sortOrder,{},{},false,groupOn,groupInterval,keepTogether};
         for(const auto& band:layout.reportGroupSections) if(band.level==index) {
             if(!band.levelProven) return {};
             auto& target=band.header ? level.header : level.footer;
@@ -119,7 +138,7 @@ inline std::optional<NativeReportGroupPlan> nativeReportGrouping(const AccessFor
             }
             target=band.section;sections.insert(band.section);
         }
-        if(*source.groupHeader!=!level.header.isEmpty() || *source.groupFooter!=!level.footer.isEmpty()) return {};
+        if(header!=!level.header.isEmpty()||footer!=!level.footer.isEmpty())return {};
         plan.levels.append(level);
     }
     if(sections.size()!=layout.reportGroupSections.size()) return {};
