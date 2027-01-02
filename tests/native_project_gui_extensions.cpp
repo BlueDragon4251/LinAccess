@@ -3456,6 +3456,70 @@ void testNativeQueryReverse(MainWindow& window,QSqlDatabase db) {
     assert(sql.exec("SELECT count(*) FROM [manual source]")&&sql.next()&&sql.value(0).toInt()==5);sql.finish();assert(sql.exec("DROP TABLE [manual source]"));sql.finish();
 }
 
+void testNativeQueryJoinReverse(MainWindow& window,QSqlDatabase db) {
+    using namespace linaccess;
+    QSqlQuery sql(db);assert(sql.exec("CREATE TABLE reverse_parent(id INTEGER PRIMARY KEY, code TEXT, label TEXT)"));
+    assert(sql.exec("CREATE TABLE reverse_child(owner INTEGER, code TEXT, marker TEXT)"));
+    assert(sql.exec("CREATE TABLE reverse_extra(owner INTEGER, flag TEXT)"));
+    assert(sql.exec("INSERT INTO reverse_parent VALUES(1,'A','one'),(2,'B','two'),(3,'C','three')"));
+    assert(sql.exec("INSERT INTO reverse_child VALUES(1,'A','child_one'),(1,'B','mismatch'),(2,'B','child_two'),(4,'D','orphan')"));
+    assert(sql.exec("INSERT INTO reverse_extra VALUES(1,'flag_one')"));sql.finish();
+    const auto compareSql=[&](const QString& candidate,const QString& reference){
+        QSqlQuery actual(db),expected(db);assert(actual.exec(compileAccessQuery(candidate).sql)&&expected.exec(reference));int count=0;
+        while(expected.next()){assert(actual.next());for(int i=0;i<expected.record().count();++i)assert(actual.value(i)==expected.value(i));++count;}
+        assert(!actual.next());return count;
+    };
+    const QString nested="SELECT [reverse_parent].[id], [c].[marker], [e].[flag] FROM ([reverse_parent] LEFT JOIN [reverse_child] AS [c] ON (([reverse_parent].[id]=[c].[owner]) AND ([c].[code]=[reverse_parent].[code]))) LEFT JOIN [reverse_extra] AS [e] ON [c].[owner]=[e].[owner] ORDER BY [reverse_parent].[id];";
+    const QString reference="SELECT p.id,c.marker,e.flag FROM reverse_parent AS p LEFT JOIN reverse_child AS c ON p.id=c.owner AND p.code=c.code LEFT JOIN reverse_extra AS e ON c.owner=e.owner ORDER BY p.id";
+    const auto nestedDesign=nativeQueryDesignFromSql(db,nested);assert(nestedDesign&&compareSql(nestedDesign->sql,reference)==3);
+    const auto joins=nestedDesign->state.value("joins").toArray();assert(joins.size()==2);
+    const auto first=joins[0].toObject(),second=joins[1].toObject();assert(first.value("kind").toString()=="LEFT"&&first.value("alias").toString()=="c"&&first.value("conditions").toArray().size()==2&&second.value("alias").toString()=="e");
+    assert(first.value("conditions").toArray()[1].toObject().value("left_table").toString()=="reverse_parent");
+    const auto inner=nativeQueryDesignFromSql(db,"SELECT reverse_parent.id,reverse_child.marker FROM reverse_parent INNER JOIN reverse_child ON reverse_parent.id=reverse_child.owner AND reverse_parent.code=reverse_child.code ORDER BY reverse_parent.id");
+    assert(inner&&compareSql(inner->sql,"SELECT p.id,c.marker FROM reverse_parent p INNER JOIN reverse_child c ON p.id=c.owner AND p.code=c.code ORDER BY p.id")==2);
+    const auto right=nativeQueryDesignFromSql(db,"SELECT reverse_parent.id,reverse_child.marker FROM reverse_parent RIGHT JOIN reverse_child ON reverse_child.owner=reverse_parent.id AND reverse_child.code=reverse_parent.code ORDER BY reverse_child.marker");
+    assert(right&&compareSql(right->sql,"SELECT p.id,c.marker FROM reverse_parent p RIGHT JOIN reverse_child c ON c.owner=p.id AND c.code=p.code ORDER BY c.marker")==4);
+    const auto reversedOperator=nativeQueryDesignFromSql(db,"SELECT reverse_parent.id,reverse_child.marker FROM reverse_parent INNER JOIN reverse_child ON reverse_child.owner>reverse_parent.id ORDER BY reverse_parent.id,reverse_child.marker");
+    assert(reversedOperator&&reversedOperator->state.value("joins").toArray()[0].toObject().value("conditions").toArray()[0].toObject().value("operator").toString()=="<");
+    assert(compareSql(reversedOperator->sql,"SELECT p.id,c.marker FROM reverse_parent p INNER JOIN reverse_child c ON c.owner>p.id ORDER BY p.id,c.marker")==4);
+    for(const auto* unsupported:{
+        "SELECT code FROM reverse_parent INNER JOIN reverse_child ON reverse_parent.id=reverse_child.owner",
+        "SELECT reverse_parent.id FROM reverse_parent INNER JOIN reverse_child ON reverse_parent.id=reverse_child.owner OR reverse_parent.code=reverse_child.code",
+        "SELECT reverse_parent.id FROM reverse_parent INNER JOIN reverse_child ON reverse_parent.id=reverse_parent.id",
+        "SELECT reverse_parent.id FROM reverse_parent INNER JOIN reverse_child AS reverse_parent ON reverse_parent.id=reverse_parent.owner",
+        "SELECT p.id FROM reverse_parent AS p INNER JOIN reverse_child c ON p.id=c.owner",
+        "SELECT reverse_parent.id FROM reverse_parent LEFT JOIN (reverse_child INNER JOIN reverse_extra ON reverse_child.owner=reverse_extra.owner) ON reverse_parent.id=reverse_child.owner"
+    })assert(!nativeQueryDesignFromSql(db,unsupported));
+
+    const QString name="Native recovered join";
+    QTimer::singleShot(0,&window,[&]{
+        auto* editor=qobject_cast<QDialog*>(QApplication::activeModalWidget());assert(editor&&editor->objectName()=="native-query-designer");
+        editor->findChild<QLineEdit*>("native-query-name")->setText(name);auto* source=editor->findChild<QPlainTextEdit*>("native-query-sql");source->setPlainText(nested);
+        const auto open=[&](bool modify){
+            QTimer::singleShot(0,editor,[&,modify]{
+                auto* dialog=qobject_cast<QDialog*>(QApplication::activeModalWidget());assert(dialog&&dialog->objectName()=="native-query-builder");
+                assert(dialog->findChild<QComboBox*>("native-query-builder-source")->currentText()=="reverse_parent");
+                auto* fields=dialog->findChild<QTableWidget*>("native-query-builder-fields");assert(fields&&fields->item(0,1)->data(Qt::UserRole+2).toString()=="reverse_parent"&&fields->item(1,1)->data(Qt::UserRole+2).toString()=="c"&&fields->item(2,1)->data(Qt::UserRole+2).toString()=="e");
+                QTimer::singleShot(0,dialog,[&]{
+                    auto* joinsDialog=qobject_cast<QDialog*>(QApplication::activeModalWidget());assert(joinsDialog&&joinsDialog->objectName()=="native-query-joins");
+                    const auto preview=joinsDialog->findChild<QPlainTextEdit*>("native-query-join-sql")->toPlainText();assert(preview.count("LEFT JOIN")==2&&preview.contains("[c].[owner]")&&preview.contains("[c].[code]")&&preview.contains("[e].[owner]"));
+                    joinsDialog->reject();
+                });dialog->findChild<QPushButton*>("native-query-builder-joins")->click();
+                if(modify)fields->item(0,4)->setText(">=2");
+                auto* apply=dialog->findChild<QPushButton*>("native-query-builder-apply");assert(apply&&apply->isEnabled());apply->click();
+            });editor->findChild<QPushButton*>("native-query-design")->click();
+        };
+        open(false);assert(source->toPlainText()==nested);
+        open(true);assert(source->toPlainText()!=nested&&compareSql(source->toPlainText(),"SELECT p.id,c.marker,e.flag FROM reverse_parent p LEFT JOIN reverse_child c ON p.id=c.owner AND p.code=c.code LEFT JOIN reverse_extra e ON c.owner=e.owner WHERE p.id>=2 ORDER BY p.id")==2);
+        editor->findChild<QPushButton*>("native-query-run")->click();auto* result=editor->findChild<QTableView*>();assert(result&&result->model()->rowCount()==2&&result->model()->index(0,0).data().toInt()==2&&result->model()->index(1,0).data().toInt()==3);
+        editor->findChild<QPushButton*>("native-query-save")->click();
+    });action(window,"+ Abfrage")->trigger();
+    const auto revision=findNativeDocument(db,"query",name);assert(revision);
+    const auto saved=QJsonDocument::fromJson(revision->definition.toUtf8()).object();assert(saved.value("visual_query").toObject().value("design").toObject().value("joins").toArray().size()==2);
+    assert(window.deleteDatabaseObject(1,name).value("error").toInt()==0);
+    for(const auto* table:{"reverse_parent","reverse_child","reverse_extra"}){assert(sql.exec(QString("DROP TABLE ")+table));sql.finish();}
+}
+
 void testNativeProjectGuiExtensions(MainWindow& window,QSqlDatabase db,const std::function<void(const char*)>& phase) {
     testNativeFocusedRequery(window,db);
     testNativeDataFieldFocus(window,db);
@@ -3467,6 +3531,7 @@ void testNativeProjectGuiExtensions(MainWindow& window,QSqlDatabase db,const std
     testNativeReportDesignerHistory(window,db);phase("native report designer undo/redo and revert");
     testNativeFormDesignerRevert(window,db);phase("native form saved-draft revert");
     testNativeQueryReverse(window,db);phase("native SQL to visual query reverse");
+    testNativeQueryJoinReverse(window,db);phase("native joined SQL to visual query reverse");
     testNativePhysicalDefaultKeys(window,db);
     testNativeActivePhysicalDefaultKeys(window,db);
     testNativeJoinedQueryDatasheet(window,db);phase("native joined query editable datasheet");

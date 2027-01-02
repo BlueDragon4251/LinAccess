@@ -21,8 +21,8 @@ has been selected.
 
 Saving an owned query records optional visual_query metadata with a SHA256 of
 its exact SQL text and the design. It is reused only for matching text; manual SQL
-changes remove stale visual metadata on save. Existing SQL in the bounded single-table subset can now be recovered into the
-grid. Unknown/advanced SQL remains in the SQL editor, with an explicit notice
+changes remove stale visual metadata on save. Existing SQL in the bounded physical-table selection and left-deep join
+subset can now be recovered into the grid. Unknown/advanced SQL remains in the SQL editor, with an explicit notice
 that applying a new design replaces it; the visual dialog does not guess its structure. Project/generation entry guards reject design,
 run and save for a closed/replaced project; full callback/window scheduling remains
 outside this scope. Imported sources remain outside this
@@ -380,3 +380,26 @@ accepted 12; original versus generated execution on the isolated prepared
 copy matched all 12 typed row multisets (161,915 rows total), with zero
 unavailable or mismatched results. This does not resolve the other original
 query definitions or claim general Access 2003 design-view parity.
+
+
+### Existing joined SQL
+
+Recovery also accepts a bounded left-deep tree of actual physical tables:
+INNER, LEFT and RIGHT joins with explicit qualified field-to-field comparisons,
+including complete AND-conjunctions and optional aliases on the joined sources.
+The original tree order and join types are retained; only a comparison written
+with the newly joined source on the left is direction-normalized. Unqualified
+field names must resolve uniquely across every joined source.
+
+Right-nested join trees, arbitrary expressions or OR in ON conditions,
+ambiguous/self-conflicting sources and unsupported projections remain in SQL
+view rather than being approximated. The genuine GUI test restores a nested
+two-join query, verifies the joins in the existing source editor, preserves
+unchanged SQL, changes a criterion and executes the actual restored selection.
+Independent SQL checks also cover INNER/RIGHT and reversed non-equality
+comparisons.
+
+After this expansion the read-only pinned Access 11 Kassa audit accepted
+13 of 98 original query artifacts. All 13 original/canonical typed row
+multisets matched, totaling 161,930 rows. No unavailable or mismatched
+result occurred; the remaining queries are not claimed as visual round trips.
