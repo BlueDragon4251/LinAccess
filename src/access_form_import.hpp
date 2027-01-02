@@ -56,6 +56,10 @@ struct AccessVisualControl {
     int lineBorderWidth{},lineBorderStyle{1};
     QByteArray embeddedPicture;
     bool pictureDataSeen{},pictureDataInvalid{};
+    // SaveAsText preserves the Access 2003 rule stream. Its undocumented
+    // binary representation is not interpreted as a live format condition.
+    QByteArray conditionalFormatData;
+    bool conditionalFormatSeen{},conditionalFormatInvalid{};
     int pictureSizeMode{},pictureType{};
     int optionValue{1};
     int optionGroupIndex{-1};

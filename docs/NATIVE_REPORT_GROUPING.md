@@ -170,3 +170,23 @@ disposable diagnostic report copy with explicitly hypothesized default
 group settings progresses past the earlier geometry and PageBreak
 refusals but still refuses output at another native boundary. It is
 not an original-source success or recovered group metadata.
+
+## Original conditional-format rule streams
+
+Access 2003 exposes conditional formatting for text boxes and combo boxes
+through the [FormatConditions collection](https://learn.microsoft.com/en-us/previous-versions/office/developer/office-2003/aa210663(v=office.11)).
+The SaveAsText source contains opaque ConditionalFormat byte blocks; their
+format is not established by that object-model documentation. The layout
+reader retains each actual instantiated control's bounded byte stream,
+explicitly separates malformed/duplicate blocks from valid byte transport
+and does not invent an expression, color or condition. The original source
+artifact is unchanged. The renderer refuses report output when an opaque
+rule would otherwise be silently dropped, keeping the previous destination
+PDF intact; earlier source/lookup/geometry boundaries remain visible.
+
+The pinned original corpus contains 16 such form controls and 16 report
+controls. Byte-for-byte source verification and a real PDF refusal test
+cover the preservation policy. Neither the native evaluation of these
+rules nor their visual parity with Access 2003 is established. In the
+three daily reports, the prior isolated test-only group/default and
+format-mask hypotheses are still not original compatibility evidence.

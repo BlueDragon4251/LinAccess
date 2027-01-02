@@ -121,7 +121,7 @@ bool isControl(const QString& type) {
 
 AccessFormLayout parseAccessFormLayout(const QString& source) {
     AccessFormLayout form;
-    struct Block { QString type; int control{-1}; QString section; bool controlTemplate{}; int group{-1}; int breakSection{-1};int pictureControl{-1};int pageBreak{-1}; };
+    struct Block { QString type; int control{-1}; QString section; bool controlTemplate{}; int group{-1}; int breakSection{-1};int pictureControl{-1};int pageBreak{-1};int conditionalControl{-1}; };
     QVector<Block> stack;
     bool pageBindingSeen=false,templateBreakVisible=true,templateBreakSupported=true;
     QHash<QString, int> sections;
@@ -146,7 +146,7 @@ AccessFormLayout parseAccessFormLayout(const QString& source) {
         QRegularExpression::CaseInsensitiveOption);
     static const QRegularExpression property(R"(^\s*([A-Za-z][A-Za-z0-9_]*)\s*=\s*(.*?)\s*$)");
     const auto lines = saveAsTextLines(source);
-    qsizetype pictureTotal=0;
+    qsizetype pictureTotal=0,conditionalTotal=0;
     for (const auto& rawLine : lines) {
         const auto line = rawLine.trimmed();
         if(!stack.isEmpty()&&stack.back().pictureControl>=0&&line.compare("End",Qt::CaseInsensitive)!=0){
@@ -156,6 +156,17 @@ AccessFormLayout parseAccessFormLayout(const QString& source) {
                 const auto match=hex.match(line);const auto digits=match.captured(1);
                 if(!match.hasMatch()||digits.size()%2||digits.size()>8192||pictureTotal+digits.size()/2>8*1024*1024){picture.pictureDataInvalid=true;picture.embeddedPicture.clear();}
                 else {picture.embeddedPicture.append(QByteArray::fromHex(digits.toLatin1()));pictureTotal+=digits.size()/2;}
+            }
+            continue;
+        }
+        if(!stack.isEmpty()&&stack.back().conditionalControl>=0&&line.compare("End",Qt::CaseInsensitive)!=0){
+            auto& control=form.controls[stack.back().conditionalControl];
+            if(!control.conditionalFormatInvalid) {
+                static const QRegularExpression hex(R"(^0x([0-9a-fA-F]+)\s*,?$)");
+                const auto match=hex.match(line);const auto digits=match.captured(1);
+                if(!match.hasMatch()||digits.size()%2||digits.size()>8192||conditionalTotal+digits.size()/2>1024*1024){
+                    control.conditionalFormatInvalid=true;control.conditionalFormatData.clear();
+                } else {control.conditionalFormatData.append(QByteArray::fromHex(digits.toLatin1()));conditionalTotal+=digits.size()/2;}
             }
             continue;
         }
@@ -307,6 +318,14 @@ AccessFormLayout parseAccessFormLayout(const QString& source) {
         // by hex bytes and `End`. That End is *not* the enclosing control End.
         static const QRegularExpression binaryBegin(R"(^(?:\{[0-9, \t-]+\}\s*)?Begin$)",
             QRegularExpression::CaseInsensitiveOption);
+        const bool conditional=key.compare("ConditionalFormat",Qt::CaseInsensitive)==0&&current.control>=0;
+        if(conditional) {
+            auto& control=form.controls[current.control];
+            if(control.conditionalFormatSeen||!binaryBegin.match(assignment.captured(2).trimmed()).hasMatch()){
+                control.conditionalFormatInvalid=true;control.conditionalFormatData.clear();
+            }
+            control.conditionalFormatSeen=true;
+        }
         if (binaryBegin.match(assignment.captured(2).trimmed()).hasMatch()) {
             int pictureControl=-1;
             if(form.kind==AccessDocumentKind::Report&&key=="PictureData"&&current.type=="Image"&&current.control>=0) {
@@ -314,7 +333,7 @@ AccessFormLayout parseAccessFormLayout(const QString& source) {
                 if(picture.pictureDataSeen){picture.pictureDataInvalid=true;picture.embeddedPicture.clear();}
                 picture.pictureDataSeen=true;
             }
-            stack.push_back({"BinaryProperty", -1, current.section,false,-1,-1,pictureControl});
+            stack.push_back({"BinaryProperty", -1, current.section,false,-1,-1,pictureControl,-1,conditional?current.control:-1});
             continue;
         }
         const auto integer = [&] { bool ok = false; const int result = value.toInt(&ok); return ok ? result : 0; };
@@ -712,6 +731,8 @@ AccessFormLayout parseAccessFormLayout(const QString& source) {
         }
     }
     for(const auto& block:stack)if(block.pictureControl>=0){form.controls[block.pictureControl].pictureDataInvalid=true;form.controls[block.pictureControl].embeddedPicture.clear();}
+    for(const auto& block:stack)if(block.conditionalControl>=0){auto& control=form.controls[block.conditionalControl];control.conditionalFormatInvalid=true;control.conditionalFormatData.clear();}
+    for(auto& control:form.controls)if(control.conditionalFormatSeen&&control.conditionalFormatData.isEmpty())control.conditionalFormatInvalid=true;
     for (auto it=sections.cbegin();it!=sections.cend();++it)
         form.sectionHeights.insert(it.key(),it.value());
     // Reports place the report footer before the final page footer in preview.

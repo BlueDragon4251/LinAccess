@@ -3315,6 +3315,29 @@ void verifyOriginalParkingRebind(QSqlDatabase db,const QDir& directory,const QJs
     std::cout<<"Original parking form: runtime currency rebind, duplicate binding sync, isolated physical write and rollback verified\n";
 }
 
+void verifyOriginalConditionalRuleStreams(const QDir& directory,const QJsonArray& objects) {
+    using namespace linaccess;
+    // Independent source walk: count the actual serialized binary blocks and
+    // compare exact bytes and order, not a guessed interpretation of a rule.
+    static const QRegularExpression block(R"((?mi)^\s*ConditionalFormat\s*=\s*Begin\s*\n((?:\s*0x[0-9a-f]+\s*,?\s*\n)+)\s*End\s*$)");
+    static const QRegularExpression hex(R"(0x([0-9a-fA-F]+))");
+    int forms=0,reports=0;
+    for(const auto& item:objects){
+        const auto artifact=item.toObject();const auto kind=artifact["kind"].toString();
+        if(kind!="form"&&kind!="report")continue;
+        QFile file(directory.filePath(artifact["file"].toString()));assert(file.open(QIODevice::ReadOnly));
+        const auto bytes=file.readAll();assert(QCryptographicHash::hash(bytes,QCryptographicHash::Sha256).toHex()==artifact["sha256"].toString().toLatin1().toLower());
+        auto source=decodeVbaSource(bytes);source.replace("\r\n","\n");
+        QList<QByteArray> expected,actual;auto matches=block.globalMatch(source);
+        while(matches.hasNext()){auto match=matches.next();QByteArray data;auto parts=hex.globalMatch(match.captured(1));while(parts.hasNext())data+=QByteArray::fromHex(parts.next().captured(1).toLatin1());expected.append(data);}
+        const auto layout=parseAccessFormLayout(source);
+        for(const auto& control:layout.controls)if(control.conditionalFormatSeen){assert(!control.conditionalFormatInvalid&&!control.conditionalFormatData.isEmpty());actual.append(control.conditionalFormatData);}
+        assert(actual==expected);if(kind=="form")forms+=actual.size();else reports+=actual.size();
+    }
+    assert(forms==16&&reports==16);
+    std::cout<<"Original conditional-format streams: exact bytes in 16 form and 16 report controls verified; interpretation remains open\n";
+}
+
 void verifyOriginalReportPrinterSelection(const QDir& directory,const QJsonArray& objects) {
     using namespace linaccess;using Kind=AccessReportPrinterKind;
     int defaults=0,named=0,sortOnlyReports=0;
@@ -3904,6 +3927,7 @@ void testCashFloatOnly(const QDir& directory,const QJsonArray& objects,const QSt
     const QByteArray expected="d9ff0f9d002b3ab59b3336a34e6c09d9c058d5b9b944b754259a78e277e77102";
     {QFile input(mdb);assert(input.open(QIODevice::ReadOnly));QCryptographicHash hash(QCryptographicHash::Sha256);assert(hash.addData(&input)&&hash.result().toHex()==expected);}
     verifyOriginalReportPrinterSelection(directory,objects);
+    verifyOriginalConditionalRuleStreams(directory,objects);
     QTemporaryDir temporary;assert(temporary.isValid());auto db=QSqlDatabase::addDatabase("QSQLITE","exact-cash-float");db.setDatabaseName(temporary.filePath("copy.linaccess"));assert(db.open());
     QSqlQuery query(db);assert(query.exec("CREATE TABLE _la_import_log(source_file,kind,name,status,details)"));assert(linaccess::importAccessDatabase(db,mdb)==29);
     verifyOriginalTableDefaultInventory(db,mdb);

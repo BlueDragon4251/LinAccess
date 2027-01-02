@@ -469,6 +469,18 @@ End
         AccessFormPreview rejected("Unsupported zero-height context",invalid,{},db);assert(rejected.hasDataSource()&&!rejected.exportReportPdf(target));
         QFile protectedOutput(target);assert(protectedOutput.open(QIODevice::ReadOnly)&&protectedOutput.readAll()==pdf);protectedOutput.close();assert(rejected.close());
     }
+    for(const auto& block:QList<QByteArray>{"ConditionalFormat = Begin\n0x0102aa ,\n0xff\nEnd","ConditionalFormat = Begin\n0x123\nEnd","ConditionalFormat = Begin\nEnd","ConditionalFormat = 1","ConditionalFormat = Begin\n0x01\nEnd\nConditionalFormat = Begin\n0x02\nEnd"}){
+        auto conditional=source;conditional.replace("ControlSource =\"marker\"","ControlSource =\"marker\"\n"+block);
+        const auto conditionalLayout=parseAccessFormLayout(QString::fromUtf8(conditional));assert(conditionalLayout.controls.size()==3);
+        const auto& control=conditionalLayout.controls.front();assert(control.conditionalFormatSeen);
+        const bool valid=block.contains("0x0102aa");
+        assert(control.conditionalFormatInvalid!=valid);
+        assert(control.conditionalFormatData==(valid?QByteArray::fromHex("0102aaff"):QByteArray{}));
+        AccessFormPreview rejected("Opaque conditional format",conditional,{},db);
+        assert(rejected.hasDataSource()&&!rejected.exportReportPdf(target));
+        assert(rejected.property("la_report_output_error").toString().startsWith("ReportConditionalFormat:"));
+        QFile protectedOutput(target);assert(protectedOutput.open(QIODevice::ReadOnly)&&protectedOutput.readAll()==pdf);protectedOutput.close();assert(rejected.close());
+    }
     assert(query.exec("SELECT id FROM native_zero_footer ORDER BY id")&&query.next()&&query.value(0).toInt()==1&&query.next()&&query.value(0).toInt()==2&&!query.next());query.finish();db.close();
     std::cout<<"Visible zero-height report footer controls: actual PDF contains no fabricated footer and restores source widget geometry\n";
 }

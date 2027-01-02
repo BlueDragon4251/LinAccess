@@ -1481,6 +1481,10 @@ bool AccessFormPreview::renderReport(QPrinter& printer) {
         } else return controlFailure("ReportControlWidget: Fehlendes Steuerelement.");
     }
     if(layout_.reportPrintLimitations.contains("PageBreak")&&(!pageBreakSupported||breakSections.isEmpty()))return controlFailure("ReportPageBreak: Diese Seitenumbruch-Steuerelemente werden noch nicht vollständig unterstützt.");
+    // An opaque Access rule can affect font metrics, visibility or colour.
+    // Do not produce a seemingly complete PDF by silently dropping it.
+    if(std::any_of(layout_.controls.cbegin(),layout_.controls.cend(),[](const auto& control){return control.conditionalFormatSeen;}))
+        return controlFailure("ReportConditionalFormat: Originale bedingte Formatierung noch nicht vollständig ausgewertet.");
     std::optional<int> explicitDetailHeight;
     const auto savedSource=property("la_access_source_report_printer");
     if(savedSource.metaType()==QMetaType::fromType<linaccess::AccessReportPrinterSelection>()) {
