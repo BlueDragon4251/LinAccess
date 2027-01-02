@@ -904,6 +904,63 @@ void testReportConditionalHeaderInvariant(bool text=false) {
     std::cout<<"Matched header reference in group footer ("<<(text?"Text":"Long")<<"): constant typed group value, Null exclusion, mixed-group refusal and protected PDF verified\n";
 }
 
+void testReportTransparentConditionalReference() {
+    using namespace linaccess;
+    QTemporaryDir output;assert(output.isValid());auto db=QSqlDatabase::addDatabase("QSQLITE","native-report-transparent-conditional");db.setDatabaseName(":memory:");assert(db.open());
+    QSqlQuery query(db);assert(query.exec("CREATE TABLE transparent_condition(id INTEGER4 PRIMARY KEY,amount CURRENCY_TICKS)"));
+    assert(query.exec("INSERT INTO transparent_condition VALUES(1,0),(2,10001),(3,-1)"));
+    assert(query.exec("CREATE TABLE _la_access_artifacts(id INTEGER PRIMARY KEY,source_sha256 TEXT,source_filename TEXT,kind TEXT,name TEXT,status TEXT,format TEXT,detail TEXT,source_bytes BLOB)"));
+    const QByteArray source=R"REPORT(Begin Report
+RecordSource ="SELECT id,amount FROM transparent_condition ORDER BY id"
+Width =5100
+Begin Section
+Name ="DetailSection"
+Height =600
+BackColor =65535
+Begin TextBox
+Name ="Amount"
+ControlSource ="amount"
+ForeColor =0
+BackColor =16777215
+Width =2300
+Height =450
+End
+Begin TextBox
+Name ="StatusText"
+ControlSource ="=IIf([Amount]=0,\"ZERO\",\"NONZERO\")"
+Left =2400
+ForeColor =0
+BackColor =16777215
+BackStyle =0
+Width =2500
+Height =450
+ConditionalFormat = Begin
+0x0102
+End
+End
+End
+End
+)REPORT";
+    const QString origin(64,'a'),archive(64,'b'),sourceHash=QString::fromLatin1(QCryptographicHash::hash(source,QCryptographicHash::Sha256).toHex());
+    const QJsonObject rule{{"index",0},{"type",1},{"operator",QJsonValue::Null},{"expression1",QJsonObject{{"managed_type","String"},{"value","[Amount]<=0"}}},{"expression2",QJsonValue::Null},{"fore_color",255},{"back_color",16711935},{"font_bold",true},{"font_italic",false},{"font_underline",false},{"enabled",true}};
+    const QJsonObject obj{{"kind","report"},{"name","TransparentConditional"},{"source_sha256",sourceHash},{"status","inspected"},{"controls",QJsonArray{QJsonObject{{"control","StatusText"},{"status","read"},{"count",1},{"rules",QJsonArray{rule}}}}}};
+    const QByteArray packet=QJsonDocument(QJsonObject{{"format","linaccess-access11-conditional-reference-v1"},{"source_sha256",origin},{"handoff_sha256",archive},{"access_version","11.0"},{"view","design"},{"records_read",false},{"vba_requested",false},{"objects",QJsonArray{obj}}}).toJson();
+    const auto parsed=parseAccessFormLayout(QString::fromUtf8(source));const auto c=std::find_if(parsed.controls.cbegin(),parsed.controls.cend(),[](const auto& c){return c.name=="StatusText";});assert(c!=parsed.controls.cend()&&c->backStyle==0&&c->controlSource.startsWith('='));
+    assert(query.prepare("INSERT INTO _la_access_artifacts(source_sha256,source_filename,kind,name,status,format,source_bytes) VALUES (?,'synthetic.mdb','report','TransparentConditional','source_only','access-saveastext',?)"));query.addBindValue(origin);query.addBindValue(source);assert(query.exec());query.finish();assert(nativeImportConditionalReference(db,packet).inserted);
+    AccessFormPreview preview("TransparentConditional",source,{},db);assert(preview.hasDataSource());
+    auto* label=preview.findChild<QLineEdit*>("access-control-StatusText");assert(label&&label->palette().color(QPalette::Active,QPalette::Base).alpha()==0);const auto originalPalette=label->palette();const auto originalFont=label->font();
+    const auto pdf=output.filePath("transparent.pdf");assert(preview.exportReportPdf(pdf));assert(label->palette()==originalPalette&&label->font()==originalFont&&preview.close());
+    if(const auto tool=QStandardPaths::findExecutable("pdftoppm");!tool.isEmpty()){
+        const auto prefix=output.filePath("transparent-colors");QProcess raster;raster.start(tool,{"-r","96","-png",pdf,prefix});assert(raster.waitForFinished(20000)&&raster.exitCode()==0);
+        const QImage page(prefix+"-1.png");assert(!page.isNull());int red=0,magenta=0,yellow=0;QList<int> matched;
+        for(int y=0;y<page.height();++y){int pixels=0;for(int x=0;x<page.width();++x){const auto color=page.pixelColor(x,y);if(color==Qt::red){++red;++pixels;}if(color==Qt::magenta)++magenta;if(color==Qt::yellow)++yellow;}if(pixels)matched.append(y);}
+        assert(red>=8&&magenta==0&&yellow>=2000&&!matched.isEmpty()&&matched.last()-matched.first()>=60);
+    }
+    assert(query.exec("SELECT amount FROM transparent_condition ORDER BY id")&&query.next()&&query.value(0).toLongLong()==0&&query.next()&&query.value(0).toLongLong()==10001&&query.next()&&query.value(0).toLongLong()==-1&&!query.next());query.finish();
+    assert(query.exec("SELECT source_bytes FROM _la_access_artifacts WHERE kind='report'")&&query.next()&&query.value(0).toByteArray()==source&&!query.next());query.finish();
+    std::cout<<"Matched transparent conditional report detail: calculated text, first/last row foreground, no conditional background fill, original palette and rows preserved\n";
+}
+
 void testReportEvents() {
     testImportedReportPageGeometry();
     testSortOnlyReportSource();
@@ -912,6 +969,7 @@ void testReportEvents() {
     testNativeSavedTextGroupConditionalDesign();
     testNativeSavedReportConditionalDesign();
     testReportConditionalReferenceDetail();
+    testReportTransparentConditionalReference();
     testReportConditionalReferenceGroupSum(false);
     testReportConditionalReferenceGroupSum(true);
     testReportConditionalHeaderInvariant();

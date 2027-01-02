@@ -468,3 +468,21 @@ Windows Access 11.0 render or grouping oracles. Incomplete imported
 rule metadata, conditional Enabled semantics, unsupported band geometry
 or events, and the original missing receipt and daily-report reference
 dependencies remain explicitly unresolved.
+
+### Transparent detail textboxes with a matched reference
+
+For a fixed imported report detail textbox with original BackStyle=0,
+the verified rule can change foreground and font without painting the
+conditional background over the underlying section. This deliberately
+preserves the original BackStyle rather than inferring a new opacity.
+The Access 2003
+[BackStyle](https://learn.microsoft.com/en-us/previous-versions/office/developer/office-2003/aa223934(v=office.11))
+and [BackColor](https://learn.microsoft.com/en-us/previous-versions/office/developer/office-2003/aa223931(v=office.11))
+properties document that the report behind a transparent control remains
+visible, and the latter also applies to FormatCondition.
+The real PDF regression uses a calculated text expression with a
+separate typed Currency operand, matched foreground in separated rows,
+no conditional background fill, preserved section color, and restoration
+of the original palette, font and source rows. Arbitrary calculated
+condition operands, other transparent bands, incompatible original
+display masks and incomplete group metadata remain guarded.

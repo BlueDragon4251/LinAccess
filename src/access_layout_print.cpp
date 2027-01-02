@@ -1514,7 +1514,7 @@ bool AccessFormPreview::renderReport(QPrinter& printer) {
                 if(opaqueConditional?!item.conditionalFormatSeen:!supported.contains(key))continue;
                 const auto rules=supported.constFind(key);
                 if(item.conditionalFormatInvalid||item.type!="TextBox"||!item.visible||item.displayWhen==2||
-                   item.backStyle!=1||item.runningSum||!qobject_cast<QLineEdit*>(controls_.value(key).data())||rules==supported.cend()||rules->empty()||
+                   (item.backStyle!=1&&!(item.backStyle==0&&item.section=="Section"))||item.runningSum||!qobject_cast<QLineEdit*>(controls_.value(key).data())||rules==supported.cend()||rules->empty()||
                    layout_.sectionCanGrow.value(item.section)||layout_.sectionCanShrink.value(item.section))return failure();
                 ConditionalPaintTarget verified{item.section};
                 verified.reportFooter=item.section=="FormFooter";
@@ -2249,6 +2249,9 @@ bool AccessFormPreview::renderReport(QPrinter& printer) {
                         auto effective=*definition;const auto& style=rule.condition.style;
                         effective.font.weight=style.bold?700:400;effective.font.italic=style.italic;effective.font.underline=style.underline;
                         effective.foreColor=style.foreColor;effective.backColor=style.backColor;
+                        // BackColor does not override an original transparent
+                        // BackStyle. The existing background painter keeps it
+                        // transparent while applying the matched foreground.
                         applyControlFont(widget,effective);applyForeColor(widget,effective);applyControlBackground(widget,effective);
                         break;
                     }
