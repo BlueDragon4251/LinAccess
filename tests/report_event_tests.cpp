@@ -581,7 +581,10 @@ void testNativeSavedReportConditionalDesign() {
     }
     if(const auto tool=QStandardPaths::findExecutable("pdftoppm");!tool.isEmpty()){
         const auto prefix=output.filePath("native-condition-colors");QProcess raster;raster.start(tool,{"-r","96","-png",file,prefix});assert(raster.waitForFinished(20000)&&raster.exitCode()==0);
-        const QImage page(prefix+"-1.png");assert(!page.isNull());auto rows=[&](QColor c){QList<int> ys;for(int y=0;y<page.height();++y){int pixels=0;for(int x=0;x<page.width();++x)if(page.pixelColor(x,y)==c)++pixels;if(pixels>=40)ys.append(y);}return ys;};
+        const QImage page(prefix+"-1.png");assert(!page.isNull());
+        const auto draftPrefix=output.filePath("native-draft-condition-colors");QProcess draftRaster;draftRaster.start(tool,{"-r","96","-png",output.filePath("native-draft-conditional.pdf"),draftPrefix});assert(draftRaster.waitForFinished(20000)&&draftRaster.exitCode()==0);
+        const QImage draftPage(draftPrefix+"-1.png");assert(!draftPage.isNull()&&draftPage==page);
+        auto rows=[&](QColor c){QList<int> ys;for(int y=0;y<page.height();++y){int pixels=0;for(int x=0;x<page.width();++x)if(page.pixelColor(x,y)==c)++pixels;if(pixels>=40)ys.append(y);}return ys;};
         const auto y=rows(Qt::yellow),g=rows(Qt::green),b=rows(Qt::blue);assert(!y.isEmpty()&&!g.isEmpty()&&!b.isEmpty()&&y.last()<g.first()&&g.first()==b.first());
     }
     int error=0;try{AccessFormPreview stale(name,stored->layout,stored->code,db,nullptr,false,{},std::nullopt,0,-1,QString("SELECT amount,marker FROM SavedConditionalRows WHERE 1=0"));}catch(const VbaRuntimeError& e){error=e.number;}assert(error==3420);
@@ -591,6 +594,32 @@ void testNativeSavedReportConditionalDesign() {
     auto invalid=def;auto focus=yellow;focus["type"]=2;focus.remove("operator");focus.remove("expression1");invalid["conditional_formats"]=QJsonObject{{"amount",QJsonArray{focus}}};error=0;try{(void)nativeStoredReport(name,invalid,db);}catch(const VbaRuntimeError& e){error=e.number;}assert(error==3251);
     assert(q.exec("SELECT amount FROM SavedConditionalRows ORDER BY ID")&&q.next()&&q.value(0).toInt()==99&&q.next()&&q.value(0).toInt()==100&&q.next()&&q.value(0).isNull()&&!q.next());q.finish();
     std::cout<<"Native saved and unsaved draft conditional report: actual PDF, exact stored/draft proof and source refusal, unchanged data verified\n";
+}
+
+void testNativeSavedGroupConditionalDesign() {
+    using namespace linaccess;
+    QTemporaryDir output;assert(output.isValid());auto db=QSqlDatabase::addDatabase("QSQLITE","native-saved-group-conditional");db.setDatabaseName(":memory:");assert(db.open());
+    QSqlQuery q(db);assert(q.exec("CREATE TABLE GroupRuleRows(ID INTEGER4 PRIMARY KEY, grp INTEGER4, amount CURRENCY_TICKS)"));
+    assert(q.exec("INSERT INTO GroupRuleRows VALUES(1,1,60001),(2,1,40000),(3,2,-80000),(4,2,179999),(5,3,20000),(6,3,10000),(7,4,NULL)"));
+    assert(q.exec("CREATE TABLE _la_objects(kind TEXT NOT NULL,name TEXT NOT NULL,definition TEXT NOT NULL,PRIMARY KEY(kind,name))"));
+    assert(q.exec("CREATE TABLE _la_access_artifacts(id INTEGER PRIMARY KEY,kind TEXT,name TEXT,source_bytes BLOB,source_sha256 TEXT,status TEXT,format TEXT)"));q.finish();
+    const QJsonObject yellow{{"type",0},{"operator",4},{"expression1","10"},{"font_bold",true},{"font_italic",false},{"font_underline",false},{"fore_color",0},{"back_color",65535}};
+    auto green=yellow;green["operator"]=5;green["back_color"]=65280;
+    auto blue=yellow;blue["type"]=1;blue.remove("operator");blue["expression1"]="[native_group_header_0] = 2";blue["back_color"]=16711680;blue["fore_color"]=16777215;
+    auto magenta=yellow;magenta["operator"]=2;magenta["expression1"]="1";magenta["back_color"]=16711935;
+    auto cyan=magenta;cyan["expression1"]="2";cyan["back_color"]=16776960;
+    const QJsonObject def{{"sql","SELECT id,grp,amount FROM GroupRuleRows ORDER BY id"},{"title","GROUP_CONDITIONS"},{"groups",QJsonArray{QJsonObject{{"field","grp"},{"header",true},{"footer_expression","=Sum([amount])"},{"footer_format","0.0000"}}}},{"conditional_formats",QJsonObject{{"native_group_header_0",QJsonArray{magenta,cyan}},{"native_group_footer_0",QJsonArray{blue,yellow,green}}}}};
+    const QString name="Saved group conditions";const auto revision=storeNativeDesign(db,"report",name,def,{});const auto stored=loadNativeStoredReport(db,name);assert(stored);const auto layout=parseAccessFormLayout(QString::fromUtf8(stored->layout));
+    assert(layout.reportGroupSections.size()==2);const auto footer=std::find_if(layout.controls.cbegin(),layout.controls.cend(),[](const auto& c){return c.name=="native_group_footer_0";});assert(footer!=layout.controls.cend()&&nativeConditionalReportTarget(layout,*footer));
+    AccessFormPreview preview(name,stored->layout,stored->code,db,nullptr,false,{},std::nullopt,0,-1,stored->recordSource);const auto file=output.filePath("native-group-conditions.pdf");assert(preview.exportReportPdf(file)&&preview.close());
+    if(const auto tool=QStandardPaths::findExecutable("pdftoppm");!tool.isEmpty()){
+        const auto prefix=output.filePath("native-group-colors");QProcess raster;raster.start(tool,{"-r","96","-png",file,prefix});assert(raster.waitForFinished(20000)&&raster.exitCode()==0);
+        const QImage page(prefix+"-1.png");assert(!page.isNull());auto rows=[&](QColor c){QList<int> ys;for(int y=0;y<page.height();++y){int pixels=0;for(int x=0;x<page.width();++x)if(page.pixelColor(x,y)==c)++pixels;if(pixels>=40)ys.append(y);}return ys;};
+        const auto y=rows(Qt::yellow),b=rows(Qt::blue),g=rows(Qt::green),m=rows(Qt::magenta),c=rows(Qt::cyan);assert(!y.isEmpty()&&!b.isEmpty()&&!g.isEmpty()&&!m.isEmpty()&&!c.isEmpty()&&m.last()<y.first()&&y.last()<c.first()&&c.last()<b.first()&&b.last()<g.first());
+    }
+    auto invalid=def;auto wrong=blue;wrong["expression1"]="[amount] > 0";invalid["conditional_formats"]=QJsonObject{{"native_group_footer_0",QJsonArray{wrong}}};
+    int error=0;try{(void)nativeStoredReport(name,invalid,db);}catch(const VbaRuntimeError& e){error=e.number;}assert(error==3251);
+    assert(q.exec("SELECT amount FROM GroupRuleRows ORDER BY ID"));for(const auto v:{60001,40000,-80000,179999,20000,10000})assert(q.next()&&q.value(0).toLongLong()==v);assert(q.next()&&q.value(0).isNull()&&!q.next());q.finish();std::cout<<"Native saved group conditional report: exact Currency sum, fixed header colors, constant header precedence, real PDF colors and cross-band refusal verified\n";
 }
 
 void testReportConditionalReferenceDetail() {
@@ -799,6 +828,7 @@ void testReportEvents() {
     testImportedReportPageGeometry();
     testSortOnlyReportSource();
     testZeroHeightReportFooterControls();
+    testNativeSavedGroupConditionalDesign();
     testNativeSavedReportConditionalDesign();
     testReportConditionalReferenceDetail();
     testReportConditionalReferenceGroupSum(false);

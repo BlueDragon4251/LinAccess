@@ -26,7 +26,7 @@ inline std::optional<QJsonObject> editNativeConditionalDesign(QWidget* parent,co
     QDialog dialog(parent);dialog.setObjectName("native-conditional-designer");dialog.setWindowTitle("Bedingte Formatierung");dialog.resize(720,580);
     auto* outer=new QVBoxLayout(&dialog);auto* target=new QComboBox(&dialog);target->setObjectName("conditional-target");
     QMap<QString,AccessVisualControl> choices;
-    for(const auto& item:layout.controls)if((item.type=="TextBox"||(!report&&item.type=="ComboBox"&&!item.controlSource.trimmed().isEmpty()&&!item.controlSource.trimmed().startsWith('=')))&&item.section=="Section"&&item.tabPageIndex<0&&item.optionGroupIndex<0&&item.backStyle==1&&!item.conditionalFormatSeen)choices.insert(item.name,item);
+    for(const auto& item:layout.controls)if((item.type=="TextBox"||(!report&&item.type=="ComboBox"&&!item.controlSource.trimmed().isEmpty()&&!item.controlSource.trimmed().startsWith('=')))&&(report?nativeConditionalReportTarget(layout,item):item.section=="Section")&&item.tabPageIndex<0&&item.optionGroupIndex<0&&item.backStyle==1&&!item.conditionalFormatSeen)choices.insert(item.name,item);
     for(auto at=choices.cbegin();at!=choices.cend();++at)target->addItem(at.key(),at.key());
     for(auto at=original.begin();at!=original.end();++at)if(!choices.contains(at.key()))target->addItem(at.key()+" (nicht mehr verfügbar)",at.key());
     outer->addWidget(new QLabel("Steuerelement:",&dialog));outer->addWidget(target);

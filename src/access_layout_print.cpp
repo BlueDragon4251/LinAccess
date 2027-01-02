@@ -1489,7 +1489,7 @@ bool AccessFormPreview::renderReport(QPrinter& printer) {
     // be recorded: directly typed detail numeric/text fields or the
     // existing numeric Sum([field]) in a proved group footer.
     struct ConditionalPaintRule {linaccess::NativeConditionalRule condition;int column;QString aggregateControl;bool groupConstantField{};};
-    struct ConditionalPaintTarget {QString section;int footerLevel=-1;std::vector<ConditionalPaintRule> rules;};
+    struct ConditionalPaintTarget {QString section;int groupLevel=-1;bool header{};std::vector<ConditionalPaintRule> rules;};
     QMap<QString,ConditionalPaintTarget> conditionalPaint;
     const bool opaqueConditional=std::any_of(layout_.controls.cbegin(),layout_.controls.cend(),[](const auto& control){return control.conditionalFormatSeen;});
     const auto nativeConditional=property("la_native_report_conditional_rules");
@@ -1518,25 +1518,27 @@ bool AccessFormPreview::renderReport(QPrinter& printer) {
                    layout_.sectionCanGrow.value(item.section)||layout_.sectionCanShrink.value(item.section))return failure();
                 ConditionalPaintTarget verified{item.section};
                 if(item.section!="Section"){
-                    for(const auto& section:layout_.reportGroupSections)if(section.section==item.section&&!section.header&&section.levelProven){
-                        if(verified.footerLevel>=0||section.level<0||section.level>=grouping->levels.size()||grouping->levels[section.level].footer!=item.section)return failure();
-                        verified.footerLevel=section.level;
+                    for(const auto& section:layout_.reportGroupSections)if(section.section==item.section&&section.levelProven){
+                        if(verified.groupLevel>=0||section.level<0||section.level>=grouping->levels.size()||
+                           (section.header?grouping->levels[section.level].header:grouping->levels[section.level].footer)!=item.section)return failure();
+                        verified.groupLevel=section.level;verified.header=section.header;
                     }
-                    if(verified.footerLevel<0)return failure();
+                    if(verified.groupLevel<0)return failure();
                 }
                 for(const auto& rule:*rules){
-                    if(rule.textComparison()&&verified.footerLevel>=0)return failure();
+                    if(rule.textComparison()&&verified.groupLevel>=0)return failure();
                     const auto name=rule.type==1?QString::fromUtf8(rule.expressionControl).toCaseFolded():key;
                     const auto reference=std::find_if(layout_.controls.cbegin(),layout_.controls.cend(),[&](const auto& c){return c.name.toCaseFolded()==name;});
                     if(reference==layout_.controls.cend()||reference->type!="TextBox"||reference->runningSum)return failure();
                     // A footer may reference a textbox in its own proven
                     // group header only when every actual row of that
                     // precise group has the same typed field value.
-                    const bool groupHeader=rule.type==1&&verified.footerLevel>=0&&reference->section!=item.section&&
-                        !grouping->levels[verified.footerLevel].header.isEmpty()&&reference->section==grouping->levels[verified.footerLevel].header;
-                    if(reference->section!=item.section&&!groupHeader)return failure();
+                    const bool footerHeader=rule.type==1&&verified.groupLevel>=0&&!verified.header&&reference->section!=item.section&&
+                        !grouping->levels[verified.groupLevel].header.isEmpty()&&reference->section==grouping->levels[verified.groupLevel].header;
+                    if(reference->section!=item.section&&!footerHeader)return failure();
+                    const bool groupHeader=verified.header||footerHeader;
                     auto field=reference->controlSource.trimmed();QString aggregateControl;
-                    if(verified.footerLevel>=0&&!groupHeader){
+                    if(verified.groupLevel>=0&&!groupHeader){
                         static const QRegularExpression sum(R"SUM(^=\s*Sum\s*\(\s*\[([^\[\]]+)\]\s*\)\s*$)SUM",QRegularExpression::CaseInsensitiveOption);
                         const auto match=sum.match(field);
                         if(!match.hasMatch())return failure();
@@ -2188,10 +2190,10 @@ bool AccessFormPreview::renderReport(QPrinter& printer) {
                 for(auto it=conditionalPaint.cbegin();it!=conditionalPaint.cend();++it){
                     if(it->section!=band.section)continue;
                     if(band.record<=0||band.record>recordRows_.size())return controlFailure("ReportConditionalFormat: Datensatz fehlt.");
-                    if(it->footerLevel>=0){
-                        const auto level=it->footerLevel;
-                        if(!band.group||band.record!=band.group->second||level>=grouping->ranges.size()||band.record>grouping->ranges[level].size()||
-                           grouping->ranges[level][band.record-1]!=*band.group||band.slice)return controlFailure("ReportConditionalFormat: Gruppensumme nicht eindeutig belegt.");
+                    if(it->groupLevel>=0){
+                        const auto level=it->groupLevel;
+                        if(!band.group||band.record!=(it->header?band.group->first+1:band.group->second)||level>=grouping->ranges.size()||band.record>grouping->ranges[level].size()||
+                           grouping->ranges[level][band.record-1]!=*band.group||band.slice)return controlFailure("ReportConditionalFormat: Gruppenbereich nicht eindeutig belegt.");
                     }
                     const auto definition=std::find_if(layout_.controls.cbegin(),layout_.controls.cend(),[&](const auto& c){return c.name.toCaseFolded()==it.key();});
                     auto* widget=saved.value(it.key()).widget.data();
