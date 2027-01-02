@@ -1716,6 +1716,99 @@ End Sub
     assert(sql.exec("SELECT count(*) FROM native_format_print_geometry")&&sql.next()&&sql.value(0).toInt()==3);sql.finish();window.focusDatabaseWindow();
 }
 
+void testNativeGroupFormatGeometryWrite(MainWindow& window,QSqlDatabase database) {
+    QSqlQuery sql(database);assert(sql.exec("CREATE TABLE group_format_write_rows(id INTEGER PRIMARY KEY,grp TEXT,marker TEXT,head TEXT,foot TEXT)"));
+    assert(sql.exec("INSERT INTO group_format_write_rows VALUES(1,'B','ROW_BFIRST','HEADER_B','FOOTER_BFIRST'),(2,'A','ROW_AFIRST','HEADER_A','FOOTER_AFIRST'),(3,'B','ROW_BLAST','HEADER_BLAST','FOOTER_B'),(4,'A','ROW_ALAST','HEADER_ALAST','FOOTER_A')"));sql.finish();
+    const QByteArray source=R"REPORT(Begin Report
+RecordSource ="SELECT id,grp,marker,head,foot FROM group_format_write_rows ORDER BY id"
+Width =5000
+Begin BreakLevel
+ControlSource ="grp"
+SortOrder =0
+GroupHeader =-1
+GroupFooter =-1
+GroupOn =0
+GroupInterval =1
+KeepTogether =0
+End
+Begin BreakHeader
+Name ="GeometryHeader"
+BreakLevel =0
+Height =900
+OnFormat ="[Event Procedure]"
+OnPrint ="[Event Procedure]"
+Begin TextBox
+Name ="HeaderText"
+ControlSource ="head"
+Left =150
+Top =120
+Width =2400
+Height =300
+End
+End
+Begin Section
+Name ="GeometryDetail"
+Height =900
+Begin TextBox
+Name ="RowText"
+ControlSource ="marker"
+Left =300
+Top =150
+Width =2400
+Height =300
+End
+End
+Begin BreakFooter
+Name ="GeometryFooter"
+BreakLevel =0
+Height =900
+OnFormat ="[Event Procedure]"
+OnPrint ="[Event Procedure]"
+Begin TextBox
+Name ="FooterText"
+ControlSource ="foot"
+Left =450
+Top =180
+Width =2400
+Height =300
+End
+End
+End)REPORT";
+    const QByteArray code=R"VBA(Option Explicit
+Private Sub GeometryHeader_Format(Cancel As Integer, FormatCount As Integer)
+Me!HeaderText.Left=IIf(Me!grp="B",1350,750)
+End Sub
+Private Sub GeometryHeader_Print(Cancel As Integer, PrintCount As Integer)
+If Me!HeaderText.Left=750 And Me!grp="A" Then Cancel=True
+End Sub
+Private Sub GeometryFooter_Format(Cancel As Integer, FormatCount As Integer)
+Me!FooterText.Top=IIf(Me!grp="A",480,330)
+End Sub
+Private Sub GeometryFooter_Print(Cancel As Integer, PrintCount As Integer)
+If Me!FooterText.Top=330 And Me!grp="B" Then Cancel=True
+End Sub
+)VBA";
+    QTemporaryDir output;assert(output.isValid());const auto beforePath=output.filePath("before.pdf"),afterPath=output.filePath("after.pdf");
+    auto baseline=source;baseline.replace("OnFormat =\"[Event Procedure]\"","OnFormat =\"\"");baseline.replace("OnPrint =\"[Event Procedure]\"","OnPrint =\"\"");
+    AccessFormPreview original("Group format write baseline",baseline,{},database,&window);assert(original.exportReportPdf(beforePath)&&original.close());
+    AccessFormPreview report("Group format write actual",source,code,database,&window);assert(report.exportReportPdf(afterPath));
+    auto root=makePreviewFormObject(report);assert(root->objectItem("HeaderText").object->member("Left",{}).number==150&&root->objectItem("FooterText").object->member("Top",{}).number==180);assert(report.close());
+    const auto textTool=QStandardPaths::findExecutable("pdftotext");
+    if(!textTool.isEmpty()) {
+        const auto textOf=[&](const QString& path){QProcess process;process.start(textTool,{"-bbox",path,"-"});assert(process.waitForFinished(5000)&&process.exitCode()==0);return QString::fromUtf8(process.readAllStandardOutput());};
+        const auto coordinates=[](const QString& text,const QString& marker){const QRegularExpression expr(QStringLiteral(R"bbox(<word[^>]*xMin="([0-9.]+)"[^>]*yMin="([0-9.]+)"[^>]*>)bbox")+QRegularExpression::escape(marker)+"</word>");const auto match=expr.match(text);assert(match.hasMatch());return QPointF(match.captured(1).toDouble(),match.captured(2).toDouble());};
+        const auto before=textOf(beforePath),after=textOf(afterPath);assert(before.contains("HEADER_A")&&before.contains("FOOTER_B")&&!after.contains("HEADER_A")&&!after.contains("FOOTER_B"));
+        const auto header=coordinates(after,"HEADER_B")-coordinates(before,"HEADER_B"),footer=coordinates(after,"FOOTER_A")-coordinates(before,"FOOTER_A");
+        assert(std::abs(header.x()-60.0)<1.0&&std::abs(header.y())<1.0&&std::abs(footer.x())<1.0&&std::abs(footer.y()-15.0)<1.0);
+        for(const auto* marker:{"ROW_AFIRST","ROW_ALAST","ROW_BFIRST","ROW_BLAST"})assert(after.contains(marker));
+    }
+    auto bad=code;bad.replace("Me!HeaderText.Left=IIf", "Me!FooterText.Left=IIf");
+    AccessFormPreview refused("Group cross-section write refusal",source,bad,database,&window);assert(!refused.exportReportPdf(output.filePath("refused.pdf"))&&refused.close());
+    auto badRead=code;badRead.replace("If Me!HeaderText.Left=750", "If Me!FooterText.Top=750");
+    AccessFormPreview refusedRead("Group cross-section transient read refusal",source,badRead,database,&window);assert(!refusedRead.exportReportPdf(output.filePath("refused-read.pdf"))&&refusedRead.close());
+    assert(sql.exec("SELECT count(*) FROM group_format_write_rows")&&sql.next()&&sql.value(0).toInt()==4);sql.finish();window.focusDatabaseWindow();
+}
+
 void testNativeMacroContinuations(MainWindow& window,QSqlDatabase db) {
     using linaccess::VbaValue;QSqlQuery sql(db);assert(sql.exec("CREATE TABLE macro_continuation_gate(id INTEGER PRIMARY KEY,n INTEGER)"));assert(sql.exec("INSERT INTO macro_continuation_gate VALUES(1,0)"));assert(sql.exec("CREATE TABLE macro_continuation_audit(n INTEGER)"));
     sql.prepare("INSERT INTO _la_objects VALUES('module','MacroContinuationCode',?)");sql.addBindValue(QJsonDocument(QJsonObject{{"version",1},{"vba","Public Function MacroContinuationGate() As Boolean\nCurrentDb.Execute \"UPDATE macro_continuation_gate SET n=n+1 WHERE id=1\"\nMacroContinuationGate=(DLookup(\"n\",\"macro_continuation_gate\",\"id=1\") Mod 2)=1\nEnd Function"}}).toJson(QJsonDocument::Compact));assert(sql.exec());sql.finish();
@@ -2467,6 +2560,7 @@ void testNativeProjectGuiExtensions(MainWindow& window,QSqlDatabase db,const std
     testNativeGroupedEventGeometry(window,db);
     testNativeReportFormatGeometryWrite(window,db);
     testNativeReportFormatThenPrintGeometry(window,db);
+    testNativeGroupFormatGeometryWrite(window,db);
     phase("native report geometry and Format/Print events");
     testNativeMacroContinuations(window,db);
     phase("native filters, window commands and macro continuations");
