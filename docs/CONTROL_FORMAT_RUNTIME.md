@@ -254,3 +254,15 @@ No unquoted identifier, numeric-to-text coercion or unproved locale
 ordering is inferred. The actual typed VBA form checks Add/Modify,
 navigation, first-match order and Undo. This is not a claim of full
 Access 2003 collation or original binary-format interpretation.
+
+### Referenced text conditions in report details
+
+The fixed detail-band renderer also accepts the existing bounded
+explicit text-literal Equal/Not Equal rule against an independently
+typed Text or Memo source in the same detail, without coercing a
+numeric value or a painted caption. This is the same ASCII
+case-insensitive comparison and Null exclusion as in the form lane.
+The synthetic report verifies numeric cross-control precedence followed
+by text equality and inequality, distinct actual PDF colors and an
+uncolored Null band. Calculated text operands, text group footers and
+unknown original rule metadata remain unsupported.

@@ -1484,8 +1484,8 @@ bool AccessFormPreview::renderReport(QPrinter& printer) {
     if(layout_.reportPrintLimitations.contains("PageBreak")&&(!pageBreakSupported||breakSections.isEmpty()))return controlFailure("ReportPageBreak: Diese Seitenumbruch-Steuerelemente werden noch nicht vollständig unterstützt.");
     // An opaque Access rule can affect font metrics, visibility or colour.
     // Only a complete exact design-reference and fixed textboxes can
-    // be recorded: directly typed detail fields or the existing numeric
-    // Sum([field]) calculation in a proved group footer.
+    // be recorded: directly typed detail numeric/text fields or the
+    // existing numeric Sum([field]) in a proved group footer.
     struct ConditionalPaintRule {linaccess::NativeConditionalRule condition;int column;QString aggregateControl;};
     struct ConditionalPaintTarget {QString section;int footerLevel=-1;std::vector<ConditionalPaintRule> rules;};
     QMap<QString,ConditionalPaintTarget> conditionalPaint;
@@ -1511,7 +1511,7 @@ bool AccessFormPreview::renderReport(QPrinter& printer) {
                     if(verified.footerLevel<0)return failure();
                 }
                 for(const auto& rule:*rules){
-                    if(rule.textComparison())return failure();
+                    if(rule.textComparison()&&verified.footerLevel>=0)return failure();
                     const auto name=rule.type==1?QString::fromUtf8(rule.expressionControl).toCaseFolded():key;
                     const auto reference=std::find_if(layout_.controls.cbegin(),layout_.controls.cend(),[&](const auto& c){return c.name.toCaseFolded()==name;});
                     if(reference==layout_.controls.cend()||reference->type!="TextBox"||reference->section!=item.section||reference->runningSum)return failure();
@@ -1524,7 +1524,11 @@ bool AccessFormPreview::renderReport(QPrinter& printer) {
                     }else if(field.startsWith('[')&&field.endsWith(']'))field=field.mid(1,field.size()-2);
                     int column=-1;
                     for(int i=0;i<dataColumns_.size();++i)if(dataColumns_[i].compare(field,Qt::CaseInsensitive)==0){if(column>=0)return failure();column=i;}
-                    if(column<0||!QSet<QString>{"INTEGER","INT","INTEGER1","INTEGER2","INTEGER4","CURRENCY_TICKS","DECIMAL_EXACT"}.contains(runningColumnTypes[column].toUpper()))return failure();
+                    if(column<0)return failure();
+                    const auto type=runningColumnTypes[column].toUpper();
+                    if(rule.textComparison()){
+                        if(!QSet<QString>{"TEXT","MEMO","LONGTEXT","CHAR","VARCHAR"}.contains(type))return failure();
+                    }else if(!QSet<QString>{"INTEGER","INT","INTEGER1","INTEGER2","INTEGER4","CURRENCY_TICKS","DECIMAL_EXACT"}.contains(type))return failure();
                     if(!aggregateControl.isEmpty()&&dataTypes_.value(dataColumns_[column].toCaseFolded()).compare(runningColumnTypes[column],Qt::CaseInsensitive)!=0)return failure();
                     (void)resolveOleColor(rule.style.foreColor);(void)resolveOleColor(rule.style.backColor);
                     verified.rules.push_back({rule,column,aggregateControl});

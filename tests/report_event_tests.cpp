@@ -555,7 +555,7 @@ void testReportConditionalReferenceDetail() {
     QTemporaryDir output;assert(output.isValid());auto db=QSqlDatabase::addDatabase("QSQLITE","native-report-conditional-reference");db.setDatabaseName(":memory:");assert(db.open());
     QSqlQuery query(db);
     assert(query.exec("CREATE TABLE native_report_conditional(id INTEGER4 PRIMARY KEY,amount INTEGER4,marker TEXT)"));
-    assert(query.exec("INSERT INTO native_report_conditional VALUES(1,99,'FIRST_ROW'),(2,100,'SECOND_ROW'),(3,NULL,'NULL_ROW'),(4,200,'LAST_ROW')"));
+    assert(query.exec("INSERT INTO native_report_conditional VALUES(1,99,'FIRST_ROW'),(2,100,'SECOND_ROW'),(3,NULL,'NULL_ROW'),(4,200,'LAST_ROW'),(5,NULL,NULL)"));
     assert(query.exec("CREATE TABLE _la_access_artifacts(id INTEGER PRIMARY KEY,source_sha256 TEXT,source_filename TEXT,kind TEXT,name TEXT,status TEXT,format TEXT,detail TEXT,source_bytes BLOB)"));
     const QByteArray source=R"REPORT(Begin Report
 RecordSource ="SELECT id,amount,marker FROM native_report_conditional ORDER BY id"
@@ -593,9 +593,11 @@ End
     const QJsonObject yellow{{"index",0},{"type",0},{"operator",5},{"expression1",QJsonObject{{"managed_type","Int32"},{"value","100"}}},{"expression2",QJsonValue::Null},{"fore_color",0},{"back_color",65535},{"font_bold",true},{"font_italic",false},{"font_underline",false},{"enabled",true}};
     auto green=yellow;green["index"]=1;green["operator"]=4;green["expression1"]=QJsonObject{{"managed_type","Int32"},{"value","0"}};green["back_color"]=65280;
     auto blue=yellow;blue["type"]=1;blue["operator"]=QJsonValue::Null;blue["expression1"]=QJsonObject{{"managed_type","String"},{"value","[Amount] <= 100"}};blue["back_color"]=16711680;blue["fore_color"]=16777215;
+    auto magenta=yellow;magenta["index"]=1;magenta["operator"]=2;magenta["expression1"]=QJsonObject{{"managed_type","String"},{"value",R"EXPR("null_row")EXPR"}};magenta["back_color"]=16711935;
+    auto red=yellow;red["index"]=2;red["operator"]=3;red["expression1"]=QJsonObject{{"managed_type","String"},{"value",R"EXPR("FIRST_ROW")EXPR"}};red["back_color"]=255;
     QJsonObject obj{{"kind","report"},{"name","ConditionalDetail"},{"source_sha256",sourceHash},{"status","inspected"},{"controls",QJsonArray{
         QJsonObject{{"control","Amount"},{"status","read"},{"count",2},{"rules",QJsonArray{yellow,green}}},
-        QJsonObject{{"control","Marker"},{"status","read"},{"count",1},{"rules",QJsonArray{blue}}}}}};
+        QJsonObject{{"control","Marker"},{"status","read"},{"count",3},{"rules",QJsonArray{blue,magenta,red}}}}}};
     const QByteArray packet=QJsonDocument(QJsonObject{{"format","linaccess-access11-conditional-reference-v1"},{"source_sha256",origin},{"handoff_sha256",archive},{"access_version","11.0"},{"view","design"},{"records_read",false},{"vba_requested",false},{"objects",QJsonArray{obj}}}).toJson();
     assert(query.prepare("INSERT INTO _la_access_artifacts(source_sha256,source_filename,kind,name,status,format,source_bytes) VALUES (?,'synthetic.mdb','report','ConditionalDetail','source_only','access-saveastext',?)"));
     query.addBindValue(origin);query.addBindValue(source);assert(query.exec());query.finish();
@@ -618,17 +620,19 @@ End
         const auto prefix=output.filePath("conditional-colors");QProcess raster;raster.start(tool,{"-r","96","-png",target,prefix});assert(raster.waitForFinished(20000)&&raster.exitCode()==0);
         const QImage page(prefix+"-1.png");assert(!page.isNull());
         const auto rows=[&](QColor c){QList<int> ys;for(int y=0;y<page.height();++y){int pixels=0;for(int x=0;x<page.width();++x)if(page.pixelColor(x,y)==c)++pixels;if(pixels>=40)ys.append(y);}return ys;};
-        const auto y=rows(Qt::yellow),g=rows(Qt::green),b=rows(Qt::blue);
+        const auto y=rows(Qt::yellow),g=rows(Qt::green),b=rows(Qt::blue),m=rows(Qt::magenta),r=rows(Qt::red);
         assert(y.size()>=10&&g.size()>=20&&b.size()>=20&&y.last()<g.first()&&g.last()>b.last());
+        assert(m.size()>=10&&r.size()>=10&&b.last()<m.first()&&m.last()<r.first());
+        assert(m.last()-m.first()+1<=35&&r.last()-r.first()+1<=35); // Null text in fifth band does not match inequality.
     }
     {
         AccessFormPreview missing("ConditionalDetail",source+"\n",{},db);assert(missing.hasDataSource()&&!missing.exportReportPdf(target));
         assert(missing.property("la_report_output_error").toString().startsWith("ReportConditionalFormat:")&&missing.close());
     }
     assert(previous.open(QIODevice::ReadOnly)&&previous.readAll()==pdf);previous.close();
-    assert(query.exec("SELECT amount FROM native_report_conditional ORDER BY id")&&query.next()&&query.value(0).toInt()==99&&query.next()&&query.value(0).toInt()==100&&query.next()&&query.value(0).isNull()&&query.next()&&query.value(0).toInt()==200&&!query.next());query.finish();
+    assert(query.exec("SELECT amount FROM native_report_conditional ORDER BY id")&&query.next()&&query.value(0).toInt()==99&&query.next()&&query.value(0).toInt()==100&&query.next()&&query.value(0).isNull()&&query.next()&&query.value(0).toInt()==200&&query.next()&&query.value(0).isNull()&&!query.next());query.finish();
     assert(query.exec("SELECT source_bytes FROM _la_access_artifacts WHERE kind='report'")&&query.next()&&query.value(0).toByteArray()==source&&!query.next());query.finish();db.close();
-    std::cout<<"Matched conditional report reference: detail band first-match, row colors, restoration and missing-reference PDF refusal verified\n";
+    std::cout<<"Matched conditional report reference: detail band numeric/text first-match, row colors, restoration and missing-reference PDF refusal verified\n";
 }
 
 
