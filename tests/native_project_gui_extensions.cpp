@@ -1,4 +1,5 @@
 #include <QScopeGuard>
+#include <cmath>
 #include <QTemporaryDir>
 #include <QFile>
 #include <QProcess>
@@ -1609,9 +1610,63 @@ End Sub
         assert(!after.contains("HEADER_A")&&after.contains("HEADER_B")&&after.contains("FOOTER_A")&&!after.contains("FOOTER_B"));
         assert(after.contains("ROW_AMARK")&&after.contains("ROW_BMARK"));
     }
+    auto formatSource=source;formatSource.replace("OnPrint =", "OnFormat =");
+    auto formatCode=code;formatCode.replace("_Print(","_Format(");formatCode.replace("PrintCount","FormatCount");
+    const auto formattedPath=output.filePath("group-formatted.pdf");generate("Group format geometry",formatSource,formatCode,formattedPath);
+    if(!textTool.isEmpty()) {QProcess process;process.start(textTool,{"-layout",formattedPath,"-"});assert(process.waitForFinished(5000)&&process.exitCode()==0);const auto formatted=process.readAllStandardOutput();assert(!formatted.contains("HEADER_A")&&formatted.contains("HEADER_B")&&formatted.contains("FOOTER_A")&&!formatted.contains("FOOTER_B")&&formatted.contains("ROW_AMARK")&&formatted.contains("ROW_BMARK"));}
     auto badCode=code;badCode.replace("Me!grp = \"A\"","Me!HeaderText = \"HEADER_A\"");
     AccessFormPreview refused("Group geometry alias refused",source,badCode,database,&window);assert(!refused.exportReportPdf(output.filePath("refused.pdf")));assert(refused.close());
     assert(sql.exec("SELECT count(*) FROM native_group_event_geometry")&&sql.next()&&sql.value(0).toInt()==2);sql.finish();window.focusDatabaseWindow();
+}
+
+void testNativeReportFormatGeometryWrite(MainWindow& window,QSqlDatabase database) {
+    using linaccess::VbaValue;
+    QSqlQuery sql(database);assert(sql.exec("CREATE TABLE native_report_format_geometry(id INTEGER PRIMARY KEY,marker TEXT)"));assert(sql.exec("INSERT INTO native_report_format_geometry VALUES(1,'ROW_FIRST'),(2,'ROW_SECOND')"));sql.finish();
+    const QByteArray source=R"REPORT(Begin Report
+RecordSource ="SELECT id,marker FROM native_report_format_geometry ORDER BY id"
+Width =5000
+Begin Section
+Name ="GeometryDetail"
+Height =900
+OnFormat ="[Event Procedure]"
+Begin TextBox
+Name ="RowText"
+ControlSource ="marker"
+Left =300
+Top =150
+Width =2400
+Height =300
+End
+End
+End)REPORT";
+    const QByteArray code=R"VBA(Option Explicit
+Private Sub GeometryDetail_Format(Cancel As Integer, FormatCount As Integer)
+Me!RowText.Left=IIf(Me!id=1,300,1500)
+Me!RowText.Top=IIf(Me!RowText.Left=1500,300,150)
+Me!RowText.Width=2100
+Me!RowText.Height=300
+End Sub
+)VBA";
+    QTemporaryDir output;assert(output.isValid());const auto beforePath=output.filePath("before.pdf"),afterPath=output.filePath("after.pdf");
+    auto baseline=source;baseline.replace("OnFormat =\"[Event Procedure]\"","OnFormat =\"\"");
+    AccessFormPreview original("Format move baseline",baseline,{},database,&window);assert(original.exportReportPdf(beforePath)&&original.close());
+    AccessFormPreview report("Format move actual",source,code,database,&window);assert(report.exportReportPdf(afterPath));
+    auto control=makePreviewFormObject(report)->objectItem("RowText").object;
+    assert(control->member("Left",{}).number==300&&control->member("Top",{}).number==150&&control->member("Width",{}).number==2400);
+    assert(report.close());
+    const auto textTool=QStandardPaths::findExecutable("pdftotext");
+    if(!textTool.isEmpty()) {
+        const auto textOf=[&](const QString& path){QProcess process;process.start(textTool,{"-bbox",path,"-"});assert(process.waitForFinished(5000)&&process.exitCode()==0);return QString::fromUtf8(process.readAllStandardOutput());};
+        const auto coordinates=[](const QString& text,const QString& marker){const QRegularExpression expr(QStringLiteral(R"bbox(<word[^>]*xMin="([0-9.]+)"[^>]*yMin="([0-9.]+)"[^>]*>)bbox")+QRegularExpression::escape(marker)+"</word>");const auto match=expr.match(text);assert(match.hasMatch());return QPointF(match.captured(1).toDouble(),match.captured(2).toDouble());};
+        const auto before=textOf(beforePath),after=textOf(afterPath);
+        const auto first=coordinates(after,"ROW_FIRST")-coordinates(before,"ROW_FIRST"),second=coordinates(after,"ROW_SECOND")-coordinates(before,"ROW_SECOND");
+        assert(std::abs(first.x())<1.0&&std::abs(first.y())<1.0);
+        assert(std::abs(second.x()-60.0)<1.0&&std::abs(second.y()-7.5)<1.0);
+    }
+    QFile originalPdf(beforePath);assert(originalPdf.open(QIODevice::ReadOnly));const auto originalBytes=originalPdf.readAll();originalPdf.close();
+    auto bad=code;bad.replace("IIf(Me!id=1,300,1500)","4800");AccessFormPreview refused("Format move refusal",source,bad,database,&window);
+    assert(!refused.exportReportPdf(beforePath)&&refused.close());assert(originalPdf.open(QIODevice::ReadOnly)&&originalPdf.readAll()==originalBytes);originalPdf.close();
+    assert(sql.exec("SELECT count(*) FROM native_report_format_geometry")&&sql.next()&&sql.value(0).toInt()==2);sql.finish();window.focusDatabaseWindow();
 }
 
 void testNativeMacroContinuations(MainWindow& window,QSqlDatabase db) {
@@ -2362,6 +2417,7 @@ void testNativeProjectGuiExtensions(MainWindow& window,QSqlDatabase db,const std
     testNativeReportControlGeometry(window,db);
     testNativeReportEventGeometry(window,db);
     testNativeGroupedEventGeometry(window,db);
+    testNativeReportFormatGeometryWrite(window,db);
     phase("native form window and control geometry");
     testNativeMacroContinuations(window,db);
     phase("native filters, window commands and macro continuations");
