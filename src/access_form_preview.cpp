@@ -4005,7 +4005,7 @@ QColor AccessFormPreview::resolveOleColor(qint32 color) {
 }
 
 void AccessFormPreview::applyForeColor(QWidget* widget,const linaccess::AccessVisualControl& control) {
-    const bool formTextbox=widget->property("la_access_form_textbox").toBool()&&control.type=="TextBox";
+    const bool formTextbox=(widget->property("la_access_form_textbox").toBool()&&control.type=="TextBox")||(widget->property("la_access_form_combobox").toBool()&&control.type=="ComboBox");
     if (!supportsControlFont(control) || (!control.foreColor&&!formTextbox)) return;
     const auto native=QApplication::palette();
     const auto color=control.foreColor?resolveOleColor(*control.foreColor):native.color(QPalette::Active,QPalette::Text);
@@ -4028,6 +4028,15 @@ void AccessFormPreview::applyForeColor(QWidget* widget,const linaccess::AccessVi
 }
 
 void AccessFormPreview::applyControlBackground(QWidget* widget,const linaccess::AccessVisualControl& control) {
+    if(control.type=="ComboBox"&&widget->property("la_access_form_combobox").toBool()){
+        if(auto* combo=qobject_cast<QComboBox*>(widget)){
+            const auto background=control.backColor?resolveOleColor(*control.backColor):QApplication::palette().color(QPalette::Active,QPalette::Base);
+            const auto apply=[&](QWidget* target){if(!target)return;target->ensurePolished();auto palette=target->palette();
+                for(const auto group:{QPalette::Active,QPalette::Inactive})palette.setColor(group,QPalette::Base,background);
+                palette.setColor(QPalette::Disabled,QPalette::Base,!control.enabled&&control.locked?background:QApplication::palette().color(QPalette::Disabled,QPalette::Base));target->setPalette(palette);};
+            apply(combo);apply(combo->lineEdit());return;
+        }
+    }
     if (!supportsTextAlignment(control)) return;
     widget->ensurePolished();
     const auto role=control.type=="TextBox" ? QPalette::Base : QPalette::Window;
@@ -4115,7 +4124,7 @@ std::shared_ptr<linaccess::NativeConditionalCollection> AccessFormPreview::makeC
         const auto operand=std::find_if(layout_.controls.cbegin(),layout_.controls.cend(),[&](const auto& c){return c.name.toCaseFolded()==reference;});
         if(!operandWidget||operand==layout_.controls.cend())
             throw VbaRuntimeError(3251,"Conditional reference unavailable");
-        const auto comboOperand=rule.type==1&&operand->type=="ComboBox"&&qobject_cast<QComboBox*>(operandWidget)
+        const auto comboOperand=operand->type=="ComboBox"&&qobject_cast<QComboBox*>(operandWidget)
             &&columnIndex(operand->controlSource,dataColumns_)>=0;
         if(!comboOperand&&(operand->type!="TextBox"||!qobject_cast<QLineEdit*>(operandWidget)))
             throw VbaRuntimeError(3251,"Conditional reference requires a supported textbox or bound lookup operand");
@@ -4133,7 +4142,9 @@ void AccessFormPreview::recoverAuthoredConditionalFormats() {
     if(design.isEmpty())throw VbaRuntimeError(3251,"Native conditional design unavailable");
     for(auto at=design.cbegin();at!=design.cend();++at){
         auto* widget=controls_.value(at.key()).data();
-        if(!widget||!qobject_cast<QLineEdit*>(widget))throw VbaRuntimeError(3251,"Native conditional design textbox unavailable");
+        const auto target=std::find_if(layout_.controls.cbegin(),layout_.controls.cend(),[&](const auto& c){return c.name.toCaseFolded()==at.key();});
+        if(!widget||target==layout_.controls.cend()||(!qobject_cast<QLineEdit*>(widget)&&!(target->type=="ComboBox"&&qobject_cast<QComboBox*>(widget)&&columnIndex(target->controlSource,dataColumns_)>=0)))
+            throw VbaRuntimeError(3251,"Native conditional design target unavailable");
         conditionalStore(true)->collections.insert(at.key(),makeConditionalCollection(at.key(),at.value()));
         widget->setProperty("la_conditional_design_live",true);
     }
@@ -4152,7 +4163,9 @@ void AccessFormPreview::recoverNativeConditionalFormats(const QByteArray& source
         const auto key=item.name.toCaseFolded();auto* widget=controls_.value(key).data();
         if(!widget)continue;
         widget->setProperty("la_conditional_reference_live",false);
-        if(item.conditionalFormatInvalid||item.type!="TextBox"||item.backStyle!=1||!qobject_cast<QLineEdit*>(widget))continue;
+        const bool textbox=item.type=="TextBox"&&qobject_cast<QLineEdit*>(widget);
+        const bool combo=item.type=="ComboBox"&&qobject_cast<QComboBox*>(widget)&&columnIndex(item.controlSource,dataColumns_)>=0;
+        if(item.conditionalFormatInvalid||(!textbox&&!combo)||item.backStyle!=1)continue;
         const auto rules=evidence->supported.constFind(key);
         if(rules==evidence->supported.cend()||rules->empty())continue;
         try {
@@ -4168,9 +4181,11 @@ std::shared_ptr<linaccess::NativeConditionalCollection> AccessFormPreview::nativ
     const auto key=name.toCaseFolded();auto* widget=controls_.value(key).data();
     const auto found=std::find_if(layout_.controls.cbegin(),layout_.controls.cend(),[&](const auto& item){return item.name.toCaseFolded()==key;});
     if(!widget||found==layout_.controls.cend())throw VbaRuntimeError(2465,"Conditional control unavailable");
+    const bool textbox=found->type=="TextBox"&&qobject_cast<QLineEdit*>(widget);
+    const bool combo=found->type=="ComboBox"&&qobject_cast<QComboBox*>(widget)&&columnIndex(found->controlSource,dataColumns_)>=0;
     if(layout_.kind!=AccessDocumentKind::Form||layout_.defaultView!=0||openingFormView_!=0||layout_.viewsAllowed==2||
-       closed_||closing_||(!dataSourceAvailable_&&!layout_.recordSource.trimmed().isEmpty())||found->type!="TextBox"||!qobject_cast<QLineEdit*>(widget)||found->backStyle!=1)
-        throw VbaRuntimeError(3251,"Conditional formatting requires a supported single-form textbox");
+       closed_||closing_||(!dataSourceAvailable_&&!layout_.recordSource.trimmed().isEmpty())||(!textbox&&!combo)||found->backStyle!=1)
+        throw VbaRuntimeError(3251,"Conditional formatting requires a supported single-form textbox or bound lookup");
     if(auto* store=conditionalStore(false))if(auto existing=store->collections.value(key))return existing;
     if(found->conditionalFormatSeen||layout_.viewsAllowed!=1)
         throw VbaRuntimeError(3251,"No complete supported conditional rule reference");
@@ -4189,9 +4204,9 @@ linaccess::VbaValue AccessFormPreview::nativeConditionalOperand(const QString& t
     if(!widget||found==layout_.controls.cend())throw VbaRuntimeError(2465,"Conditional reference unavailable");
     const auto source=found->controlSource.trimmed();
     const auto* combo=qobject_cast<const QComboBox*>(widget);
-    const bool comboOperand=rule.type==1&&found->type=="ComboBox"&&combo&&columnIndex(source,dataColumns_)>=0;
+    const bool comboOperand=found->type=="ComboBox"&&combo&&columnIndex(source,dataColumns_)>=0;
     if(!comboOperand&&(found->type!="TextBox"||!qobject_cast<const QLineEdit*>(widget)))throw VbaRuntimeError(3251,"Conditional reference requires a supported textbox or bound lookup operand");
-    if(rule.type==2)return VbaValue::logical(QApplication::focusWidget()==widget);
+    if(rule.type==2){const auto* focus=QApplication::focusWidget();return VbaValue::logical(focus&&(focus==widget||(comboOperand&&widget->isAncestorOf(focus))));}
     const auto type=widget->property("la_sql_type").toString().toUpper();
     std::optional<VbaValue> comboFallback;
     if(comboOperand&&(!combo->property("la_rows_loaded").toBool()||
@@ -4464,6 +4479,7 @@ void AccessFormPreview::buildControls(QWidget* canvas) {
         }
         if (!widget) continue;
         if(layout_.kind==linaccess::AccessDocumentKind::Form&&control.type=="TextBox")widget->setProperty("la_access_form_textbox",true);
+        if(layout_.kind==linaccess::AccessDocumentKind::Form&&control.type=="ComboBox")widget->setProperty("la_access_form_combobox",true);
         applyControlFont(widget,control);
         applyForeColor(widget,control);
         applyControlBackground(widget,control);

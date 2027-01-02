@@ -3776,9 +3776,23 @@ End
     state(1,1,"Alpha",Qt::white);root->assignItem("Choice",VbaValue::integer(2));assert(root->item("Choice").asNumber()==2&&combo->currentText()=="Beta"&&note->palette().color(QPalette::Active,QPalette::Base)==QColor(Qt::yellow));root->member("Undo",{});state(1,1,"Alpha",Qt::white);
     const QJsonObject condition{{"type",1},{"expression1","[Choice] = 2"},{"font_bold",false},{"font_italic",false},{"font_underline",false},{"fore_color",0},{"back_color",65535}};
     const auto design=nativeConditionalDesign(QJsonObject{{"Note",QJsonArray{condition}}},parseAccessFormLayout(QString::fromUtf8(source)));assert(design.size()==1);
-    int error=0;try{(void)nativeConditionalDesign(QJsonObject{{"Choice",QJsonArray{condition}}},parseAccessFormLayout(QString::fromUtf8(source)));}catch(const VbaRuntimeError& e){error=e.number;}assert(error==3251);
-    assert(!preview.hasUnsavedChanges()&&preview.close());assert(q.exec("SELECT ChoiceID FROM LookupRuleRows ORDER BY ID")&&q.next()&&q.value(0).toInt()==1&&q.next()&&q.value(0).toInt()==2&&q.next()&&q.value(0).isNull()&&!q.next());q.finish();
-    std::cout<<"Bound lookup conditional operand: actual typed key rather than caption, navigation, Null, Undo and saved rule validation verified\n";
+    const auto comboDesign=nativeConditionalDesign(QJsonObject{{"Choice",QJsonArray{condition}}},parseAccessFormLayout(QString::fromUtf8(source)));assert(comboDesign.size()==1);
+    auto comboRules=root->objectMember("Choice",{}).object->objectMember("FormatConditions",{}).object;
+    auto comboRule=comboRules->objectMember("Add",{VbaValue::integer(0),VbaValue::integer(2),VbaValue::integer(2)}).object;
+    comboRule->assign("BackColor",VbaValue::longInteger(65535));comboRule->assign("FontBold",VbaValue::logical(true));assert(combo->lineEdit());
+    const auto comboAppearance=[&](QColor c,bool bold){assert(combo->palette().color(QPalette::Active,QPalette::Base)==c&&combo->lineEdit()->palette().color(QPalette::Active,QPalette::Base)==c&&combo->lineEdit()->font().bold()==bold);};
+    comboAppearance(Qt::white,false);state(2,2,"Beta",Qt::yellow);comboAppearance(Qt::yellow,true);state(1,1,"Alpha",Qt::white);comboAppearance(Qt::white,false);
+    auto focusRule=comboRules->objectMember("Add",{VbaValue::integer(2)}).object;focusRule->assign("BackColor",VbaValue::longInteger(16711680));
+    QApplication::setActiveWindow(&preview);preview.activateWindow();note->setFocus();QApplication::processEvents();comboAppearance(Qt::white,false);combo->setFocus();QApplication::processEvents();assert(QApplication::focusWidget()==combo||combo->isAncestorOf(QApplication::focusWidget()));comboAppearance(Qt::blue,false);note->setFocus();QApplication::processEvents();comboAppearance(Qt::white,false);
+    assert(!preview.hasUnsavedChanges()&&preview.close());
+    assert(q.exec("CREATE TABLE _la_objects(kind TEXT NOT NULL,name TEXT NOT NULL,definition TEXT NOT NULL,PRIMARY KEY(kind,name))"));
+    assert(q.exec("CREATE TABLE _la_access_artifacts(id INTEGER PRIMARY KEY,kind TEXT,name TEXT,source_bytes BLOB,source_sha256 TEXT,status TEXT,format TEXT)"));q.finish();
+    const QJsonObject lookup{{"type","ComboBox"},{"name","Choice"},{"control_source","ChoiceID"},{"row_source_type","Value List"},{"row_source","1;Alpha;2;Beta"},{"column_count",2},{"bound_column",1},{"column_widths","0;1440"}};
+    const QJsonObject valueCondition{{"type",0},{"operator",2},{"expression1","2"},{"font_bold",true},{"font_italic",false},{"font_underline",false},{"fore_color",0},{"back_color",65535}};
+    const QJsonObject def{{"table","LookupRuleRows"},{"fields",QJsonArray{"ID","Note"}},{"controls",QJsonArray{lookup}},{"conditional_formats",QJsonObject{{"Choice",QJsonArray{valueCondition}}}}};
+    const QString name="Saved lookup formatting";(void)storeNativeDesign(db,"form",name,def,{});const auto stored=loadNativeStoredForm(db,name);assert(stored);AccessFormPreview saved(name,stored->layout,stored->code,db);auto* savedCombo=saved.findChild<QComboBox*>("access-control-Choice");auto* savedSelector=saved.findChild<QComboBox*>("access-record-selector");assert(savedCombo&&savedSelector&&savedCombo->property("la_conditional_design_live").toBool());savedSelector->setCurrentIndex(2);auto savedRoot=makePreviewFormObject(saved);savedRoot->objectMember("Choice",{}).object->member("Requery",{});QApplication::processEvents();assert(savedRoot->item("Choice").asNumber()==2&&savedCombo->currentText()=="Beta"&&savedCombo->lineEdit()->palette().color(QPalette::Active,QPalette::Base)==QColor(Qt::yellow)&&savedCombo->lineEdit()->font().bold());assert(saved.close());
+    assert(q.exec("SELECT ChoiceID FROM LookupRuleRows ORDER BY ID")&&q.next()&&q.value(0).toInt()==1&&q.next()&&q.value(0).toInt()==2&&q.next()&&q.value(0).isNull()&&!q.next());q.finish();
+    std::cout<<"Bound lookup conditional formatting: actual typed key rather than caption, textbox expression, displayed combo value and focus, navigation, Null, Undo and saved lookup design verified\n";
 }
 
 void testNativeConditionalFractionalSign() {

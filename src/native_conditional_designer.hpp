@@ -25,7 +25,7 @@ inline std::optional<QJsonObject> editNativeConditionalDesign(QWidget* parent,co
     QDialog dialog(parent);dialog.setObjectName("native-conditional-designer");dialog.setWindowTitle("Bedingte Formatierung");dialog.resize(720,580);
     auto* outer=new QVBoxLayout(&dialog);auto* target=new QComboBox(&dialog);target->setObjectName("conditional-target");
     QMap<QString,AccessVisualControl> choices;
-    for(const auto& item:layout.controls)if(item.type=="TextBox"&&item.section=="Section"&&item.tabPageIndex<0&&item.optionGroupIndex<0&&item.backStyle==1&&!item.conditionalFormatSeen)choices.insert(item.name,item);
+    for(const auto& item:layout.controls)if((item.type=="TextBox"||(item.type=="ComboBox"&&!item.controlSource.trimmed().isEmpty()&&!item.controlSource.trimmed().startsWith('=')))&&item.section=="Section"&&item.tabPageIndex<0&&item.optionGroupIndex<0&&item.backStyle==1&&!item.conditionalFormatSeen)choices.insert(item.name,item);
     for(auto at=choices.cbegin();at!=choices.cend();++at)target->addItem(at.key(),at.key());
     for(auto at=original.begin();at!=original.end();++at)if(!choices.contains(at.key()))target->addItem(at.key()+" (nicht mehr verfügbar)",at.key());
     outer->addWidget(new QLabel("Steuerelement:",&dialog));outer->addWidget(target);
@@ -88,7 +88,7 @@ inline std::optional<QJsonObject> editNativeConditionalDesign(QWidget* parent,co
     });
     QObject::connect(buttons,&QDialogButtonBox::rejected,&dialog,&QDialog::reject);
     QObject::connect(buttons,&QDialogButtonBox::accepted,&dialog,[&]{capture();try{(void)nativeConditionalDesign(draft,layout);dialog.accept();}catch(const std::exception& e){status->setText(QString::fromUtf8(e.what()));}});
-    if(target->count()==0){status->setText("Keine unterstützten Textfelder vorhanden.");}
+    if(target->count()==0){status->setText("Keine unterstützten Text- oder gebundenen Kombinationsfelder vorhanden.");}
     load();return dialog.exec()==QDialog::Accepted?std::optional<QJsonObject>(draft):std::nullopt;
 }
 }

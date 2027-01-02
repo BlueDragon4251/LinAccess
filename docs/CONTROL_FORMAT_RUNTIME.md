@@ -398,3 +398,15 @@ lazy/unloaded, an unchanged bound record supplies its existing typed
 value without fetching the row source. Unsupported or unmatched pending
 editor input is refused. Null, numeric key/caption separation, navigation
 and Undo are exercised; the target remains a supported textbox.
+
+### Bound lookup targets
+
+A directly bound standalone ComboBox in a supported single Form View can
+also own native or completely matched imported rules. Field-value rules
+consume the actual typed bound key, not the displayed caption, and can
+use the stable lazy-bound value without loading the list. Focus conditions
+accept actual focus of the combo or its editor. The closed displayed
+control and editor receive the matched font and palette; no per-row
+dropdown formatting is claimed. Native stored design and runtime
+creation, selection, Null, navigation, Undo and real focus transitions
+are exercised. Unbound and unsupported lookup targets remain guarded.

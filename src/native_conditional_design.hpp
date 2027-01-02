@@ -23,14 +23,14 @@ inline NativeConditionalDesign nativeConditionalDesign(const QJsonValue& value,c
     if(body.isEmpty())return {};
     if(layout.kind!=AccessDocumentKind::Form||layout.defaultView!=0||layout.viewsAllowed==2)
         throw VbaRuntimeError(3251,"Native conditional design requires single Form View");
-    const auto control=[&](const QString& name,bool reference=false)->const AccessVisualControl*{
+    const auto control=[&](const QString& name)->const AccessVisualControl*{
         const AccessVisualControl* found=nullptr;
         for(const auto& item:layout.controls)if(item.name.compare(name,Qt::CaseInsensitive)==0){
             if(found)throw VbaRuntimeError(5,"Ambiguous conditional design control");
             found=&item;
         }
-        if(!found||(found->type!="TextBox"&&!(reference&&found->type=="ComboBox"&&!found->controlSource.trimmed().isEmpty()&&!found->controlSource.trimmed().startsWith('=')))||found->section!="Section"||found->tabPageIndex>=0||found->optionGroupIndex>=0)
-            throw VbaRuntimeError(3251,"Conditional design requires a supported standalone textbox");
+        if(!found||(found->type!="TextBox"&&!(found->type=="ComboBox"&&!found->controlSource.trimmed().isEmpty()&&!found->controlSource.trimmed().startsWith('=')))||found->section!="Section"||found->tabPageIndex>=0||found->optionGroupIndex>=0)
+            throw VbaRuntimeError(3251,"Conditional design requires a supported standalone textbox or bound lookup");
         return found;
     };
     const auto integer=[](const QJsonValue& input,int lower,int upper){
@@ -72,7 +72,7 @@ inline NativeConditionalDesign nativeConditionalDesign(const QJsonValue& value,c
                 const auto first=expression(rule.value("expression1"));
                 if(rule.contains("operator")||rule.contains("expression2"))throw VbaRuntimeError(5,"Expression condition does not use a comparison operator");
                 parsed=nativeConditionalExpression(first,style);
-                (void)control(QString::fromUtf8(parsed.expressionControl),true);
+                (void)control(QString::fromUtf8(parsed.expressionControl));
             }else{
                 const auto first=expression(rule.value("expression1"));
                 const auto op=integer(rule.value("operator"),0,7);const bool two=op==0||op==1;
