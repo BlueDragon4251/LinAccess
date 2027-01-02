@@ -757,3 +757,22 @@ qry tblArtikel fuer Kassa, tblSchaltflaecheGeldflussBuchung, and
 qryReNrSearchPrint. The last receipt-search query has not received a
 successful live-form result comparison here; printing and actual daily
 closure remain separate acceptance dependencies.
+
+## Repeated physical fields in selection designs
+
+An explicitly named output may reuse a physical field, including separate
+Sum, Avg and Count columns, or a separately hidden Where row in a totals
+query. Each output label remains unique; repeated physical grouping keys
+must retain their actual occurrence order. Criteria and sorting resolve the
+physical field together with its total mode rather than conflating Sum and
+Avg (or Where and Group By). Ambiguous duplicate labels and repeated action
+fields remain refused, and mixed unsupported sort orders remain SQL-only.
+
+The native grid permits adding the selected physical field again and assigning
+an alias. Actual dialog tests edit and execute the recovered grouped query,
+save its revised criteria, and add another named projection via the grid's
+field button and in-cell editor. The pinned original Kassa differential
+still accepts 75 of 98 query artifacts, with 69 exact typed row multiset
+matches (222,179 rows), six matching missing-context errors and zero
+mismatches. This extension does not establish additional original receipt,
+report, or Access reference parity.

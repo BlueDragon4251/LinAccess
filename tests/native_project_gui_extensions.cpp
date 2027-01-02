@@ -3541,7 +3541,7 @@ void testNativeQueryTotalsReverse(MainWindow& window,QSqlDatabase db) {
     const auto aggregateSort=nativeQueryDesignFromSql(db,"SELECT category,Sum(amount) AS total FROM reverse_totals WHERE active=1 GROUP BY category ORDER BY Sum(amount) DESC");assert(aggregateSort&&compareSql(aggregateSort->sql,"SELECT category,SUM(amount) AS total FROM reverse_totals WHERE active=1 GROUP BY category ORDER BY SUM(amount) DESC")==2);
     for(const auto* unsupported:{
         "SELECT Count(*) AS n FROM reverse_totals",
-        "SELECT Sum(amount) AS total FROM reverse_totals WHERE amount>0",
+        "SELECT Sum(amount) AS total FROM reverse_totals WHERE amount>qty",
         "SELECT category, active,Sum(amount) AS total FROM reverse_totals GROUP BY active,category",
         "SELECT category,Sum(amount) AS total FROM reverse_totals GROUP BY category HAVING total>10",
         "SELECT category,Sum(amount+Now()) AS total FROM reverse_totals GROUP BY category",
@@ -4228,6 +4228,59 @@ void testNativeQueryDirectFormValuesReverse(MainWindow& window,QSqlDatabase db) 
     setJetSqlObjectResolver(db,{});assert(sql.exec("DROP TABLE reverse_live"));
 }
 
+void testNativeQueryRepeatedFieldsReverse(MainWindow& window,QSqlDatabase db) {
+    using namespace linaccess;
+    QSqlQuery sql(db);assert(sql.exec("CREATE TABLE reverse_repeat(id INTEGER PRIMARY KEY,category TEXT,amount INTEGER)"));
+    assert(sql.exec("INSERT INTO reverse_repeat VALUES(1,'A',10),(2,'A',20),(3,'A',-5),(4,'B',7),(5,'B',NULL)"));sql.finish();
+    const QString name="Native repeated fields";
+    const QString original="SELECT category,Sum(amount) AS total,Avg(amount) AS mean,Count(amount) AS n FROM reverse_repeat WHERE amount>0 GROUP BY category ORDER BY Sum(amount) DESC,Avg(amount) DESC;";
+    const auto recovered=nativeQueryDesignFromSql(db,original);assert(recovered);
+    const auto fields=recovered->state.value("fields").toArray();assert(fields.size()==5);
+    assert(fields[1].toObject().value("name").toString()=="amount"&&fields[1].toObject().value("total").toString()=="Sum"&&fields[2].toObject().value("total").toString()=="Avg"&&fields[3].toObject().value("total").toString()=="Count"&&fields[4].toObject().value("total").toString()=="Where"&&!fields[4].toObject().value("visible").toBool());
+    const auto before=executeAccessQueryPlan(db,compileAccessQuery(original),{}),after=executeAccessQueryPlan(db,compileAccessQuery(recovered->sql),{});
+    assert(before.columns==after.columns&&before.columnTypes==after.columnTypes&&before.rows==after.rows&&after.rows.size()==2);
+    assert(after.rows[0][1].toDouble()==30&&after.rows[0][2].toDouble()==15&&after.rows[0][3].toInt()==2);
+    const auto duplicate=nativeQueryDesignFromSql(db,"SELECT amount AS a,amount AS b FROM reverse_repeat ORDER BY amount");
+    assert(duplicate&&executeAccessQueryPlan(db,compileAccessQuery(duplicate->sql),{}).rows.size()==5);
+    const auto grouped=nativeQueryDesignFromSql(db,"SELECT category AS k1,category AS k2,Sum(amount) AS total FROM reverse_repeat GROUP BY category,category ORDER BY category");
+    assert(grouped&&executeAccessQueryPlan(db,compileAccessQuery(grouped->sql),{}).rows.size()==2);
+    const auto groupedAggregate=nativeQueryDesignFromSql(db,"SELECT amount,Count(amount) AS n FROM reverse_repeat GROUP BY amount ORDER BY amount");
+    assert(groupedAggregate&&executeAccessQueryPlan(db,compileAccessQuery(groupedAggregate->sql),{}).rows.size()==5);
+    for(const auto* unsupported:{
+        "SELECT amount,amount FROM reverse_repeat",
+        "SELECT amount AS dup,category AS dup FROM reverse_repeat",
+        "SELECT category,Sum(amount) AS total,Avg(amount) AS mean FROM reverse_repeat GROUP BY category ORDER BY Avg(amount),Sum(amount)"
+    })assert(!nativeQueryDesignFromSql(db,unsupported));
+    QTimer::singleShot(0,&window,[&]{
+        auto* editor=qobject_cast<QDialog*>(QApplication::activeModalWidget());assert(editor&&editor->objectName()=="native-query-designer");
+        editor->findChild<QLineEdit*>("native-query-name")->setText(name);auto* source=editor->findChild<QPlainTextEdit*>("native-query-sql");source->setPlainText(original);
+        const auto open=[&](bool modify){
+            QTimer::singleShot(0,editor,[&,modify]{
+                auto* dialog=qobject_cast<QDialog*>(QApplication::activeModalWidget());assert(dialog&&dialog->objectName()=="native-query-builder");
+                auto* grid=dialog->findChild<QTableWidget*>("native-query-builder-fields");assert(grid&&grid->rowCount()==6);
+                assert(grid->item(1,1)->text()=="amount"&&grid->item(1,1)->data(Qt::UserRole+1).toString()=="Sum"&&grid->item(2,1)->data(Qt::UserRole+1).toString()=="Avg"&&grid->item(4,1)->data(Qt::UserRole+1).toString()=="Where");
+                if(modify)grid->item(2,4)->setText("> 10");
+                auto* apply=dialog->findChild<QPushButton*>("native-query-builder-apply");assert(apply&&apply->isEnabled());apply->click();
+            });editor->findChild<QPushButton*>("native-query-design")->click();
+        };
+        open(false);assert(source->toPlainText()==original);open(true);assert(source->toPlainText()!=original);
+        auto changed=executeAccessQueryPlan(db,compileAccessQuery(source->toPlainText()),{});assert(changed.rows.size()==1&&changed.rows[0][0].toString()=="A"&&changed.rows[0][1].toDouble()==30);
+        editor->findChild<QPushButton*>("native-query-run")->click();auto* grid=editor->findChild<QTableView*>();assert(grid&&grid->model()->rowCount()==1&&grid->model()->index(0,2).data().toDouble()==15);
+        editor->findChild<QPushButton*>("native-query-save")->click();
+    });action(window,"+ Abfrage")->trigger();
+    const auto revision=findNativeDocument(db,"query",name);assert(revision&&QJsonDocument::fromJson(revision->definition.toUtf8()).object().value("visual_query").toObject().value("design").toObject().value("fields").toArray()[2].toObject().value("criteria").toString()=="> 10");
+    QTimer::singleShot(0,&window,[&]{
+        auto* dialog=qobject_cast<QDialog*>(QApplication::activeModalWidget());assert(dialog&&dialog->objectName()=="native-query-builder");
+        dialog->findChild<QComboBox*>("native-query-builder-source")->setCurrentText("reverse_repeat");
+        auto* grid=dialog->findChild<QTableWidget*>("native-query-builder-fields");assert(grid&&grid->rowCount()==3);
+        grid->setCurrentCell(2,1);dialog->findChild<QPushButton*>("native-query-builder-field-duplicate")->click();
+        assert(grid->rowCount()==4&&grid->item(3,1)->text()=="amount");
+        QApplication::processEvents();QLineEdit* edit=nullptr;for(auto* child:grid->viewport()->findChildren<QLineEdit*>())if(child->isVisible()){assert(!edit);edit=child;}assert(edit);edit->setText("AmountAgain");QTest::keyClick(edit,Qt::Key_Tab);QApplication::processEvents();assert(grid->item(3,2)->text()=="AmountAgain");
+        auto* apply=dialog->findChild<QPushButton*>("native-query-builder-apply");assert(apply&&apply->isEnabled());apply->click();
+    });const auto authored=editNativeQueryDesign(&window,db,{},[]{});assert(authored&&executeAccessQueryPlan(db,compileAccessQuery(authored->sql),{}).columns.size()==4);
+    assert(window.deleteDatabaseObject(1,name).value("error").toInt()==0);assert(sql.exec("DROP TABLE reverse_repeat"));
+}
+
 void testNativeProjectGuiExtensions(MainWindow& window,QSqlDatabase db,const std::function<void(const char*)>& phase) {
     testNativeFocusedRequery(window,db);
     testNativeDataFieldFocus(window,db);
@@ -4255,6 +4308,7 @@ void testNativeProjectGuiExtensions(MainWindow& window,QSqlDatabase db,const std
     testNativeQueryCalculatedCriterionReverse(window,db);phase("native calculated field criteria reverse");
     testNativeQueryNestedRightReverse(window,db);phase("native nested right orientation reverse");
     testNativeQueryDirectFormValuesReverse(window,db);phase("native direct form control SQL reverse");
+    testNativeQueryRepeatedFieldsReverse(window,db);phase("native repeated physical field reverse");
     testNativePhysicalDefaultKeys(window,db);
     testNativeActivePhysicalDefaultKeys(window,db);
     testNativeJoinedQueryDatasheet(window,db);phase("native joined query editable datasheet");
