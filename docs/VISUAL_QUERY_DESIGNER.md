@@ -498,3 +498,28 @@ read-only comparison now includes qryArtNrOPfrei: 41 of 98 queries recover,
 38 original/generated typed row multisets match (177,385 total rows, including
 the 1,000 previously failing rows). Three still fail with matching missing
 parameter error 3061; no accepted query differs in result or availability.
+
+### Dynamic all-fields projection
+
+Access 2003 documents a genuine asterisk column in the MDB design grid:
+it automatically includes fields added to the source later, while separate
+hidden fields can supply sort order and criteria. See the original
+[all-fields design guidance](https://documentation.help/MS-Office-Access-2003/acconUsingAsteriskInDesignGridS.htm)
+and [criteria/sort guidance](https://documentation.help/MS-Office-Access-2003/achowSpecifyCriteriaSortOrderUsingAsteriskInDesignGrid.htm).
+
+A single-source selection now recovers an actual unqualified or qualified
+wildcard row, including DISTINCTROW and DISTINCT. This is not a frozen list
+of the current schema fields. The grid retains separate hidden criteria and
+sort fields and permits native authoring with the all-fields button. Mixed
+visible projections, joined wildcard and grouped/action wildcard designs
+remain outside this deliberately bounded visual path.
+
+The actual query editor recovers and changes a DISTINCTROW star selection,
+runs and saves it, then adds a physical field to the underlying test table.
+The saved SQL immediately returns the new field without regeneration. Tests
+also verify a qualified star from an actual saved QueryDef, authoring a
+wildcard using the native grid, unchanged SQL and proper hidden field state.
+The pinned original Kassa comparison now recovers 53 of 98 query artifacts,
+50 original/generated typed row multisets match (206,425 rows), and three
+both return the same missing-parameter error 3061. No accepted query differs
+in row results or availability.

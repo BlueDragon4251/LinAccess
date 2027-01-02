@@ -3376,7 +3376,7 @@ void testNativeQueryReverse(MainWindow& window,QSqlDatabase db) {
     const auto top=nativeQueryDesignFromSql(db,"SELECT TOP 2 [row id] FROM [manual source] ORDER BY [row id] DESC");assert(top&&top->state.value("top").toInt()==2);
     const auto grouped=nativeQueryDesignFromSql(db,"SELECT [Value] FROM [manual source] GROUP BY [Value] ORDER BY [Value]");assert(grouped&&grouped->state.value("totals").toBool()&&compareSql(grouped->sql,"SELECT [Value] FROM [manual source] GROUP BY [Value] ORDER BY [Value]")==3);
     for(const auto* unsupported:{
-        "SELECT * FROM [manual source]",
+        "SELECT *, [Value] FROM [manual source]",
         "SELECT [Value],[row id] FROM [manual source] ORDER BY [row id],[Value]",
         "SELECT [Value] FROM [manual source] WHERE ([row id]>1 OR [row id]<3) AND [other] IS NOT NULL",
         "SELECT [Value] FROM [manual source] WHERE [row id]>1 AND [row id]<3",
@@ -3392,7 +3392,7 @@ void testNativeQueryReverse(MainWindow& window,QSqlDatabase db) {
     QTimer::singleShot(0,&window,[&]{
         auto* editor=qobject_cast<QDialog*>(QApplication::activeModalWidget());assert(editor&&editor->objectName()=="native-query-designer");
         editor->findChild<QLineEdit*>("native-query-name")->setText(queryName);auto* source=editor->findChild<QPlainTextEdit*>("native-query-sql");auto* design=editor->findChild<QPushButton*>("native-query-design");assert(source&&design);
-        const QString unsupported="SELECT * FROM [manual source]";source->setPlainText(unsupported);
+        const QString unsupported="SELECT *, [Value] FROM [manual source]";source->setPlainText(unsupported);
         QTimer::singleShot(0,editor,[&]{
             auto* dialog=qobject_cast<QDialog*>(QApplication::activeModalWidget());assert(dialog&&dialog->objectName()=="native-query-builder");
             assert(dialog->findChild<QLabel*>("native-query-builder-source-notice")&&dialog->findChild<QComboBox*>("native-query-builder-source")->currentIndex()<0);
@@ -3722,6 +3722,71 @@ void testNativeQueryRightJoinBudget(MainWindow& window,QSqlDatabase db) {
     assert(window.deleteDatabaseObject(1,name).value("error").toInt()==0);assert(sql.exec("DROP TABLE reverse_budget_l"));assert(sql.exec("DROP TABLE reverse_budget_r"));
 }
 
+void testNativeQueryWildcardReverse(MainWindow& window,QSqlDatabase db) {
+    using namespace linaccess;
+    QSqlQuery sql(db);assert(sql.exec("CREATE TABLE reverse_star(id INTEGER PRIMARY KEY,note TEXT,amount INTEGER)"));
+    assert(sql.exec("INSERT INTO reverse_star VALUES(1,'A',10),(2,'B',20),(3,'C',NULL)"));sql.finish();
+    const auto compareSql=[&](const QString& candidate,const QString& reference){
+        QSqlQuery actual(db),expected(db);assert(actual.exec(compileAccessQuery(candidate).sql)&&expected.exec(reference));int count=0;assert(actual.record().count()==expected.record().count());
+        for(int i=0;i<actual.record().count();++i)assert(actual.record().fieldName(i)==expected.record().fieldName(i));
+        while(expected.next()){assert(actual.next());for(int i=0;i<expected.record().count();++i)assert(actual.value(i)==expected.value(i));++count;}
+        assert(!actual.next());return count;
+    };
+    const QString original="SELECT DISTINCTROW * FROM reverse_star WHERE id>1 ORDER BY id;";
+    const auto recovered=nativeQueryDesignFromSql(db,original);assert(recovered);
+    const auto fields=recovered->state.value("fields").toArray();assert(fields.size()==2&&fields[0].toObject().value("wildcard").toString()=="all"&&fields[1].toObject().value("criteria").toString()=="> 1"&&!fields[1].toObject().value("visible").toBool());
+    assert(compareSql(recovered->sql,"SELECT * FROM reverse_star WHERE id>1 ORDER BY id")==2);
+    const auto qualified=nativeQueryDesignFromSql(db,"SELECT reverse_star.* FROM reverse_star ORDER BY id");
+    assert(qualified&&qualified->state.value("fields").toArray()[0].toObject().value("wildcard").toString()=="source"&&compareSql(qualified->sql,"SELECT * FROM reverse_star ORDER BY id")==3);
+    const auto distinct=nativeQueryDesignFromSql(db,"SELECT DISTINCT * FROM reverse_star ORDER BY id");
+    assert(distinct&&compareSql(distinct->sql,"SELECT DISTINCT * FROM reverse_star ORDER BY id")==3);
+    for(const auto* unsupported:{
+        "SELECT *,note FROM reverse_star",
+        "SELECT foreign_table.* FROM reverse_star",
+        "SELECT * FROM reverse_star GROUP BY id",
+        "SELECT * FROM reverse_star UNION SELECT * FROM reverse_star"
+    })assert(!nativeQueryDesignFromSql(db,unsupported));
+    auto dao=makeDaoDatabase(db);dao->member("CreateQueryDef",{VbaValue::string("ReverseStarSource"),VbaValue::string("SELECT id,note,amount FROM reverse_star")});
+    const auto saved=nativeQueryDesignFromSql(db,"SELECT ReverseStarSource.* FROM ReverseStarSource ORDER BY id");
+    assert(saved&&compareSql(saved->sql,"SELECT id,note,amount FROM reverse_star ORDER BY id")==3);
+    const QString name="Native recovered wildcard";QString edited;
+    QTimer::singleShot(0,&window,[&]{
+        auto* editor=qobject_cast<QDialog*>(QApplication::activeModalWidget());assert(editor&&editor->objectName()=="native-query-designer");
+        editor->findChild<QLineEdit*>("native-query-name")->setText(name);auto* source=editor->findChild<QPlainTextEdit*>("native-query-sql");source->setPlainText(original);
+        const auto open=[&](bool modify){
+            QTimer::singleShot(0,editor,[&,modify]{
+                auto* dialog=qobject_cast<QDialog*>(QApplication::activeModalWidget());assert(dialog&&dialog->objectName()=="native-query-builder");
+                auto* grid=dialog->findChild<QTableWidget*>("native-query-builder-fields");assert(grid&&grid->rowCount()==4&&grid->item(0,1)->text()=="*"&&grid->item(0,0)->checkState()==Qt::Checked&&!qobject_cast<QComboBox*>(grid->cellWidget(0,3))->isEnabled());
+                assert(grid->item(1,1)->text()=="id"&&grid->item(1,0)->checkState()==Qt::Unchecked&&grid->item(1,4)->text()=="> 1"&&!(grid->item(0,4)->flags()&Qt::ItemIsEditable));
+                assert(grid->item(2,0)->checkState()==Qt::Unchecked&&grid->item(3,0)->checkState()==Qt::Unchecked);
+                if(modify)grid->item(1,4)->setText("> 2");
+                auto* apply=dialog->findChild<QPushButton*>("native-query-builder-apply");assert(apply&&apply->isEnabled());apply->click();
+            });editor->findChild<QPushButton*>("native-query-design")->click();
+        };
+        open(false);assert(source->toPlainText()==original);open(true);edited=source->toPlainText();assert(edited!=original&&edited.contains("SELECT DISTINCTROW *",Qt::CaseInsensitive));
+        assert(compareSql(edited,"SELECT * FROM reverse_star WHERE id>2 ORDER BY id")==1);
+        editor->findChild<QPushButton*>("native-query-run")->click();auto* result=editor->findChild<QTableView*>();assert(result&&result->model()->rowCount()==1&&result->model()->columnCount()==3&&result->model()->index(0,0).data().toInt()==3);
+        editor->findChild<QPushButton*>("native-query-save")->click();
+    });action(window,"+ Abfrage")->trigger();
+    const auto revision=findNativeDocument(db,"query",name);assert(revision&&QJsonDocument::fromJson(revision->definition.toUtf8()).object().value("visual_query").toObject().value("design").toObject().value("fields").toArray()[0].toObject().value("wildcard").toString()=="all");
+    assert(sql.exec("ALTER TABLE reverse_star ADD COLUMN extra TEXT DEFAULT 'new'"));sql.finish();
+    const auto grown=executeAccessQueryPlan(db,compileAccessQuery(edited),{});assert(grown.rows.size()==1&&grown.columns.size()==4&&grown.columns[3]=="extra"&&grown.rows[0][3].toString()=="new");
+    const auto afterGrowth=nativeQueryDesignFromSql(db,edited);assert(afterGrowth&&afterGrowth->state.value("fields").toArray()[0].toObject().value("wildcard").toString()=="all");
+    // Native authoring adds a real wildcard rather than a frozen field list.
+    QTimer::singleShot(0,&window,[&]{
+        auto* dialog=qobject_cast<QDialog*>(QApplication::activeModalWidget());assert(dialog&&dialog->objectName()=="native-query-builder");
+        dialog->findChild<QComboBox*>("native-query-builder-source")->setCurrentText("reverse_star");
+        auto* grid=dialog->findChild<QTableWidget*>("native-query-builder-fields");assert(grid&&grid->rowCount()==4);
+        dialog->findChild<QPushButton*>("native-query-builder-wildcard-add")->click();
+        assert(grid->rowCount()==5&&grid->item(4,1)->text()=="*"&&grid->item(4,0)->checkState()==Qt::Checked);
+        for(int i=0;i<4;++i)assert(grid->item(i,0)->checkState()==Qt::Unchecked);
+        auto* apply=dialog->findChild<QPushButton*>("native-query-builder-apply");assert(apply&&apply->isEnabled());apply->click();
+    });
+    const auto authored=editNativeQueryDesign(&window,db,{},[]{});assert(authored&&authored->sql.contains("SELECT *",Qt::CaseInsensitive)&&compareSql(authored->sql,"SELECT * FROM reverse_star")==3);
+    assert(window.deleteDatabaseObject(1,name).value("error").toInt()==0&&window.deleteDatabaseObject(1,"ReverseStarSource").value("error").toInt()==0);
+    assert(installAccessQueryViews(db)>=0);assert(sql.exec("DROP TABLE reverse_star"));
+}
+
 void testNativeProjectGuiExtensions(MainWindow& window,QSqlDatabase db,const std::function<void(const char*)>& phase) {
     testNativeFocusedRequery(window,db);
     testNativeDataFieldFocus(window,db);
@@ -3738,6 +3803,7 @@ void testNativeProjectGuiExtensions(MainWindow& window,QSqlDatabase db,const std
     testNativeQueryCriteriaReverse(window,db);phase("native alternative criteria reverse");
     testNativeQueryCalculatedReverse(window,db);phase("native calculated projection reverse");
     testNativeQueryRightJoinBudget(window,db);phase("native optimized right join reverse");
+    testNativeQueryWildcardReverse(window,db);phase("native wildcard projection reverse");
     testNativePhysicalDefaultKeys(window,db);
     testNativeActivePhysicalDefaultKeys(window,db);
     testNativeJoinedQueryDatasheet(window,db);phase("native joined query editable datasheet");
