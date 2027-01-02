@@ -776,3 +776,13 @@ still accepts 75 of 98 query artifacts, with 69 exact typed row multiset
 matches (222,179 rows), six matching missing-context errors and zero
 mismatches. This extension does not establish additional original receipt,
 report, or Access reference parity.
+
+The separate exact Access 2003 receipt fixture now also reimports its six
+physical source tables, opens the unchanged receipt-search form, enters its
+real invoice filter, selects an actual displayed record, and compares
+qryReNrSearchPrint with reconstructed visual SQL while ReNr is resolved from
+the genuine calculated form control. The selected receipt returned one
+independently counted row, with identical projected names, column types and
+typed row digest. The existing original A4/BON report checks still explicitly
+refuse output at the missing original lookup source; this is not a printing
+or daily-close success. No physical printer or original MDB was changed.

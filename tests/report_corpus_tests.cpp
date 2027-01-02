@@ -822,6 +822,17 @@ void testOriginalReceiptSearch(const QDir& directory,const QJsonArray& objects,Q
     assert(receiptKey>=0&&receipt.rows.size()==expectedReceiptRows);
     for(const auto& row:receipt.rows)assert(row.value(receiptKey).toString()==selectedInvoice);
     if(recovered){
+        // The real selected receipt, not a synthetic form context or an
+        // empty query, must survive visual SQL reconstruction unchanged.
+        const auto visual=linaccess::nativeQueryDesignFromSql(db,linaccess::decodeVbaSource(readArtifact("query","qryReNrSearchPrint")));
+        assert(visual);
+        const auto reconstructed=linaccess::executeAccessQueryPlan(db,linaccess::compileAccessQuery(visual->sql),{});
+        assert(receipt.columns==reconstructed.columns&&receipt.columnTypes==reconstructed.columnTypes&&reconstructed.rows.size()==expectedReceiptRows);
+        const auto typedDigest=[](const auto& rows){
+            QList<QByteArray> values;for(const auto& row:rows){QByteArray bytes;QDataStream stream(&bytes,QIODevice::WriteOnly);stream<<row;assert(stream.status()==QDataStream::Ok);values.append(QCryptographicHash::hash(bytes,QCryptographicHash::Sha256));}std::sort(values.begin(),values.end());return values;
+        };
+        assert(typedDigest(receipt.rows)==typedDigest(reconstructed.rows));
+        std::cout<<"Original selected receipt recovered: "<<expectedReceiptRows<<" exact typed rows matched\n";
         const auto amount=receipt.columns.indexOf("ArtSumme");assert(amount>=0&&receipt.columnTypes.value(amount)=="CURRENCY_TICKS");
         qint64 actual=0;for(const auto& row:receipt.rows)actual+=row.value(amount).toLongLong();
         QSqlQuery total(db);assert(total.prepare("SELECT sum(d.Summe)"+receiptJoin+" WHERE h.ReNr=?"));
