@@ -54,7 +54,7 @@ std::optional<QJsonArray> editParameters(QWidget* parent,const QJsonArray& initi
     QObject::connect(buttons,&QDialogButtonBox::rejected,&connections,[&]{dialog.reject();});QObject::connect(buttons,&QDialogButtonBox::accepted,&connections,[&]{try{checkProject();auto values=capture();(void)compileAccessQuery(parameterHeader(values)+"SELECT 1");result=values;dialog.accept();}catch(const std::exception& error){status->setText(QString::fromUtf8(error.what()));}});
     dialog.resize(480,360);if(dialog.exec()!=QDialog::Accepted)return {};return result;
 }
-const QStringList totalModes{"Group By","Where","Count","Sum","Avg","Min","Max","Var","StDev","VarP","StDevP"};
+const QStringList totalModes{"Group By","Where","Count","Sum","Avg","Min","Max","First","Last","Var","StDev","VarP","StDevP"};
 struct TotalsDesign {bool enabled;QStringList modes;};
 std::optional<TotalsDesign> editTotals(QWidget* parent,const QJsonObject& initial,const std::function<void()>& checkProject) {
     QDialog dialog(parent);dialog.setObjectName("native-query-totals");dialog.setWindowTitle("Gruppierung und Aggregate");auto* layout=new QVBoxLayout(&dialog);
@@ -85,7 +85,7 @@ QString designSql(QSqlDatabase db,const QJsonObject& design) {
     const bool activeWildcard=std::any_of(rows.cbegin(),rows.cend(),[](const auto& value){const auto row=value.toObject();return row.contains("wildcard")&&row.value("visible").toBool();});
     QStringList projection,sort,grouping;QVector<QStringList> predicates(count),having(count);const bool totals=design.value("totals").toBool();QSet<QString> used,labels;bool wildcardSeen=false,wildcardOutput=false;
     const bool distinct=design.value("distinct").toBool();
-    if(design.contains("distinctRow")&&!design.value("distinctRow").isBool())throw VbaRuntimeError(5,"Ungültige DISTINCTROW-Eigenschaft.");const bool distinctRow=design.value("distinctRow").toBool();if(distinctRow&&(distinct||top>0||totals||design.value("action").toObject().value("type").toString("select")!="select"))throw VbaRuntimeError(3251,"Eindeutige Datensätze sind hier nur ohne DISTINCT, TOP, Gruppierung oder Aktionsabfrage verfügbar.");
+    if(design.contains("distinctRow")&&!design.value("distinctRow").isBool())throw VbaRuntimeError(5,"Ungültige DISTINCTROW-Eigenschaft.");const bool distinctRow=design.value("distinctRow").toBool();if(distinctRow&&(distinct||((top>0||totals)&&!design.value("joins").toArray().isEmpty())||design.value("action").toObject().value("type").toString("select")!="select"))throw VbaRuntimeError(3251,"DISTINCTROW mit TOP oder Gruppierung ist hier nur bei einer Auswahlquelle verfügbar.");
     static const QRegularExpression operatorPrefix("^(?:[=<>]|(?:Not\\s+)?Like\\b|Is\\s+(?:Not\\s+)?Null\\b|Between\\b|In\\s*\\()",QRegularExpression::CaseInsensitiveOption);
     static const QRegularExpression literalPrefix("^(?:['\"#]|[+-]?(?:[0-9]|\\.[0-9])|True$|False$)",QRegularExpression::CaseInsensitiveOption);
     for(const auto& value:rows) {
@@ -257,15 +257,31 @@ private:
             ++pos_;
         }
         if(depth||pos_==before||!atWord("AS"))throw ReverseReject{};
-        const auto start=tokens_[before].start,end=tokens_[pos_-1].end;
+        qsizetype scalarFirst=before,scalarLast=pos_-1;QString mode="Group By";
+        if(tokens_[before].kind==ReverseToken::Word&&before+2<pos_&&tokens_[before+1].raw=="("&&tokens_[pos_-1].raw==")"){
+            for(const auto& candidate:totalModes){
+                if(candidate=="Group By"||candidate=="Where"||tokens_[before].text.compare(candidate,Qt::CaseInsensitive)!=0)continue;
+                int level=0;bool enclosed=true;
+                for(qsizetype i=before+1;i<pos_;++i){
+                    if(tokens_[i].kind==ReverseToken::Symbol&&tokens_[i].raw=="(")++level;
+                    else if(tokens_[i].kind==ReverseToken::Symbol&&tokens_[i].raw==")")--level;
+                    if(level==0&&i<pos_-1){enclosed=false;break;}
+                }
+                if(enclosed&&level==0){mode=candidate;scalarFirst=before+2;scalarLast=pos_-2;}
+                break;
+            }
+        }
+        if(scalarFirst>scalarLast||(scalarFirst==scalarLast&&tokens_[scalarFirst].raw=="*"))throw ReverseReject{};
+        const auto start=tokens_[scalarFirst].start,end=tokens_[scalarLast].end;
         const auto scalar=sql_.mid(start,end-start).trimmed();
         if(scalar.isEmpty()||scalar.size()>4096)throw ReverseReject{};
         // Identical documented expression validator used by manually
-        // authored calculated grid rows; no live objects or external values.
+        // authored calculated grid rows; no live objects or external values
+        // or nested aggregate expressions.
         (void)accessScalarDomainExpression(scalar,true);
         requireWord("AS");const auto alias=identifier();
         if(!atSymbol(",")&&!atWord("FROM"))throw ReverseReject{};
-        return {{},alias,"Group By",scalar};
+        return {{},alias,mode,scalar};
     }
     QString literal(){
         int depth=0;while(symbol("("))if(++depth>8)throw ReverseReject{};
@@ -425,10 +441,10 @@ std::optional<NativeQueryDesign> reverseSelection(QSqlDatabase database,const QS
             }
             if(!item.calculated.isEmpty()){
                 // Grouped expression ordering/identity is not inferred.
-                if(totals||item.alias.isEmpty())throw ReverseReject{};
+                if((totals&&item.total=="Group By")||item.alias.isEmpty())throw ReverseReject{};
 
                 aliases.insert(item.alias.toCaseFolded());
-                auto row=fieldRow({table,{}},true,item.alias);row.insert("expression",item.calculated);output.append(row);continue;
+                auto row=fieldRow({table,{}},true,item.alias,item.total);row.insert("expression",item.calculated);output.append(row);continue;
             }
             const auto field=resolve(item.ref);const auto key=field.key();
             if(indices.contains(key))throw ReverseReject{};

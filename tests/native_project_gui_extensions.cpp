@@ -3543,8 +3543,8 @@ void testNativeQueryTotalsReverse(MainWindow& window,QSqlDatabase db) {
         "SELECT Sum(amount) AS total FROM reverse_totals WHERE amount>0",
         "SELECT category, active,Sum(amount) AS total FROM reverse_totals GROUP BY active,category",
         "SELECT category,Sum(amount) AS total FROM reverse_totals GROUP BY category HAVING total>10",
-        "SELECT category,Sum(amount+qty) AS total FROM reverse_totals GROUP BY category",
-        "SELECT category,First(amount) AS total FROM reverse_totals GROUP BY category"
+        "SELECT category,Sum(amount+Now()) AS total FROM reverse_totals GROUP BY category",
+        "SELECT category,First(Sum(amount)) AS total FROM reverse_totals GROUP BY category"
     })assert(!nativeQueryDesignFromSql(db,unsupported));
     auto dao=makeDaoDatabase(db);
     dao->member("CreateQueryDef",{VbaValue::string("ReverseSavedTotalsSource"),VbaValue::string("SELECT category,amount,qty,active FROM reverse_totals")});
@@ -3787,6 +3787,52 @@ void testNativeQueryWildcardReverse(MainWindow& window,QSqlDatabase db) {
     assert(installAccessQueryViews(db)>=0);assert(sql.exec("DROP TABLE reverse_star"));
 }
 
+void testNativeQueryCalculatedTotalsReverse(MainWindow& window,QSqlDatabase db) {
+    using namespace linaccess;
+    QSqlQuery sql(db);assert(sql.exec("CREATE TABLE reverse_agg(id INTEGER PRIMARY KEY,category TEXT,amount INTEGER,qty INTEGER,marker TEXT)"));
+    assert(sql.exec("INSERT INTO reverse_agg VALUES(1,'A',10,2,'first A'),(2,'A',20,3,'last A'),(3,'B',7,4,'first B'),(4,'B',NULL,2,'last B')"));sql.finish();
+    const QString name="Native calculated totals";
+    const QString original="SELECT DISTINCTROW category,Sum(amount*qty) AS total,Last(marker) AS final FROM reverse_agg GROUP BY category ORDER BY category;";
+    const auto recovered=nativeQueryDesignFromSql(db,original);assert(recovered);
+    const auto fields=recovered->state.value("fields").toArray();assert(fields.size()==3&&recovered->state.value("distinctRow").toBool()&&recovered->state.value("totals").toBool());
+    assert(fields[1].toObject().value("expression").toString()=="amount*qty"&&fields[1].toObject().value("total").toString()=="Sum"&&fields[2].toObject().value("total").toString()=="Last");
+    const auto before=executeAccessQueryPlan(db,compileAccessQuery(original),{}),after=executeAccessQueryPlan(db,compileAccessQuery(recovered->sql),{});
+    assert(before.columns==after.columns&&before.columnTypes==after.columnTypes&&before.rows==after.rows&&after.rows.size()==2);
+    assert(after.rows[0][0].toString()=="A"&&after.rows[0][1].toDouble()==80&&after.rows[0][2].toString()=="last A");
+    assert(after.rows[1][0].toString()=="B"&&after.rows[1][1].toDouble()==28&&after.rows[1][2].toString()=="last B");
+    const auto first=nativeQueryDesignFromSql(db,"SELECT category,First(marker) AS initial FROM reverse_agg GROUP BY category ORDER BY category");assert(first&&first->state.value("fields").toArray()[1].toObject().value("total").toString()=="First");
+    const auto firstRows=executeAccessQueryPlan(db,compileAccessQuery(first->sql),{});assert(firstRows.rows.size()==2&&firstRows.rows[0][1].toString()=="first A"&&firstRows.rows[1][1].toString()=="first B");
+    const auto top=nativeQueryDesignFromSql(db,"SELECT TOP 1 category,Last(id) AS latest FROM reverse_agg GROUP BY category ORDER BY Last(id) DESC");assert(top);
+    const auto topRows=executeAccessQueryPlan(db,compileAccessQuery(top->sql),{});assert(topRows.rows.size()==1&&topRows.rows[0][0].toString()=="B"&&topRows.rows[0][1].toInt()==4);
+    for(const auto* unsupported:{
+        "SELECT category,Sum(amount*Now()) AS total FROM reverse_agg GROUP BY category",
+        "SELECT category,Sum(Sum(amount)) AS total FROM reverse_agg GROUP BY category",
+        "SELECT category,Sum(amount+qty) FROM reverse_agg GROUP BY category",
+        "SELECT category,amount*qty AS total FROM reverse_agg GROUP BY category,amount,qty",
+        "SELECT Count(*) AS count_all FROM reverse_agg"
+    })assert(!nativeQueryDesignFromSql(db,unsupported));
+    QTimer::singleShot(0,&window,[&]{
+        auto* editor=qobject_cast<QDialog*>(QApplication::activeModalWidget());assert(editor&&editor->objectName()=="native-query-designer");
+        editor->findChild<QLineEdit*>("native-query-name")->setText(name);auto* source=editor->findChild<QPlainTextEdit*>("native-query-sql");source->setPlainText(original);
+        QTimer::singleShot(0,editor,[&]{
+            auto* dialog=qobject_cast<QDialog*>(QApplication::activeModalWidget());assert(dialog&&dialog->objectName()=="native-query-builder");
+            auto* grid=dialog->findChild<QTableWidget*>("native-query-builder-fields");assert(grid&&grid->rowCount()==6&&grid->item(1,1)->text()=="amount*qty"&&grid->item(1,1)->data(Qt::UserRole+1).toString()=="Sum");
+            QTimer::singleShot(0,dialog,[&]{
+                auto* totals=qobject_cast<QDialog*>(QApplication::activeModalWidget());assert(totals&&totals->objectName()=="native-query-totals");
+                auto* modes=totals->findChild<QTableWidget*>("native-query-total-fields");
+                assert(modes&&qobject_cast<QComboBox*>(modes->cellWidget(1,1))->currentText()=="Sum"&&qobject_cast<QComboBox*>(modes->cellWidget(2,1))->currentText()=="Last");
+                assert(qobject_cast<QComboBox*>(modes->cellWidget(2,1))->findText("First")>=0);totals->reject();
+            });dialog->findChild<QPushButton*>("native-query-builder-totals")->click();
+            grid->item(1,1)->setText("amount*qty*2");auto* apply=dialog->findChild<QPushButton*>("native-query-builder-apply");assert(apply&&apply->isEnabled());apply->click();
+        });editor->findChild<QPushButton*>("native-query-design")->click();
+        assert(source->toPlainText()!=original&&source->toPlainText().contains("DISTINCTROW"));
+        editor->findChild<QPushButton*>("native-query-run")->click();auto* result=editor->findChild<QTableView*>();assert(result&&result->model()->rowCount()==2&&result->model()->index(0,1).data().toDouble()==160&&result->model()->index(1,1).data().toDouble()==56&&result->model()->index(1,2).data().toString()=="last B");
+        editor->findChild<QPushButton*>("native-query-save")->click();
+    });action(window,"+ Abfrage")->trigger();
+    const auto revision=findNativeDocument(db,"query",name);assert(revision&&QJsonDocument::fromJson(revision->definition.toUtf8()).object().value("visual_query").toObject().value("design").toObject().value("fields").toArray()[1].toObject().value("expression").toString()=="amount*qty*2");
+    assert(window.deleteDatabaseObject(1,name).value("error").toInt()==0);assert(sql.exec("DROP TABLE reverse_agg"));
+}
+
 void testNativeProjectGuiExtensions(MainWindow& window,QSqlDatabase db,const std::function<void(const char*)>& phase) {
     testNativeFocusedRequery(window,db);
     testNativeDataFieldFocus(window,db);
@@ -3804,6 +3850,7 @@ void testNativeProjectGuiExtensions(MainWindow& window,QSqlDatabase db,const std
     testNativeQueryCalculatedReverse(window,db);phase("native calculated projection reverse");
     testNativeQueryRightJoinBudget(window,db);phase("native optimized right join reverse");
     testNativeQueryWildcardReverse(window,db);phase("native wildcard projection reverse");
+    testNativeQueryCalculatedTotalsReverse(window,db);phase("native calculated total operands reverse");
     testNativePhysicalDefaultKeys(window,db);
     testNativeActivePhysicalDefaultKeys(window,db);
     testNativeJoinedQueryDatasheet(window,db);phase("native joined query editable datasheet");

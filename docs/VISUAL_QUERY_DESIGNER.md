@@ -523,3 +523,30 @@ The pinned original Kassa comparison now recovers 53 of 98 query artifacts,
 50 original/generated typed row multisets match (206,425 rows), and three
 both return the same missing-parameter error 3061. No accepted query differs
 in row results or availability.
+
+### Aggregate functions over calculated operands
+
+The Access 2003 total row supports First and Last as well as calculations
+over a scalar operand. The original documentation covers
+[First/Last](https://documentation.help/MS-Office-Access-2003/dasqlfirstlast.htm)
+and [group calculations](https://documentation.help/MS-Office-Access-2003/acdecCalculateSumAverageOtherTotalInQueryS.htm).
+The design now restores an explicitly aliased aggregate with a validated
+deterministic calculated operand, preserving the total mode separately from
+the editable operand. This bounded recovery supports physical grouping fields;
+nested aggregates and calculated grouping keys remain outside its scope.
+First/Last result order depends on the underlying source order; no new
+ordering rule is invented.
+
+The original Access 2003 [DISTINCTROW documentation](https://documentation.help/MS-Office-Access-2003/dasqlalldistinct.htm)
+states that the modifier has no effect for one table. Accordingly, the
+existing native single-source selection path can retain DISTINCTROW together
+with a grouped or TOP design; multi-source combinations remain guarded.
+
+The real editor recovers and changes Sum(amount*qty) while retaining Last,
+runs, saves, and checks the calculated totals. Separate tests recover First,
+and TOP with Last sorted descending. The pinned Kassa differential comparison
+now includes qryltzteBonID and qryRechnungen_nurGeldflussOKassaIntBuch2.
+55 of 98 original query artifacts recover; 52 return identical typed
+multisets (206,472 rows), three matching missing-parameter errors (3061),
+no mismatched accepted execution. This does not claim the entire original
+receipt printing or daily closure workflow is finished.
