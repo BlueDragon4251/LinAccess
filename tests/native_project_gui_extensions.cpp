@@ -2006,11 +2006,56 @@ End Sub
         assert(sameLine("HEADER_B","HFLAG")&&!sameLine("HEADER_A","HFLAG")&&sameLine("FOOTER_A","FFLAG")&&!sameLine("FOOTER_B","FFLAG"));
         assert(sameLine("ROW_AFIRST","DFLAG")&&sameLine("ROW_ALAST","DFLAG")&&!sameLine("ROW_BFIRST","DFLAG")&&!sameLine("ROW_BLAST","DFLAG"));
     }
+    auto printReadSource=source;printReadSource.replace("OnFormat =\"[Event Procedure]\"","OnFormat =\"[Event Procedure]\"\nOnPrint =\"[Event Procedure]\"");
+    const auto printReadCode=code+QByteArray(R"VBA(Private Sub VisibilityHeader_Print(Cancel As Integer, PrintCount As Integer)
+If Not Me!HeaderFlag.IsVisible And Me!grp="A" Then Cancel=True
+End Sub
+Private Sub VisibilityDetail_Print(Cancel As Integer, PrintCount As Integer)
+If Not Me!DetailFlag.IsVisible And Me!id=1 Then Cancel=True
+End Sub
+Private Sub VisibilityFooter_Print(Cancel As Integer, PrintCount As Integer)
+If Not Me!FooterFlag.IsVisible And Me!grp="B" Then Cancel=True
+End Sub
+)VBA");
+    const auto printReadPath=output.filePath("format-print-visible.pdf");
+    AccessFormPreview printRead("Grouped effective visibility",printReadSource,printReadCode,database,&window);assert(printRead.exportReportPdf(printReadPath)&&printRead.close());
+    if(!textTool.isEmpty()) {QProcess process;process.start(textTool,{"-layout",printReadPath,"-"});assert(process.waitForFinished(5000)&&process.exitCode()==0);const auto contents=process.readAllStandardOutput();assert(!contents.contains("HEADER_A")&&!contents.contains("FOOTER_B")&&!contents.contains("ROW_BFIRST")&&contents.contains("HEADER_B")&&contents.contains("FOOTER_A")&&contents.contains("ROW_BLAST")&&contents.contains("ROW_AFIRST")&&contents.contains("ROW_ALAST"));}
+    auto crossRead=printReadCode;crossRead.replace("Me!DetailFlag.IsVisible","Me!HeaderFlag.IsVisible");
+    AccessFormPreview refusedRead("Grouped cross-band IsVisible refusal",printReadSource,crossRead,database,&window);assert(!refusedRead.exportReportPdf(output.filePath("refused-read.pdf"))&&refusedRead.close());
     auto bad=code;bad.replace("Me!HeaderFlag.Visible=", "Me!FooterFlag.Visible=");
     AccessFormPreview refused("Group cross-section visibility refusal",source,bad,database,&window);assert(!refused.exportReportPdf(output.filePath("refused.pdf"))&&refused.close());
     auto printSource=source,printCode=code;printSource.replace("OnFormat =","OnPrint =");printCode.replace("_Format(","_Print(");printCode.replace("FormatCount","PrintCount");
     AccessFormPreview printRefused("Group Print visibility refusal",printSource,printCode,database,&window);assert(!printRefused.exportReportPdf(output.filePath("refused-print.pdf"))&&printRefused.close());
     assert(sql.exec("SELECT count(*) FROM group_format_visibility_rows")&&sql.next()&&sql.value(0).toInt()==4);sql.finish();window.focusDatabaseWindow();
+}
+
+void testNativeBoundControlIsVisibleRead(MainWindow& window,QSqlDatabase database) {
+    QSqlQuery sql(database);assert(sql.exec("CREATE TABLE bound_visible_rows(id INTEGER PRIMARY KEY,marker TEXT)"));assert(sql.exec("INSERT INTO bound_visible_rows VALUES(1,'ROW_KEEP'),(2,'ROW_DROP')"));sql.finish();
+    const QByteArray source=R"REPORT(Begin Report
+RecordSource ="SELECT id,marker FROM bound_visible_rows ORDER BY id"
+Width =5000
+Begin Section
+Name ="VisibilityDetail"
+Height =900
+OnPrint ="[Event Procedure]"
+Begin TextBox
+Name ="Marker"
+ControlSource ="marker"
+Left =300
+Top =150
+Width =2400
+Height =300
+End
+End
+End)REPORT";
+    const QByteArray code=R"VBA(Private Sub VisibilityDetail_Print(Cancel As Integer, PrintCount As Integer)
+If Me!Marker.IsVisible And Me!Marker = "ROW_DROP" Then Cancel=True
+End Sub
+)VBA";
+    QTemporaryDir output;assert(output.isValid());const auto pdf=output.filePath("bound-visible.pdf");
+    AccessFormPreview report("Bound effective visibility",source,code,database,&window);assert(report.exportReportPdf(pdf)&&report.close());
+    const auto textTool=QStandardPaths::findExecutable("pdftotext");if(!textTool.isEmpty()){QProcess process;process.start(textTool,{"-layout",pdf,"-"});assert(process.waitForFinished(5000)&&process.exitCode()==0);const auto contents=process.readAllStandardOutput();assert(contents.contains("ROW_KEEP")&&!contents.contains("ROW_DROP"));}
+    assert(sql.exec("SELECT count(*) FROM bound_visible_rows")&&sql.next()&&sql.value(0).toInt()==2);sql.finish();window.focusDatabaseWindow();
 }
 
 void testNativeMacroContinuations(MainWindow& window,QSqlDatabase db) {
@@ -2767,6 +2812,7 @@ void testNativeProjectGuiExtensions(MainWindow& window,QSqlDatabase db,const std
     testNativeGroupFormatGeometryWrite(window,db);
     testNativeGroupedDetailFormatGeometry(window,db);
     testNativeGroupedFormatVisibility(window,db);
+    testNativeBoundControlIsVisibleRead(window,db);
     phase("native report geometry and Format/Print events");
     testNativeMacroContinuations(window,db);
     phase("native filters, window commands and macro continuations");
