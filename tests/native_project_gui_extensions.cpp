@@ -4017,6 +4017,48 @@ void testNativeQueryNestedInnerReverse(MainWindow& window,QSqlDatabase db) {
     assert(window.deleteDatabaseObject(1,name).value("error").toInt()==0);assert(sql.exec("DROP TABLE reverse_tree_a"));assert(sql.exec("DROP TABLE reverse_tree_b"));assert(sql.exec("DROP TABLE reverse_tree_c"));assert(sql.exec("DROP TABLE reverse_tree_d"));
 }
 
+void testNativeQueryNegatedExclusionsReverse(MainWindow& window,QSqlDatabase db) {
+    using namespace linaccess;
+    QSqlQuery sql(db);assert(sql.exec("CREATE TABLE reverse_exclusions(category TEXT,customer INTEGER,amount INTEGER)"));
+    assert(sql.exec("INSERT INTO reverse_exclusions VALUES('A',1,5),('A',1,10),('A',8,20),('B',99,30),('B',2,40),('C',NULL,50)"));sql.finish();
+    const QString name="Native exclusion criteria";
+    const QString original="SELECT category,Sum(amount) AS total FROM reverse_exclusions GROUP BY category,customer HAVING (Not (customer)=99 And Not (customer)=8) ORDER BY category;";
+    const auto recovered=nativeQueryDesignFromSql(db,original);assert(recovered);
+    const auto fields=recovered->state.value("fields").toArray();assert(fields.size()==3&&fields[2].toObject().value("name").toString()=="customer"&&!fields[2].toObject().value("visible").toBool()&&fields[2].toObject().value("criteria").toString()=="NOT IN (99, 8)");
+    const auto before=executeAccessQueryPlan(db,compileAccessQuery(original),{}),after=executeAccessQueryPlan(db,compileAccessQuery(recovered->sql),{});
+    assert(before.columns==after.columns&&before.columnTypes==after.columnTypes&&before.rows==after.rows&&after.rows.size()==2);
+    assert(after.rows[0][0].toString()=="A"&&after.rows[0][1].toDouble()==15&&after.rows[1][0].toString()=="B"&&after.rows[1][1].toDouble()==40);
+    const auto direct=nativeQueryDesignFromSql(db,"SELECT category,customer FROM reverse_exclusions WHERE customer NOT IN (99,8) ORDER BY category");
+    assert(direct&&executeAccessQueryPlan(db,compileAccessQuery(direct->sql),{}).rows.size()==3);
+    const auto complement=nativeQueryDesignFromSql(db,"SELECT category,customer FROM reverse_exclusions WHERE Not (customer)<2 ORDER BY category");
+    assert(complement&&complement->state.value("fields").toArray()[1].toObject().value("criteria").toString()==">= 2"&&executeAccessQueryPlan(db,compileAccessQuery(complement->sql),{}).rows.size()==3);
+    for(const auto* unsupported:{
+        "SELECT category FROM reverse_exclusions WHERE customer<>1 AND customer>2",
+        "SELECT category FROM reverse_exclusions WHERE category<>'A' AND category<>'B'",
+        "SELECT category FROM reverse_exclusions WHERE customer<>1.5 AND customer<>2",
+        "SELECT category FROM reverse_exclusions WHERE customer NOT IN (SELECT customer FROM reverse_exclusions)"
+    })assert(!nativeQueryDesignFromSql(db,unsupported));
+    QTimer::singleShot(0,&window,[&]{
+        auto* editor=qobject_cast<QDialog*>(QApplication::activeModalWidget());assert(editor&&editor->objectName()=="native-query-designer");
+        editor->findChild<QLineEdit*>("native-query-name")->setText(name);auto* source=editor->findChild<QPlainTextEdit*>("native-query-sql");source->setPlainText(original);
+        const auto open=[&](bool modify){
+            QTimer::singleShot(0,editor,[&,modify]{
+                auto* dialog=qobject_cast<QDialog*>(QApplication::activeModalWidget());assert(dialog&&dialog->objectName()=="native-query-builder");
+                auto* grid=dialog->findChild<QTableWidget*>("native-query-builder-fields");assert(grid&&grid->rowCount()==3&&grid->item(2,1)->text()=="customer"&&grid->item(2,4)->text()=="NOT IN (99, 8)");
+                if(modify)grid->item(2,4)->setText("NOT IN (99, 8, 2)");
+                auto* apply=dialog->findChild<QPushButton*>("native-query-builder-apply");assert(apply&&apply->isEnabled());apply->click();
+            });editor->findChild<QPushButton*>("native-query-design")->click();
+        };
+        open(false);assert(source->toPlainText()==original);open(true);assert(source->toPlainText()!=original);
+        const auto changed=executeAccessQueryPlan(db,compileAccessQuery(source->toPlainText()),{});assert(changed.rows.size()==1&&changed.rows[0][0].toString()=="A"&&changed.rows[0][1].toDouble()==15);
+        QSqlQuery expected(db);assert(expected.exec("SELECT category,SUM(amount) FROM reverse_exclusions GROUP BY category,customer HAVING customer NOT IN (99,8,2) ORDER BY category")&&expected.next());assert(changed.rows[0][0].toString()==expected.value(0).toString()&&changed.rows[0][1].toDouble()==expected.value(1).toDouble()&&!expected.next());expected.finish();
+        editor->findChild<QPushButton*>("native-query-run")->click();auto* grid=editor->findChild<QTableView*>();assert(grid&&grid->model()->rowCount()==1&&grid->model()->index(0,1).data().toDouble()==15);
+        editor->findChild<QPushButton*>("native-query-save")->click();
+    });action(window,"+ Abfrage")->trigger();
+    const auto revision=findNativeDocument(db,"query",name);assert(revision&&QJsonDocument::fromJson(revision->definition.toUtf8()).object().value("visual_query").toObject().value("design").toObject().value("fields").toArray()[2].toObject().value("criteria").toString()=="NOT IN (99, 8, 2)");
+    assert(window.deleteDatabaseObject(1,name).value("error").toInt()==0);assert(sql.exec("DROP TABLE reverse_exclusions"));
+}
+
 void testNativeProjectGuiExtensions(MainWindow& window,QSqlDatabase db,const std::function<void(const char*)>& phase) {
     testNativeFocusedRequery(window,db);
     testNativeDataFieldFocus(window,db);
@@ -4039,6 +4081,7 @@ void testNativeProjectGuiExtensions(MainWindow& window,QSqlDatabase db,const std
     testNativeQueryAliasExpressionReverse(window,db);phase("native grouped alias expression reverse");
     testNativeQueryWrappedAggregateReverse(window,db);phase("native wrapped aggregate criteria reverse");
     testNativeQueryNestedInnerReverse(window,db);phase("native nested inner graph reverse");
+    testNativeQueryNegatedExclusionsReverse(window,db);phase("native negated integer exclusion reverse");
     testNativePhysicalDefaultKeys(window,db);
     testNativeActivePhysicalDefaultKeys(window,db);
     testNativeJoinedQueryDatasheet(window,db);phase("native joined query editable datasheet");

@@ -101,7 +101,7 @@ QString designSql(QSqlDatabase db,const QJsonObject& design) {
     QStringList projection,sort,grouping;QVector<QStringList> predicates(count),having(count);const bool totals=design.value("totals").toBool();QSet<QString> used,labels,previousAliases,physicalNames;for(const auto& names:sources.fields)for(const auto& name:names)physicalNames.insert(name.toCaseFolded());bool wildcardSeen=false,wildcardOutput=false;
     const bool distinct=design.value("distinct").toBool();
     if(design.contains("distinctRow")&&!design.value("distinctRow").isBool())throw VbaRuntimeError(5,"Ungültige DISTINCTROW-Eigenschaft.");const bool distinctRow=design.value("distinctRow").toBool();if(distinctRow&&(distinct||((top>0||totals)&&!design.value("joins").toArray().isEmpty())||design.value("action").toObject().value("type").toString("select")!="select"))throw VbaRuntimeError(3251,"DISTINCTROW mit TOP oder Gruppierung ist hier nur bei einer Auswahlquelle verfügbar.");
-    static const QRegularExpression operatorPrefix("^(?:[=<>]|(?:Not\\s+)?Like\\b|Is\\s+(?:Not\\s+)?Null\\b|Between\\b|In\\s*\\()",QRegularExpression::CaseInsensitiveOption);
+    static const QRegularExpression operatorPrefix("^(?:[=<>]|(?:Not\\s+)?Like\\b|Is\\s+(?:Not\\s+)?Null\\b|Between\\b|(?:Not\\s+)?In\\s*\\()",QRegularExpression::CaseInsensitiveOption);
     static const QRegularExpression literalPrefix("^(?:['\"#]|[+-]?(?:[0-9]|\\.[0-9])|True$|False$)",QRegularExpression::CaseInsensitiveOption);
     for(const auto& value:rows) {
         if(!value.isObject()) throw VbaRuntimeError(5,"Ungültiger Feldentwurf.");const auto row=value.toObject();
@@ -360,15 +360,24 @@ private:
         while(depth--)requireSymbol(")");return token.raw;
     }
     ReverseCriterion predicate(bool allowAggregate){
+        const bool negate=word("NOT");
         const auto expr=expression(allowAggregate);ReverseCriterion criterion{expr.ref,{},expr.total};
+        if(negate){
+            // Access-generated NOT (field)=literal is a negated comparison,
+            // not a Boolean negation of the field before the comparison.
+            const auto op=take();const QMap<QString,QString> complement{{"=","<>"},{"<>","="},{"<",">="},{">","<="},{"<=",">"},{">=","<"}};
+            if(op.kind!=ReverseToken::Symbol||!complement.contains(op.text))throw ReverseReject{};
+            criterion.tail=complement.value(op.text)+' '+literal();return criterion;
+        }
         if(word("IS")){const bool negated=word("NOT");requireWord("NULL");criterion.tail=negated?"IS NOT NULL":"IS NULL";return criterion;}
         if(word("BETWEEN")){const auto low=literal();requireWord("AND");criterion.tail="BETWEEN "+low+" AND "+literal();return criterion;}
+        const bool negative=word("NOT");
         if(word("IN")){
             requireSymbol("(");QStringList values;
             do{values.append(literal());if(values.size()>255)throw ReverseReject{};}while(symbol(","));
-            requireSymbol(")");criterion.tail="IN ("+values.join(", ")+")";return criterion;
+            requireSymbol(")");criterion.tail=(negative?"NOT IN (":"IN (")+values.join(", ")+")";return criterion;
         }
-        if(word("NOT")){requireWord("LIKE");criterion.tail="NOT LIKE ";}
+        if(negative){requireWord("LIKE");criterion.tail="NOT LIKE ";}
         else if(word("LIKE"))criterion.tail="LIKE ";
         else{const auto op=take();if(op.kind!=ReverseToken::Symbol||!QSet<QString>{"=","<>","<",">","<=",">="}.contains(op.text))throw ReverseReject{};criterion.tail=op.text+' ';}
         criterion.tail+=literal();return criterion;
@@ -654,18 +663,36 @@ std::optional<NativeQueryDesign> reverseSelection(QSqlDatabase database,const QS
         if(groupCount>1&&!parsed.criteria.isEmpty()&&!parsed.having.isEmpty())throw ReverseReject{};
         const auto addCriteria=[&](const ReverseGroups& groups,bool having){
             for(int group=0;group<groups.size();++group){
-                QSet<QString> criterionKeys;
+                QMap<QString,QString> criterionModes;QMap<QString,QStringList> exclusions;
+                const auto integerExclusion=[](const QString& tail)->QString{
+                    static const QRegularExpression integer("^[+-]?[0-9]+$");
+                    if(!tail.startsWith("<> "))return {};
+                    const auto value=tail.mid(3);bool ok=false;const auto number=value.toLongLong(&ok);
+                    return ok&&number>=std::numeric_limits<qint32>::min()&&number<=std::numeric_limits<qint32>::max()&&integer.match(value).hasMatch()?value:QString{};
+                };
                 for(const auto& item:groups[group]){
                     const auto field=resolveExpression(item.ref);const auto key=field.key();const auto mode=totals&&!having?QString("Where"):item.total;
-                    if(criterionKeys.contains(key))throw ReverseReject{};criterionKeys.insert(key);validMode(field,mode);
+                    QString tail=item.tail;
+                    const auto exclusion=integerExclusion(tail);
+                    if(criterionModes.contains(key)){
+                        // Repeated non-null signed integer exclusions are
+                        // exactly the same three-valued comparison as NOT IN.
+                        // Other repeated criteria still have no grid proof.
+                        if(criterionModes.value(key)!=mode||exclusion.isEmpty()||!exclusions.contains(key)||exclusions.value(key).size()>=255)throw ReverseReject{};
+                        exclusions[key].append(exclusion);tail="NOT IN ("+exclusions.value(key).join(", ")+")";
+                    }else{
+                        criterionModes.insert(key,mode);
+                        if(!exclusion.isEmpty())exclusions.insert(key,{exclusion});
+                    }
+                    validMode(field,mode);
                     int at=rowIndex(field);
                     if(at<0){rows.append(fieldRow(field,false,{},mode));at=rows.size()-1;}
                     if(rows[at].value("total").toString()!=mode)throw ReverseReject{};
-                    if(group==0)rows[at].insert("criteria",item.tail);
+                    if(group==0)rows[at].insert("criteria",tail);
                     else{
                         auto alternatives=rows[at].value("or_criteria").toArray();
                         while(alternatives.size()<group)alternatives.append(QString{});
-                        alternatives.replace(group-1,item.tail);rows[at].insert("or_criteria",alternatives);
+                        alternatives.replace(group-1,tail);rows[at].insert("or_criteria",alternatives);
                     }
                 }
             }

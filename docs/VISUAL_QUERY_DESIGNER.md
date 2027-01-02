@@ -639,3 +639,22 @@ qryGeldeinlageGrund, qryGeldentnahmeGrund and qryRechnungen: 68 of 98 original
 query artifacts recover, 65 identical typed row multisets (222,073 rows,
 including 14,364 newly compared rows), and three matching missing-parameter
 errors (3061). No accepted query differs in result or availability.
+
+### Negated comparisons and integer exclusion lists
+
+The Access 2003 [IN operator reference](https://documentation.help/MS-Office-Access-2003/dasqlinoper.htm)
+documents NOT IN as the opposite membership condition. The native reverse
+path now accepts a negated comparison such as Not (customer)=99 with its
+complementary comparison. Multiple not-equal conditions on the same field
+within one conjunction can share an explicit NOT IN criterion when each
+operand is a non-null signed 32-bit integer literal. This retains SQL
+three-valued null behavior; other repeated field conditions remain outside
+the recovery scope. Existing unchanged SQL is retained.
+
+The actual design test recovers a grouped pair of exclusions, includes null
+rows in the test source to check they do not pass the predicate, modifies the
+exclusion list and executes/saves the selection. Independent SQL and exact
+original typed results are verified. The pinned Kassa comparison additionally
+recovers qryRechnungen_nurGeldflussOKassaIntBuch. 69 of 98 original query
+artifacts recover; 66 identical typed row multisets (222,174 rows),
+three matching missing-parameter errors (3061); no accepted mismatches.
