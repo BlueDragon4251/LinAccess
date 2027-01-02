@@ -3728,6 +3728,50 @@ End
     assert(reopened.close());
 }
 
+void testNativeConditionalFractionalSign() {
+    using namespace linaccess;
+    const NativeConditionalStyle style{true,false,false,0,65535};
+    const auto negative=nativeConditionalRule(5,VbaValue::string("0"),{},style);
+    const auto nonnegative=nativeConditionalRule(6,VbaValue::string("0.00"),{},style);
+    for(const double n:{-0.125,-std::numeric_limits<double>::denorm_min(),-0.0,0.0,0.125,std::numeric_limits<double>::denorm_min()}) {
+        assert(negative.matches(VbaValue::numeric(n))==(n<0)&&nonnegative.matches(VbaValue::numeric(n))==(n>=0));
+    }
+    assert(negative.matches(VbaValue::single(-0.25f)));
+    const auto between=nativeConditionalRule(0,VbaValue::string("0"),VbaValue::string("0"),style);
+    assert(between.matches(VbaValue::numeric(-0.0))&&!between.matches(VbaValue::numeric(0.25)));
+    int failure=0;try{(void)nativeConditionalRule(5,VbaValue::string("0.1"),{},style).matches(VbaValue::numeric(0.125));}catch(const VbaRuntimeError& e){failure=e.number;}assert(failure==3251);
+    for(auto invalid:{std::numeric_limits<double>::infinity(),-std::numeric_limits<double>::infinity(),std::numeric_limits<double>::quiet_NaN()}){failure=0;try{(void)negative.matches(VbaValue::numeric(invalid));}catch(const VbaRuntimeError& e){failure=e.number;}assert(failure==3251);}
+    auto db=QSqlDatabase::addDatabase("QSQLITE","native-fractional-sign");db.setDatabaseName(":memory:");assert(db.open());QSqlQuery q(db);
+    assert(q.exec("CREATE TABLE FractionRows(ID INTEGER4 PRIMARY KEY, Amount DOUBLE)"));assert(q.exec("INSERT INTO FractionRows VALUES(1,0.125)"));q.finish();
+    const QByteArray source=R"FORM(Begin Form
+DefaultView =0
+ViewsAllowed =1
+Width =5000
+Begin Section
+Height =1200
+Begin TextBox
+Name ="Total"
+ControlSource ="=DSum(""Amount"",""FractionRows"")"
+Enabled = NotDefault
+Locked = NotDefault
+ForeColor =0
+BackColor =16777215
+Width =2600
+Height =300
+End
+End
+End
+)FORM";
+    AccessFormPreview preview("Fractional sign conditions",source,{},db);auto root=makePreviewFormObject(preview);auto* widget=preview.findChild<QLineEdit*>("access-control-Total");assert(widget&&!widget->isEnabled());
+    auto rules=root->objectMember("Total",{}).object->objectMember("FormatConditions",{}).object;
+    auto first=rules->objectMember("Add",{VbaValue::integer(0),VbaValue::integer(5),VbaValue::integer(0)}).object;first->assign("ForeColor",VbaValue::longInteger(255));
+    auto second=rules->objectMember("Add",{VbaValue::integer(0),VbaValue::integer(6),VbaValue::integer(0)}).object;second->assign("ForeColor",VbaValue::longInteger(32768));
+    const auto check=[&](double value,QColor color){assert(root->item("Total").kind==VbaValue::Kind::Number&&root->item("Total").asNumber()==value&&!widget->property("la_conditional_error").toInt()&&widget->palette().color(QPalette::Disabled,QPalette::Text)==color);};
+    check(0.125,QColor(0,128,0));assert(q.exec("UPDATE FractionRows SET Amount=-0.25"));q.finish();root->member("Recalc",{});check(-0.25,Qt::red);
+    assert(q.exec("UPDATE FractionRows SET Amount=0"));q.finish();root->member("Recalc",{});check(0,QColor(0,128,0));
+    assert(!preview.hasUnsavedChanges()&&preview.close());std::cout<<"Conditional exact zero comparisons: finite floating signs, signed zero, nonzero guard and actual cached DSum colors verified\n";
+}
+
 void testNativeDisabledLockedTextboxAppearance() {
     using namespace linaccess;
     auto db=QSqlDatabase::addDatabase("QSQLITE","native-disabled-locked-style");db.setDatabaseName(":memory:");assert(db.open());
@@ -4782,6 +4826,7 @@ void testFormObjects() {
     testNativeDigitAutoTab();
     testNativeRequiredDigitMasks();
     testNativeControlTips();
+    testNativeConditionalFractionalSign();
     testNativeDisabledLockedTextboxAppearance();
     testNativeUnboundConditionalRules();
     testNativeConditionalFocusRules();

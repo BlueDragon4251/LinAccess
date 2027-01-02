@@ -354,3 +354,13 @@ read-only; removing Locked restores the dimmed palette, and removing the
 condition restores the base colors. This is the ordinary control-state
 appearance rule, not an implementation of conditional Enabled property
 semantics. Report controls are unchanged.
+
+### Fractional values compared with zero
+
+The sign of a finite binary Number (Single or Double) relative to zero
+can be checked without approximate decimal conversion, including signed
+zero and very small nonzero values. Conditions whose threshold is exactly
+zero can therefore use an ordinarily cached fractional calculation such
+as DSum. Both endpoints must be zero for Between/Not Between. Arbitrary
+nonzero fractional comparisons still require the existing exact-number
+proof; non-finite values and unsupported conversions remain refused.

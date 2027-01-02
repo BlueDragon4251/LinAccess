@@ -93,11 +93,19 @@ struct NativeConditionalRule {
             return predicate==Predicate::IsNull ? input.kind==VbaValue::Kind::Null : input.kind!=VbaValue::Kind::Null;
         }
         if(input.kind==VbaValue::Kind::Null)return false;
-        const auto value=nativeConditionalNumber(input,false);
-        const auto comparison=decimalCompare(value,lower);
+        // A finite binary floating point value has an exact sign relative
+        // to zero; no decimal rounding or cross-type coercion is needed.
+        // Keep arbitrary nonzero fractional comparisons in the existing
+        // guarded exact-number lane rather than inventing Access coercion.
+        const auto zero=convertDecimal(VbaValue::integer(0));
+        const bool signOnly=input.kind==VbaValue::Kind::Number&&std::isfinite(input.number)&&
+            decimalCompare(lower,zero)==0&&(op>=2||decimalCompare(upper,zero)==0);
+        const auto value=signOnly?zero:nativeConditionalNumber(input,false);
+        const auto comparison=signOnly?(input.number<0?-1:input.number>0?1:0):decimalCompare(value,lower);
+        const auto upperComparison=[&]{return signOnly?comparison:decimalCompare(value,upper);};
         switch(op){
-        case 0:return comparison>=0&&decimalCompare(value,upper)<=0;
-        case 1:return comparison<0||decimalCompare(value,upper)>0;
+        case 0:return comparison>=0&&upperComparison()<=0;
+        case 1:return comparison<0||upperComparison()>0;
         case 2:return comparison==0;
         case 3:return comparison!=0;
         case 4:return comparison>0;
