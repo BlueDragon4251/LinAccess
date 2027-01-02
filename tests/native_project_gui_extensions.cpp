@@ -1525,7 +1525,7 @@ End Sub
         assert(before.contains("ROW_KEEP")&&before.contains("FORMAT_SKIP")&&before.contains("PRINT_SKIP"));
         assert(after.contains("ROW_KEEP")&&!after.contains("FORMAT_SKIP")&&!after.contains("PRINT_SKIP"));
     }
-    auto badCode=code;badCode.replace("If Me!RowText.Width = 2400","Me!RowText.Width = 3000\nIf Me!RowText.Width = 2400");
+    auto badCode=code;badCode.replace("If Me!Title.Left = 300","Me!RowText.Width = 3000\nIf Me!Title.Left = 300");
     AccessFormPreview refused("Geometry write refused",source,badCode,database,&window);assert(!refused.exportReportPdf(output.filePath("refused.pdf")));assert(refused.close());
     assert(sql.exec("SELECT count(*) FROM native_report_event_geometry")&&sql.next()&&sql.value(0).toInt()==3);sql.finish();window.focusDatabaseWindow();
 }
@@ -1667,6 +1667,53 @@ End Sub
     auto bad=code;bad.replace("IIf(Me!id=1,300,1500)","4800");AccessFormPreview refused("Format move refusal",source,bad,database,&window);
     assert(!refused.exportReportPdf(beforePath)&&refused.close());assert(originalPdf.open(QIODevice::ReadOnly)&&originalPdf.readAll()==originalBytes);originalPdf.close();
     assert(sql.exec("SELECT count(*) FROM native_report_format_geometry")&&sql.next()&&sql.value(0).toInt()==2);sql.finish();window.focusDatabaseWindow();
+}
+
+void testNativeReportFormatThenPrintGeometry(MainWindow& window,QSqlDatabase database) {
+    QSqlQuery sql(database);assert(sql.exec("CREATE TABLE native_format_print_geometry(id INTEGER PRIMARY KEY,marker TEXT)"));assert(sql.exec("INSERT INTO native_format_print_geometry VALUES(1,'ROW_FIRST'),(2,'ROW_SECOND'),(3,'ROW_THIRD')"));sql.finish();
+    const QByteArray source=R"REPORT(Begin Report
+RecordSource ="SELECT id,marker FROM native_format_print_geometry ORDER BY id"
+Width =5000
+Begin Section
+Name ="GeometryDetail"
+Height =900
+OnFormat ="[Event Procedure]"
+OnPrint ="[Event Procedure]"
+Begin TextBox
+Name ="RowText"
+ControlSource ="marker"
+Left =300
+Top =150
+Width =2400
+Height =300
+End
+End
+End)REPORT";
+    const QByteArray code=R"VBA(Option Explicit
+Private Sub GeometryDetail_Format(Cancel As Integer, FormatCount As Integer)
+Me!RowText.Left=IIf(Me!id=2,1500,IIf(Me!id=3,900,300))
+End Sub
+Private Sub GeometryDetail_Print(Cancel As Integer, PrintCount As Integer)
+If Me!RowText.Left = 1500 And Me!RowText = "ROW_SECOND" Then Cancel = True
+End Sub
+)VBA";
+    QTemporaryDir output;assert(output.isValid());const auto beforePath=output.filePath("before.pdf"),afterPath=output.filePath("after.pdf");
+    auto baseline=source;baseline.replace("OnFormat =\"[Event Procedure]\"","OnFormat =\"\"");baseline.replace("OnPrint =\"[Event Procedure]\"","OnPrint =\"\"");
+    AccessFormPreview original("Format-to-print baseline",baseline,{},database,&window);assert(original.exportReportPdf(beforePath)&&original.close());
+    AccessFormPreview report("Format-to-print actual",source,code,database,&window);assert(report.exportReportPdf(afterPath));
+    assert(makePreviewFormObject(report)->objectItem("RowText").object->member("Left",{}).number==300);assert(report.close());
+    const auto textTool=QStandardPaths::findExecutable("pdftotext");
+    if(!textTool.isEmpty()) {
+        const auto textOf=[&](const QString& path){QProcess process;process.start(textTool,{"-bbox",path,"-"});assert(process.waitForFinished(5000)&&process.exitCode()==0);return QString::fromUtf8(process.readAllStandardOutput());};
+        const auto coordinates=[](const QString& text,const QString& marker){const QRegularExpression expr(QStringLiteral(R"bbox(<word[^>]*xMin="([0-9.]+)"[^>]*yMin="([0-9.]+)"[^>]*>)bbox")+QRegularExpression::escape(marker)+"</word>");const auto match=expr.match(text);assert(match.hasMatch());return QPointF(match.captured(1).toDouble(),match.captured(2).toDouble());};
+        const auto before=textOf(beforePath),after=textOf(afterPath);assert(before.contains("ROW_SECOND")&&!after.contains("ROW_SECOND"));
+        const auto first=coordinates(after,"ROW_FIRST")-coordinates(before,"ROW_FIRST"),third=coordinates(after,"ROW_THIRD")-coordinates(before,"ROW_THIRD");
+        assert(std::abs(first.x())<1.0&&std::abs(first.y())<1.0);
+        assert(std::abs(third.x()-30.0)<1.0&&std::abs(third.y())<1.0);
+    }
+    auto bad=code;bad.replace("If Me!RowText.Left = 1500","Me!RowText.Width = 1500\nIf Me!RowText.Left = 1500");
+    AccessFormPreview refused("Print geometry write refusal",source,bad,database,&window);assert(!refused.exportReportPdf(output.filePath("refused.pdf"))&&refused.close());
+    assert(sql.exec("SELECT count(*) FROM native_format_print_geometry")&&sql.next()&&sql.value(0).toInt()==3);sql.finish();window.focusDatabaseWindow();
 }
 
 void testNativeMacroContinuations(MainWindow& window,QSqlDatabase db) {
@@ -2414,11 +2461,13 @@ void testNativeProjectGuiExtensions(MainWindow& window,QSqlDatabase db,const std
     testNativeChoiceControlGeometry(window,db);
     testNativeFormExtent(window,db);
     testNativeFormInterior(window,db);
+    phase("native form window and control geometry");
     testNativeReportControlGeometry(window,db);
     testNativeReportEventGeometry(window,db);
     testNativeGroupedEventGeometry(window,db);
     testNativeReportFormatGeometryWrite(window,db);
-    phase("native form window and control geometry");
+    testNativeReportFormatThenPrintGeometry(window,db);
+    phase("native report geometry and Format/Print events");
     testNativeMacroContinuations(window,db);
     phase("native filters, window commands and macro continuations");
     testNativeSqlObjectProperties(window,db);

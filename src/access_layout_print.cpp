@@ -1114,7 +1114,7 @@ bool AccessFormPreview::renderReport(QPrinter& printer) {
             // read without exposing live widgets to callback VBA.
             if(bound||control.type=="Label"||control.type=="Line"||control.type=="Rectangle")
                 if(const auto geometry=fixedEventGeometry(layout_,control,0)) {geometryReads.insert(key);geometryValues.insert(key,*geometry);
-                    if(detailFormat&&!detailPrint&&(bound||control.type=="Label"))geometryWriteControls.insert(key);}
+                    if(detailFormat&&(bound||control.type=="Label"))geometryWriteControls.insert(key);}
             if(supportsControlFont(control)&&(control.type=="Label"||bound))fontControls.insert(key);
             if(bound)visibilityReads.insert(key);
             if(control.displayWhen!=2&&(control.type=="Label"||control.type=="Line"||control.type=="Rectangle"))visibilityControls.insert(key);
@@ -1530,7 +1530,7 @@ bool AccessFormPreview::renderReport(QPrinter& printer) {
         }
         for(const auto& key:(format?formatVisibility:printVisibility))appearance[key].writableVisibility=true;
         for(const auto& key:geometryTargets){
-            appearance[key].fixedGeometry=geometryValues.value(key);
+            appearance[key].fixedGeometry=!format&&formattedGeometry[row].contains(key)?formattedGeometry[row].value(key):geometryValues.value(key);
             if(format&&geometryWriteTargets.contains(key))appearance[key].writableGeometryBounds=QSize(layout_.width,layout_.sectionHeights.value("Section"));
             if(values.contains(key))appearance[key].scalar=values.value(key);
         }
