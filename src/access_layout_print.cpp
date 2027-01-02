@@ -542,12 +542,16 @@ bool closedReportProcedures(const QString& module,const QStringList& printHandle
             if(format||!stylingPrefix||!fontControls.contains(control)||!closedPrintExpression(styling.captured(3),names,false,visibilityReads,allowedGeometryReads,geometryTargets))return false;
             fontTargets.insert(control);continue;
         }
+        const auto acceptGeometry=[&](const QRegularExpressionMatch& match) {
+            const auto control=match.captured(1).toCaseFolded();
+            return match.hasMatch()&&format&&geometryWriteControls.contains(control)&&
+                (geometryWritesByHandler.isEmpty()||geometryWritesByHandler.value(handler).contains(control))&&
+                closedPrintExpression(match.captured(3),names,true,visibilityReads,allowedGeometryReads,geometryTargets);
+        };
         const auto geometry=geometryAssignment.match(line);
         if(geometry.hasMatch()) {
+            if(!stylingPrefix||!acceptGeometry(geometry))return false;
             const auto control=geometry.captured(1).toCaseFolded();
-            if(!format||!stylingPrefix||!geometryWriteControls.contains(control)||
-                (!geometryWritesByHandler.isEmpty()&&!geometryWritesByHandler.value(handler).contains(control))||
-                !closedPrintExpression(geometry.captured(3),names,true,visibilityReads,allowedGeometryReads,geometryTargets))return false;
             geometryTargets.insert(control);geometryWriteTargets.insert(control);continue;
         }
         const auto visible=visibilityAssignment.match(line);
@@ -568,6 +572,16 @@ bool closedReportProcedures(const QString& module,const QStringList& printHandle
                closedPrintExpression(branch.captured(1),names,format,visibilityReads,allowedGeometryReads,geometryTargets)){
                 (format?formatVisibility:printVisibility).insert(first.captured(1).toCaseFolded());index+=4;continue;
             }
+            const auto firstGeometry=geometryAssignment.match(lines[index+1]),secondGeometry=geometryAssignment.match(lines[index+3]);
+            if(acceptGeometry(firstGeometry)&&acceptGeometry(secondGeometry)&&
+                firstGeometry.captured(1).compare(secondGeometry.captured(1),Qt::CaseInsensitive)==0&&
+                firstGeometry.captured(2).compare(secondGeometry.captured(2),Qt::CaseInsensitive)==0&&
+                lines[index+2].compare("Else",Qt::CaseInsensitive)==0&&lines[index+4].compare("End If",Qt::CaseInsensitive)==0&&
+                closedPrintExpression(branch.captured(1),names,format,visibilityReads,allowedGeometryReads,geometryTargets)) {
+                const auto control=firstGeometry.captured(1).toCaseFolded();
+                geometryTargets.insert(control);geometryWriteTargets.insert(control);index+=4;continue;
+            }
+
         }
         // Every font assignment is unconditional and before any exit or
         // branch; its value cannot inherit a previous record's style.
@@ -1197,8 +1211,12 @@ bool AccessFormPreview::renderReport(QPrinter& printer) {
                 if(section<0)continue;
                 if(const auto geometry=fixedEventGeometry(layout_,control,section)) {
                     geometryReads.insert(key);geometryValues.insert(key,*geometry);geometryControlSections.insert(key,control.section);
-                    if(section>=5&&groupFormatHandlers.contains(control.section)&&(control.type=="TextBox"||control.type=="Label")) {
-                        geometryWriteControls.insert(key);writesByHandler[groupFormatHandlers.value(control.section).toCaseFolded()].insert(key);
+                    if(control.type=="TextBox"||control.type=="Label") {
+                        if(section>=5&&groupFormatHandlers.contains(control.section)) {
+                            geometryWriteControls.insert(key);writesByHandler[groupFormatHandlers.value(control.section).toCaseFolded()].insert(key);
+                        }else if(section==0&&detailFormat) {
+                            geometryWriteControls.insert(key);writesByHandler[formatHandler.toCaseFolded()].insert(key);
+                        }
                     }
                 }
             }
@@ -1613,7 +1631,11 @@ bool AccessFormPreview::renderReport(QPrinter& printer) {
                     const auto scope=grouping->ranges[level][row];
                     if(scope.first==row)formatGroup(grouping->levels[level].header,row,scope);
                 }
-                if(detailFormat&&cancelDetail(row,true,0,0,1))detailHeights[row]=0;
+                if(detailFormat) {
+                    ReportEventChanges changes;
+                    if(cancelDetail(row,true,0,0,1,&changes))detailHeights[row]=0;
+                    else formattedGeometry[row]=std::move(changes.geometry);
+                }
                 for(int level=grouping->levels.size()-1;level>=0;--level){
                     const auto scope=grouping->ranges[level][row];
                     if(scope.second==row+1)formatGroup(grouping->levels[level].footer,row,scope);
