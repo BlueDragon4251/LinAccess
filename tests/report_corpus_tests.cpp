@@ -1,3 +1,4 @@
+#include "native_report_control_geometry.hpp"
 #include "native_report_grouping.hpp"
 #include <QCheckBox>
 #include <QPrintPreviewWidget>
@@ -3331,6 +3332,14 @@ void verifyOriginalReportPrinterSelection(const QDir& directory,const QJsonArray
                 if(i<3){const auto& group=layout.reportGroups[i];assert(group.controlSource==sortFields[i]&&group.sortOrder==true&&!group.groupOn&&!group.groupInterval&&!group.keepTogether);}
             }
             for(const auto& band:layout.reportGroupSections)assert(band.levelProven&&band.level>=3&&band.level<=5);
+            int zeroFooter=0;for(const auto& control:layout.controls){
+                if(nativeReportZeroHeightFooterControl(layout,control)){assert(control.visible&&control.height==0);++zeroFooter;}
+                else assert(nativeReportControlGeometry(layout,control));
+            }
+            assert(zeroFooter==2&&layout.reportPageBreaks.size()==1);
+            const auto marker=layout.reportPageBreaks.first();assert(marker.supported&&marker.topKnown&&marker.visible&&marker.top==layout.sectionHeights.value(marker.section));
+            int footerLevel=-1;for(const auto& band:layout.reportGroupSections)if(!band.header&&band.section==marker.section&&band.levelProven)footerLevel=band.level;
+            assert(footerLevel==3);for(int outer=0;outer<footerLevel;++outer)assert(nativeReportSortOnlyLevel(layout,outer));
             ++sortOnlyReports;
         }
 
@@ -3347,7 +3356,7 @@ void verifyOriginalReportPrinterSelection(const QDir& directory,const QJsonArray
         }
     }
     assert(defaults==7&&named==2&&sortOnlyReports==3);
-    std::cout<<"Original day reports: nine proven sort-only levels, nine actual grouped levels still require original group metadata\n";
+    std::cout<<"Original day reports: nine proven sort-only levels, six zero-height footer controls, three end-of-footer markers; nine actual grouped levels still require original group metadata\n";
     std::cout<<"Original report printer selection/page metadata: seven default A4 targets, two named receipts with unknown medium; no printer names emitted\n";
 }
 

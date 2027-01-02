@@ -1,3 +1,4 @@
+#include "native_report_control_geometry.hpp"
 #include "native_imported_report_page_store.hpp"
 #include "native_report_imported_page_layout.hpp"
 #include "native_report_direct_output.hpp"
@@ -409,9 +410,137 @@ End
     std::cout<<"Sort-only original metadata: native PDF ordering, absent runtime properties and guarded ambiguity verified\n";
 }
 
+void testZeroHeightReportFooterControls() {
+    using namespace linaccess;
+    QTemporaryDir output;assert(output.isValid());auto db=QSqlDatabase::addDatabase("QSQLITE","native-zero-report-footer");db.setDatabaseName(":memory:");assert(db.open());
+    QSqlQuery query(db);assert(query.exec("CREATE TABLE native_zero_footer(id INTEGER PRIMARY KEY,marker TEXT)"));assert(query.exec("INSERT INTO native_zero_footer VALUES(1,'KEEP_FIRST'),(2,'KEEP_SECOND')"));query.finish();
+    const QByteArray source=R"REPORT(Begin Report
+RecordSource ="SELECT id,marker FROM native_zero_footer ORDER BY id"
+Width =5000
+Begin Section
+Name ="DetailSection"
+Height =400
+Begin TextBox
+Name ="MarkerText"
+ControlSource ="marker"
+Width =4900
+Height =300
+End
+End
+Begin FormFooter
+Name ="ReportFooter"
+Height =0
+Begin TextBox
+Name ="TotalHiddenInZeroArea"
+ControlSource ="=Sum([id])"
+Left =2000
+Width =2800
+Height =0
+End
+Begin Label
+Name ="LabelHiddenInZeroArea"
+Caption ="ZERO_HEIGHT_FOOTER_MARKER"
+Width =1800
+Height =0
+End
+End
+End
+)REPORT";
+    const auto layout=parseAccessFormLayout(QString::fromUtf8(source));assert(layout.sectionHeights.value("FormFooter")==0&&layout.controls.size()==3);
+    int zero=0;for(const auto& control:layout.controls)if(nativeReportZeroHeightFooterControl(layout,control)){assert(control.visible&&control.height==0);++zero;}assert(zero==2);
+    AccessFormPreview report("Zero-height original footer",source,{},db);
+    auto* label=report.findChild<QLabel*>("access-control-LabelHiddenInZeroArea");
+    auto* total=report.findChild<QLineEdit*>("access-control-TotalHiddenInZeroArea");
+    assert(label&&total);const auto labelRect=label->geometry(),totalRect=total->geometry();const bool labelHidden=label->isHidden(),totalHidden=total->isHidden();
+    const auto target=output.filePath("zero-footer.pdf");assert(report.hasDataSource()&&report.exportReportPdf(target));
+    assert(label->geometry()==labelRect&&total->geometry()==totalRect&&label->isHidden()==labelHidden&&total->isHidden()==totalHidden);
+    auto root=makePreviewFormObject(report);assert(root->objectMember("Controls",{}).object->member("Item",{VbaValue::string("TotalHiddenInZeroArea")}).object->member("Visible",{}).truthy());
+    const auto tool=QStandardPaths::findExecutable("pdftotext");
+    if(!tool.isEmpty()){
+        QProcess reader;reader.start(tool,{"-layout",target,"-"});assert(reader.waitForFinished(10000)&&reader.exitCode()==0);
+        const auto text=QString::fromUtf8(reader.readAllStandardOutput());assert(text.contains("KEEP_FIRST")&&text.contains("KEEP_SECOND")&&!text.contains("ZERO_HEIGHT_FOOTER_MARKER"));
+    }
+    assert(report.close());QFile previous(target);assert(previous.open(QIODevice::ReadOnly));const auto pdf=previous.readAll();previous.close();assert(!pdf.isEmpty());
+    QList<QByteArray> unsupported;
+    auto overrun=source;overrun.replace("Width =2800\nHeight =0","Width =2800\nHeight =100");unsupported.append(overrun);
+    auto grow=source;grow.replace("Width =2800\nHeight =0","Width =2800\nHeight =0\nCanGrow =NotDefault");unsupported.append(grow);
+    auto horizontal=source;horizontal.replace("Left =2000\nWidth =2800","Left =4900\nWidth =2800");unsupported.append(horizontal);
+    for(const auto& invalid:unsupported){
+        AccessFormPreview rejected("Unsupported zero-height context",invalid,{},db);assert(rejected.hasDataSource()&&!rejected.exportReportPdf(target));
+        QFile protectedOutput(target);assert(protectedOutput.open(QIODevice::ReadOnly)&&protectedOutput.readAll()==pdf);protectedOutput.close();assert(rejected.close());
+    }
+    assert(query.exec("SELECT id FROM native_zero_footer ORDER BY id")&&query.next()&&query.value(0).toInt()==1&&query.next()&&query.value(0).toInt()==2&&!query.next());query.finish();db.close();
+    std::cout<<"Visible zero-height report footer controls: actual PDF contains no fabricated footer and restores source widget geometry\n";
+}
+
+void testFooterBreakAfterSortOnlyLevels() {
+    using namespace linaccess;
+    QTemporaryDir output;assert(output.isValid());auto db=QSqlDatabase::addDatabase("QSQLITE","native-sort-footer-break");db.setDatabaseName(":memory:");assert(db.open());
+    QSqlQuery query(db);assert(query.exec("CREATE TABLE native_sort_break(yr INTEGER4,mon INTEGER4,daynum INTEGER4,date_key TEXT,marker TEXT,qty INTEGER4)"));
+    assert(query.exec("INSERT INTO native_sort_break VALUES(2026,1,1,'DAY1','DAY_ONE_A',1),(2026,1,1,'DAY1','DAY_ONE_B',2),(2026,1,2,'DAY2','DAY_TWO_A',3),(2026,1,2,'DAY2','DAY_TWO_B',4)"));query.finish();
+    QJsonObject definition{{"sql","SELECT yr,mon,daynum,date_key,marker,qty FROM native_sort_break ORDER BY qty"},{"title","DAY_REPORT"},
+        {"groups",QJsonArray{QJsonObject{{"field","yr"},{"header",false},{"descending",true}},QJsonObject{{"field","mon"},{"header",false},{"descending",true}},QJsonObject{{"field","daynum"},{"header",false},{"descending",true}},QJsonObject{{"field","date_key"},{"header",true},{"footer_expression",R"EXPR(="DAY_TOTAL_" & CStr(Sum([qty])))EXPR"}}}}};
+    const auto sourceWithMarker=[&](const QJsonObject& def){
+        const auto packet=nativeStoredReport("Sort-only day footer break",def,db);
+        const auto layout=parseAccessFormLayout(QString::fromUtf8(packet.layout));int count=0,height=0;
+        for(const auto& band:layout.reportGroupSections)if(!band.header&&band.level==3){++count;height=layout.sectionHeights.value(band.section);}
+        assert(count==1&&height>0);auto source=packet.layout;const auto start=source.indexOf("Begin BreakFooter\n");assert(start>=0);
+        source.insert(start+QByteArray("Begin BreakFooter\n").size(),"Begin PageBreak\nName =\"DayHardBreak\"\nTop ="+QByteArray::number(height)+"\nEnd\n");return source;
+    };
+    const auto source=sourceWithMarker(definition);const auto layout=parseAccessFormLayout(QString::fromUtf8(source));
+    assert(layout.reportPageBreaks.size()==1&&layout.reportGroupSections.size()==2);
+    for(int i=0;i<3;++i)assert(nativeReportSortOnlyLevel(layout,i));
+    assert(!nativeReportSortOnlyLevel(layout,3)&&layout.reportGroupSections[1].level==3);
+    AccessFormPreview report("Sort-only day footer break",source,{},db,nullptr,false,{},std::nullopt,0,-1,definition.value("sql").toString());
+    const auto target=output.filePath("day-hard-break.pdf");assert(report.hasDataSource()&&report.exportReportPdf(target));
+    auto* preview=report.findChild<QPrintPreviewWidget*>("access-report-pages");assert(preview&&preview->pageCount()==2);
+    const auto tool=QStandardPaths::findExecutable("pdftotext");
+    if(!tool.isEmpty()){
+        QProcess reader;reader.start(tool,{"-layout",target,"-"});assert(reader.waitForFinished(10000)&&reader.exitCode()==0);
+        const auto text=QString::fromUtf8(reader.readAllStandardOutput());QStringList pages;for(auto page:text.split(QChar(12)))if(!page.trimmed().isEmpty())pages.append(page);
+        assert(pages.size()==2&&pages[0].contains("DAY_TWO_A")&&pages[0].contains("DAY_TWO_B")&&pages[0].contains("DAY_TOTAL_7")&&!pages[0].contains("DAY_ONE_A")&&pages[1].contains("DAY_ONE_A")&&pages[1].contains("DAY_ONE_B")&&pages[1].contains("DAY_TOTAL_3"));
+    }
+    const auto owner=makePreviewFormObject(report);const auto footer=owner->member("Section",{VbaValue::integer(12)}).object;assert(footer->member("ForceNewPage",{}).asNumber()==0);
+    assert(report.close());QFile previous(target);assert(previous.open(QIODevice::ReadOnly));const auto pdf=previous.readAll();previous.close();
+    auto invalid=definition;auto groups=invalid.value("groups").toArray();auto outer=groups[0].toObject();outer.insert("header",true);groups[0]=outer;invalid.insert("groups",groups);
+    AccessFormPreview rejected("Page break after an actual enclosing group",sourceWithMarker(invalid),{},db,nullptr,false,{},std::nullopt,0,-1,invalid.value("sql").toString());
+    assert(rejected.hasDataSource()&&!rejected.exportReportPdf(target)&&rejected.property("la_report_output_error").toString().contains("ReportPageBreak"));
+    QFile unchanged(target);assert(unchanged.open(QIODevice::ReadOnly)&&unchanged.readAll()==pdf);unchanged.close();assert(rejected.close());
+    auto toolbarSource=source;toolbarSource.replace("Begin Report\n","Begin Report\nOnOpen =\"[Event Procedure]\"\n");
+    const QByteArray toolbarCode=R"VBA(Option Explicit
+Private Sub Report_Open(Cancel As Integer)
+Dim cmdBar As Variant
+Dim varCtl As Variant
+Application.CommandBars("Print Preview").Enabled = True
+Application.CommandBars("Print Preview").Visible = True
+For Each cmdBar In Application.CommandBars
+    If cmdBar.Name = "Print Preview" Then
+        For Each varCtl In cmdBar.Controls
+            If varCtl.Caption <> "&Close" Then
+                varCtl.Visible = False
+            End If
+        Next varCtl
+        Exit For
+    End If
+Next cmdBar
+End Sub
+)VBA";
+    AccessFormPreview toolbar("Static break with native commandbar loop",toolbarSource,toolbarCode,db,nullptr,false,{},std::nullopt,0,-1,definition.value("sql").toString());
+    assert(toolbar.hasDataSource()&&toolbar.eventResult("OnOpen")&&toolbar.eventResult("OnOpen")->status==VbaExecutionStatus::Completed);
+    assert(toolbar.exportReportPdf(output.filePath("toolbar-break.pdf"))&&toolbar.findChild<QPrintPreviewWidget*>("access-report-pages")->pageCount()==2&&toolbar.close());
+    auto ambiguousCode=toolbarCode;ambiguousCode.replace("End Sub\n","If False Then\nFor Each varCtl In Me.Controls\nNext varCtl\nEnd If\nEnd Sub\n");
+    AccessFormPreview ambiguous("Unproven indirect report controls",toolbarSource,ambiguousCode,db,nullptr,false,{},std::nullopt,0,-1,definition.value("sql").toString());
+    assert(ambiguous.hasDataSource()&&ambiguous.eventResult("OnOpen")&&ambiguous.eventResult("OnOpen")->status==VbaExecutionStatus::Completed);
+    assert(!ambiguous.exportReportPdf(target)&&ambiguous.property("la_report_output_error").toString().contains("ReportPageBreak")&&ambiguous.close());
+    assert(unchanged.open(QIODevice::ReadOnly)&&unchanged.readAll()==pdf);unchanged.close();db.close();
+    std::cout<<"PageBreak after three proven sort-only levels: actual two-page report, closed commandbar loop and enclosing/indirect-control refusal verified\n";
+}
+
 void testReportEvents() {
     testImportedReportPageGeometry();
     testSortOnlyReportSource();
+    testZeroHeightReportFooterControls();
+    testFooterBreakAfterSortOnlyLevels();
     testDirectPrintOutTarget();
     testOpenReport();
     auto db = QSqlDatabase::addDatabase("QSQLITE","report-event-tests");

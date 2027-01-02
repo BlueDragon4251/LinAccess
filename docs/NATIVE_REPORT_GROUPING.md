@@ -129,3 +129,44 @@ The exact three original day reports each have three proven sort-only
 levels (Jahr, Monat, Tag) with explicit descending order and no group band.
 Their three actual grouped levels still lack required original evidence;
 this is not a successful output of the original reports.
+
+## Empty original report footer and page break after sort-only levels
+
+The original three daily reports contain visible label and textbox
+controls with zero height in a zero-height report footer. For exactly
+contained, non-growing text/label controls and the static report path,
+the native printer now retains their real source metadata and calculated
+bindings but never paints an interactive minimum-size widget in a
+nonexistent output area. Zero-area geometry is not replaced with a
+fabricated printable height. Existing unsupported overrun, growth,
+event-dependent and page-break cases remain guarded. The actual PDF
+test verifies correct detail output, absent footer marker, and restored
+original widget geometry/visibility; negative cases preserve the earlier
+PDF unchanged.
+
+A visible static PageBreak at the exact end of a proven group footer can
+now be used after earlier levels proven to be sort-only. It is the first
+actual banded group, not an arbitrary nested group. The same
+[Access 2003 PageBreak and group-page guidance](https://documentation.help/MS-Office-Access-2003/achowAddPageBreakReportS.htm)
+and existing source geometry, event and pagination checks apply. The
+actual two-page report test proves three preceding sort-only levels, no
+extra final blank page, unchanged ForceNewPage source metadata and refusal
+when a true enclosing band is present.
+
+The static guard also recognizes the exact closed native
+Application.CommandBars traversal used by the original reports to change
+toolbar button visibility. Only that specific loop shape and direct
+toolbar visibility/enable assignments are accepted; any remaining
+Controls or Application reference retains the conservative refusal.
+The original VBA is not rewritten. A genuine report Open event and
+actual two-page PDF test verifies the toolbar-only case and refuses
+indirect report Controls access.
+
+All three original day reports have exactly two of these zero-height
+footer controls and one explicitly linked PageBreak at the end of the
+first actual banded group (level 3). The source evidence has been
+verified; original active group metadata remains incomplete. A
+disposable diagnostic report copy with explicitly hypothesized default
+group settings progresses past the earlier geometry and PageBreak
+refusals but still refuses output at another native boundary. It is
+not an original-source success or recovered group metadata.

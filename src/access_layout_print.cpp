@@ -656,6 +656,28 @@ bool closedReportProcedures(const QString& module,const QStringList& printHandle
     return !active&&printed.size()==printHeaders.size()&&formatted.size()==formatHeaders.size();
 }
 
+// The whole-report page-break guard must detect indirect report Controls
+// access, but an explicitly bound traversal of Application.CommandBars
+// is not such access. Accept only the closed native command-bar loop
+// shape, with no assignments/rebinding inside it. All other Controls
+// references continue to block the static page-break conversion.
+bool reportUsesIndirectControls(const QString& source) {
+    static const QRegularExpression controls(R"word(\bControls\b)word",QRegularExpression::CaseInsensitiveOption);
+    if(!controls.match(source).hasMatch())return false;
+    static const QRegularExpression commandBarLoop(R"cmd(^[ \t]*For[ \t]+Each[ \t]+(?<bar>[A-Za-z_][A-Za-z0-9_]*)[ \t]+In[ \t]+Application\.CommandBars[ \t]*\n[ \t]*If[ \t]+\k<bar>\.Name[ \t]*=[ \t]*"(?:[^"\n]|"")*"[ \t]+Then[ \t]*\n[ \t]*For[ \t]+Each[ \t]+(?<ctl>[A-Za-z_][A-Za-z0-9_]*)[ \t]+In[ \t]+\k<bar>\.Controls[ \t]*\n[ \t]*If[ \t]+\k<ctl>\.Caption[ \t]*<>[ \t]*"(?:[^"\n]|"")*"[ \t]+Then[ \t]*\n[ \t]*\k<ctl>\.Visible[ \t]*=[ \t]*False[ \t]*\n[ \t]*End[ \t]+If[ \t]*\n[ \t]*Next[ \t]+\k<ctl>[ \t]*\n[ \t]*Exit[ \t]+For[ \t]*\n[ \t]*End[ \t]+If[ \t]*\n[ \t]*Next[ \t]+\k<bar>[ \t]*$)cmd",QRegularExpression::CaseInsensitiveOption|QRegularExpression::MultilineOption);
+    QString remaining=source;remaining.replace("\r\n","\n");remaining.replace('\r','\n');
+    // Match only the entire closed block, and never modify the live VBA.
+    remaining.remove(commandBarLoop);
+    // A shadowed/rebound Application object is not proof of the real
+    // command-bar collection. Permit only these exact native toolbar
+    // visibility/enable statements elsewhere; any other mention of
+    // Application or Controls retains the conservative guard.
+    static const QRegularExpression toolbarSetting(R"cmd(^[ \t]*Application\.CommandBars\("(?:[^"\n]|"")*"\)\.(?:Visible|Enabled)[ \t]*=[ \t]*(?:True|False)[ \t]*$)cmd",QRegularExpression::CaseInsensitiveOption|QRegularExpression::MultilineOption);
+    remaining.remove(toolbarSetting);
+    static const QRegularExpression application(R"word(\bApplication\b)word",QRegularExpression::CaseInsensitiveOption);
+    return controls.match(remaining).hasMatch()||application.match(remaining).hasMatch();
+}
+
 QString missingReportGroupSettings(const linaccess::AccessFormLayout& layout) {
     QStringList names;
     for(int index=0;index<layout.reportGroups.size();++index) {
@@ -1122,7 +1144,12 @@ bool AccessFormPreview::renderReport(QPrinter& printer) {
         // same boundary only if there is no remaining output pixel.
         // Control extents are still checked against the exact twip marker.
         const bool atNativeEnd=marker.top>0&&marker.top<=height&&qRound(marker.top/15.0)==qRound(height/15.0);
-        if(!marker.supported||!marker.topKnown||marker.name.isEmpty()||!marker.visible||marker.left<0||marker.left>=layout_.width||!atNativeEnd||height<=0||band==printLayout.reportGroupSections.end()||band->header||!band->levelProven||band->level!=0||band->forceNewPage||breakSections.contains(marker.section)||!layout_.sectionVisible.value(marker.section,true)||layout_.sectionDisplayWhen.value(marker.section)==2||layout_.sectionCanGrow.value(marker.section)||layout_.sectionCanShrink.value(marker.section)||!layout_.reportGroupFormatBindings.isEmpty()||!layout_.reportGroupPrintBindings.isEmpty()||vba_.contains(marker.name,Qt::CaseInsensitive)||QRegularExpression(R"(\bControls\b)",QRegularExpression::CaseInsensitiveOption).match(vba_).hasMatch()) {pageBreakSupported=false;break;}
+        // An outer sort-only level has no printable header or footer.
+        // A marker can finish the first actual banded group after any
+        // such proved sort levels, without skipping a real enclosing band.
+        bool firstBandedGroup=band!=printLayout.reportGroupSections.end()&&band->levelProven&&band->level>=0&&band->level<layout_.reportGroups.size();
+        if(firstBandedGroup)for(int outer=0;outer<band->level;++outer)if(!linaccess::nativeReportSortOnlyLevel(layout_,outer)){firstBandedGroup=false;break;}
+        if(!marker.supported||!marker.topKnown||marker.name.isEmpty()||!marker.visible||marker.left<0||marker.left>=layout_.width||!atNativeEnd||height<=0||band==printLayout.reportGroupSections.end()||band->header||!firstBandedGroup||band->forceNewPage||breakSections.contains(marker.section)||!layout_.sectionVisible.value(marker.section,true)||layout_.sectionDisplayWhen.value(marker.section)==2||layout_.sectionCanGrow.value(marker.section)||layout_.sectionCanShrink.value(marker.section)||!layout_.reportGroupFormatBindings.isEmpty()||!layout_.reportGroupPrintBindings.isEmpty()||vba_.contains(marker.name,Qt::CaseInsensitive)||reportUsesIndirectControls(vba_)) {pageBreakSupported=false;break;}
         const auto offset=layout_.sectionOffsets.value(marker.section);
         if(std::any_of(layout_.controls.cbegin(),layout_.controls.cend(),[&](const auto& control){return control.section==marker.section&&(qint64(control.top)-offset+control.height>marker.top||!control.onClick.isEmpty()||!control.onChange.isEmpty());})){pageBreakSupported=false;break;}
         band->forceNewPage=2;breakSections.insert(marker.section);
@@ -1376,6 +1403,7 @@ bool AccessFormPreview::renderReport(QPrinter& printer) {
     const bool reportHasRaster=std::any_of(layout_.controls.cbegin(),layout_.controls.cend(),[](const auto& control){return control.type=="Image";});
     const auto controlFailure=[&](const char* reason){setProperty("la_report_output_error",QString::fromUtf8(reason));return false;};
     QMap<QString,linaccess::NativeReportLookup> reportLookups;
+    QSet<QString> zeroHeightFooterControls;
     for (const auto& control:layout_.controls) {
         if (control.type!="Label" && control.type!="TextBox" && control.type!="Rectangle"
             && control.type!="Line" && control.type!="Image" && control.type!="ComboBox") return controlFailure("ReportControlType: Nicht unterstützter Steuerelementtyp.");
@@ -1437,6 +1465,12 @@ bool AccessFormPreview::renderReport(QPrinter& printer) {
             // Hidden zero-height fields can still supply logical calculations;
             // they never receive a fabricated printable minimum height.
             if(hiddenZero)continue;
+            // Do not infer hidden source metadata. A contained visible
+            // zero-height control in an actual zero-height report footer
+            // is logically present but has no printable rectangle.
+            if(!detailPrint&&!detailFormat&&!groupedEvents&&!pageBorder&&linaccess::nativeReportZeroHeightFooterControl(layout_,control)){
+                zeroHeightFooterControls.insert(control.name.toCaseFolded());continue;
+            }
             const auto boundsFailure=[&](const char* reason,const char* stage){
                 setProperty("la_report_bounds_code",QString("%1-%2-%3-%4-%5-%6-%7-%8").arg(stage,control.type).arg(control.left).arg(control.top-layout_.sectionOffsets.value(control.section)).arg(control.width).arg(control.height).arg(section.value()).arg(layout_.width));
                 return controlFailure(reason);
@@ -1501,7 +1535,7 @@ bool AccessFormPreview::renderReport(QPrinter& printer) {
     for (const auto& control:layout_.controls) {
         auto* widget=controls_.value(control.name.toCaseFolded()).data();
         const bool originalHidden=widget->isHidden();
-        saved.insert(control.name.toCaseFolded(),{widget,widget->geometry(),originalHidden||control.displayWhen==2||!sectionOutput(control.section),originalHidden});
+        saved.insert(control.name.toCaseFolded(),{widget,widget->geometry(),originalHidden||control.displayWhen==2||!sectionOutput(control.section)||zeroHeightFooterControls.contains(control.name.toCaseFolded()),originalHidden});
     }
     const auto resetControls=[&] {
         for (const auto& state:saved) if(state.widget) {

@@ -8,6 +8,18 @@ namespace linaccess {
 // Print geometry must follow the actual TWIP endpoints rather than the
 // interactive form's minimum hit-target dimensions. Only an exactly contained
 // horizontal line can occupy the final pixel at the lower section boundary.
+// A zero-height report footer cannot have a printable area. A contained
+// zero-height label or textbox may nonetheless be visible in the original
+// design and participate in logical report calculations. Keep its actual
+// source metadata, but never render the interactive minimum-sized widget.
+inline bool nativeReportZeroHeightFooterControl(const AccessFormLayout& layout,const AccessVisualControl& control) {
+    if(layout.kind!=AccessDocumentKind::Report||control.section!="FormFooter"||
+       !layout.sectionHeights.contains(control.section)||layout.sectionHeights.value(control.section)!=0||
+       (control.type!="TextBox"&&control.type!="Label")||control.height!=0||control.top!=layout.sectionOffsets.value(control.section)||
+       control.left<0||control.width<=0||qint64(control.left)+control.width>layout.width||control.canGrow||control.canShrink||control.runningSum||control.hideDuplicates||
+       layout.sectionCanGrow.value(control.section)||layout.sectionCanShrink.value(control.section)||layout.reportFooterForceNewPage)return false;
+    return true;
+}
 inline std::optional<QRect> nativeReportControlGeometry(const AccessFormLayout& layout,const AccessVisualControl& control) {
     if(layout.kind!=AccessDocumentKind::Report || !layout.sectionHeights.contains(control.section))return {};
     if(control.type!="Label"&&control.type!="TextBox"&&control.type!="Rectangle"&&control.type!="Line"&&control.type!="Image"&&control.type!="ComboBox")return {};
