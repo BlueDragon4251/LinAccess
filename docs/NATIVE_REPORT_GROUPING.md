@@ -190,3 +190,28 @@ cover the preservation policy. Neither the native evaluation of these
 rules nor their visual parity with Access 2003 is established. In the
 three daily reports, the prior isolated test-only group/default and
 format-mask hypotheses are still not original compatibility evidence.
+
+### Optional Access 11 reference for original formatting
+
+`bridge/Export-LinAccessConditionalReference.ps1` is a targeted, read-only
+design metadata probe for the exact synthetic handoff ZIP. It checks the
+archive/MDB fingerprints, opens only a temporary extracted MDB with
+AutomationSecurity confirmed ForceDisable, verifies every selected
+SaveAsText source hash against the original manifest, and reads only the
+32 already identified controls in the twelve corresponding forms or
+reports. It never opens the source database in ordinary form or print
+view, executes record queries, reads control values, requests VBA,
+creates a database, saves design changes, or uploads anything. Close
+normal Access windows first to avoid interfering with the user's session.
+The script stops on an object-close failure and reports each unavailable
+property/collection separately rather than fabricating a rule.
+
+The output JSON contains ordered rule properties and managed Variant
+types, not database records. Access 2003 supports at most three rules;
+first-true condition priority and the default formatting are documented
+in [the original Access 2003 Help](https://documentation.help/MS-Office-Access-2003/acdecConditionalFormattingInTextBoxOrOtherControlOnForm.htm).
+This metadata collector does not implement conditional evaluation or
+recover a failed GroupLevel read. Its synthetic self-test runs without
+Access; a genuine Access 11 result is still required before inferring
+the original binary rule semantics. Keep the output private until
+reviewed.

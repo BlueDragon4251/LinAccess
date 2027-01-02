@@ -25,6 +25,9 @@ jobs:
       - name: Exercise indexed report group metadata reader
         shell: pwsh
         run: ./bridge/Test-ReportGroupReader.ps1
+      - name: Exercise the read-only conditional-format metadata reader
+        shell: pwsh
+        run: ./bridge/Export-LinAccessConditionalReference.ps1 -SelfTest
       - name: Exercise handoff ZIP and local Git upload
         shell: pwsh
         run: ./bridge/Export-LinAccessHandoff.ps1 -SelfTest
