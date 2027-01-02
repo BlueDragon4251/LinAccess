@@ -658,3 +658,23 @@ original typed results are verified. The pinned Kassa comparison additionally
 recovers qryRechnungen_nurGeldflussOKassaIntBuch. 69 of 98 original query
 artifacts recover; 66 identical typed row multisets (222,174 rows),
 three matching missing-parameter errors (3061); no accepted mismatches.
+
+### Local calendar Date() in visual calculated expressions
+
+The original Access 2003 [expression examples](https://documentation.help/MS-Office-Access-2003/acdecExpressionExamplesS.htm)
+include Date() as the current date. The visual query scalar validator now
+explicitly accepts this zero-argument intrinsic, using the existing native
+SQL calendar implementation. The older domain-expression validation API
+retains its restrictions; Now, Time, Timer, Rnd, file functions, live objects
+and incorrect Date arguments are still refused by this visual path.
+Projection, calculated grouping and ordering preserve the actual expression
+without freezing its value at design time.
+
+The genuine editor test compares Date() with the local calendar (including a
+midnight boundary), recovers a grouped selection, retains unchanged original
+SQL, edits the date by one day, executes and saves it. The original Access 11
+Kassa comparison additionally accepts qryAnmeldung: its supplied test source
+has zero result rows in this execution, so it is not evidence that the full
+original login workflow succeeds. In total 70 of 98 original query artifacts
+recover, 67 match typed row multisets (222,174 rows), three matching
+missing-parameter errors (3061); no accepted mismatches.

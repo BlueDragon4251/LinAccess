@@ -4059,6 +4059,46 @@ void testNativeQueryNegatedExclusionsReverse(MainWindow& window,QSqlDatabase db)
     assert(window.deleteDatabaseObject(1,name).value("error").toInt()==0);assert(sql.exec("DROP TABLE reverse_exclusions"));
 }
 
+void testNativeQueryCalendarDateReverse(MainWindow& window,QSqlDatabase db) {
+    using namespace linaccess;
+    QSqlQuery sql(db);assert(sql.exec("CREATE TABLE reverse_calendar(category TEXT,amount INTEGER)"));
+    assert(sql.exec("INSERT INTO reverse_calendar VALUES('A',10),('A',20),('B',5)"));sql.finish();
+    const QString name="Native calendar date query";
+    const QString original="SELECT Date() AS Heute,category,Sum(amount) AS total FROM reverse_calendar GROUP BY Date(),category ORDER BY category;";
+    const auto recovered=nativeQueryDesignFromSql(db,original);assert(recovered);
+    const auto fields=recovered->state.value("fields").toArray();assert(fields.size()==3&&fields[0].toObject().value("expression").toString()=="Date()"&&fields[0].toObject().value("total").toString()=="Group By");
+    const auto dateBefore=QDate::currentDate();
+    const auto before=executeAccessQueryPlan(db,compileAccessQuery(original),{}),after=executeAccessQueryPlan(db,compileAccessQuery(recovered->sql),{});
+    const auto dateAfter=QDate::currentDate();assert(before.columns==after.columns&&before.columnTypes==after.columnTypes&&before.rows.size()==2&&after.rows.size()==2);
+    if(dateBefore==dateAfter)assert(before.rows==after.rows);
+    for(const auto& rows:{before.rows,after.rows}){assert(rows[0][1].toString()=="A"&&rows[0][2].toDouble()==30&&rows[1][2].toDouble()==5);for(const auto& row:rows){const auto date=QDate::fromString(row[0].toString().left(10),Qt::ISODate);assert(date==dateBefore||date==dateAfter);}}
+    assert(accessVisualQueryScalarExpression("Date()")=="Date()");
+    for(const auto* expression:{"Date(1)","Now()","Time()","Timer()","Rnd()","FileLen('x')","[Forms]![Any]![Value]"}){
+        bool refused=false;try{(void)accessVisualQueryScalarExpression(expression);}catch(const VbaRuntimeError&){refused=true;}assert(refused);
+    }
+    bool unchangedDefault=false;try{(void)accessScalarDomainExpression("Date()",true);}catch(const VbaRuntimeError&){unchangedDefault=true;}assert(unchangedDefault);
+    QTimer::singleShot(0,&window,[&]{
+        auto* editor=qobject_cast<QDialog*>(QApplication::activeModalWidget());assert(editor&&editor->objectName()=="native-query-designer");
+        editor->findChild<QLineEdit*>("native-query-name")->setText(name);auto* source=editor->findChild<QPlainTextEdit*>("native-query-sql");source->setPlainText(original);
+        const auto open=[&](bool modify){
+            QTimer::singleShot(0,editor,[&,modify]{
+                auto* dialog=qobject_cast<QDialog*>(QApplication::activeModalWidget());assert(dialog&&dialog->objectName()=="native-query-builder");
+                auto* grid=dialog->findChild<QTableWidget*>("native-query-builder-fields");assert(grid&&grid->rowCount()==3&&grid->item(0,1)->text()=="Date()"&&grid->item(0,1)->data(Qt::UserRole+1).toString()=="Group By");
+                if(modify)grid->item(0,1)->setText("DateAdd('d',1,Date())");
+                auto* apply=dialog->findChild<QPushButton*>("native-query-builder-apply");assert(apply&&apply->isEnabled());apply->click();
+            });editor->findChild<QPushButton*>("native-query-design")->click();
+        };
+        open(false);assert(source->toPlainText()==original);open(true);assert(source->toPlainText()!=original);
+        const auto changedBefore=QDate::currentDate().addDays(1);const auto changed=executeAccessQueryPlan(db,compileAccessQuery(source->toPlainText()),{});const auto changedAfter=QDate::currentDate().addDays(1);
+        assert(changed.rows.size()==2&&changed.rows[0][2].toDouble()==30);
+        for(const auto& row:changed.rows){const auto date=QDate::fromString(row[0].toString().left(10),Qt::ISODate);assert(date==changedBefore||date==changedAfter);}
+        editor->findChild<QPushButton*>("native-query-run")->click();auto* grid=editor->findChild<QTableView*>();assert(grid&&grid->model()->rowCount()==2&&grid->model()->index(0,2).data().toDouble()==30);
+        editor->findChild<QPushButton*>("native-query-save")->click();
+    });action(window,"+ Abfrage")->trigger();
+    const auto revision=findNativeDocument(db,"query",name);assert(revision&&QJsonDocument::fromJson(revision->definition.toUtf8()).object().value("visual_query").toObject().value("design").toObject().value("fields").toArray()[0].toObject().value("expression").toString()=="DateAdd('d',1,Date())");
+    assert(window.deleteDatabaseObject(1,name).value("error").toInt()==0);assert(sql.exec("DROP TABLE reverse_calendar"));
+}
+
 void testNativeProjectGuiExtensions(MainWindow& window,QSqlDatabase db,const std::function<void(const char*)>& phase) {
     testNativeFocusedRequery(window,db);
     testNativeDataFieldFocus(window,db);
@@ -4082,6 +4122,7 @@ void testNativeProjectGuiExtensions(MainWindow& window,QSqlDatabase db,const std
     testNativeQueryWrappedAggregateReverse(window,db);phase("native wrapped aggregate criteria reverse");
     testNativeQueryNestedInnerReverse(window,db);phase("native nested inner graph reverse");
     testNativeQueryNegatedExclusionsReverse(window,db);phase("native negated integer exclusion reverse");
+    testNativeQueryCalendarDateReverse(window,db);phase("native calendar date expression reverse");
     testNativePhysicalDefaultKeys(window,db);
     testNativeActivePhysicalDefaultKeys(window,db);
     testNativeJoinedQueryDatasheet(window,db);phase("native joined query editable datasheet");

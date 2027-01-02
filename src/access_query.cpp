@@ -5264,7 +5264,7 @@ QString accessPhysicalTableWhereClause(QSqlDatabase db,const QString& table,
     return checkedFilterPredicate(compileCurrencyQuery("SELECT 1 FROM [__la_filter_source] WHERE ("+value+")",fields));
 }
 
-QString accessScalarDomainExpression(const QString& expression,bool deterministicOnly) {
+static QString validatedScalarDomainExpression(const QString& expression,bool deterministicOnly,bool allowLocalDate) {
     const auto value=expression.trimmed();if(value.isEmpty()) throw VbaRuntimeError(5,"Empty domain expression");
     (void)accessWhereClause(value);
     const auto tokens=tokenize(value);int depth=0;
@@ -5273,11 +5273,16 @@ QString accessScalarDomainExpression(const QString& expression,bool deterministi
     const QSet<QString> aggregates{"sum","count","avg","min","max","first","last","var","stdev","varp","stdevp"};
     for(qsizetype i=0;i<tokens.size();++i) {
         const auto& token=tokens[i];
+        // The visual query design may use the actual calendar date, but only
+        // the intrinsic zero-argument Date() call. Other clock/random/file
+        // values and live object references retain their existing restrictions.
+        const bool localDate=allowLocalDate&&token.kind==Token::Word&&token.value.compare("date",Qt::CaseInsensitive)==0&&
+            i+2<tokens.size()&&symbol(tokens[i+1],"(")&&symbol(tokens[i+2],")");
         if(deterministicOnly) {
             const auto name=token.value.toCaseFolded();
             if(symbol(token,"!") || ((token.kind==Token::Word || token.kind==Token::Identifier) && QSet<QString>{"forms","reports","application","screen","me"}.contains(name) && i+1<tokens.size() && symbol(tokens[i+1],".")))
                 throw VbaRuntimeError(3251,"Live object references are unavailable in visual calculated fields");
-            if(token.kind==Token::Word && QSet<QString>{"filelen","filedatetime","curdir","date","time","now","timer","rnd"}.contains(name))
+            if(!localDate && token.kind==Token::Word && QSet<QString>{"filelen","filedatetime","curdir","date","time","now","timer","rnd"}.contains(name))
                 throw VbaRuntimeError(3251,"External or clock values are unavailable in visual calculated fields");
         }
         if(symbol(token,"(")) ++depth;
@@ -5286,12 +5291,20 @@ QString accessScalarDomainExpression(const QString& expression,bool deterministi
         if(token.kind==Token::Word && QSet<QString>{"AS","OVER","FILTER","WINDOW"}.contains(token.value.toUpper())) throw VbaRuntimeError(3251,"Domain expression clauses are unsupported");
         if((token.kind==Token::Word || token.kind==Token::Identifier) && i+1<tokens.size() && symbol(tokens[i+1],"(")) {
             const auto function=token.value.toCaseFolded();
-            if(token.kind!=Token::Word || aggregates.contains(function) || (!scalar.contains(function) && !predicates.contains(function) && nativeScalarSqlName(function).isEmpty()))
+            if(token.kind!=Token::Word || aggregates.contains(function) || (!localDate && !scalar.contains(function) && !predicates.contains(function) && nativeScalarSqlName(function).isEmpty()))
                 throw VbaRuntimeError(3251,"Domain expression function is unsupported");
         }
     }
     if(depth) throw VbaRuntimeError(3251,"Unbalanced domain expression");
     return value;
+}
+
+
+QString accessScalarDomainExpression(const QString& expression,bool deterministicOnly) {
+    return validatedScalarDomainExpression(expression,deterministicOnly,false);
+}
+QString accessVisualQueryScalarExpression(const QString& expression) {
+    return validatedScalarDomainExpression(expression,true,true);
 }
 
 QString editableAccessQueryTable(QSqlDatabase db,const QString& source,QString* filter,QVector<QPair<int,Qt::SortOrder>>* sort,QVector<AccessQueryColumn>* projection,const QMap<QString,QVariant>* formParameters) {

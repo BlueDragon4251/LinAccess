@@ -117,7 +117,7 @@ QString designSql(QSqlDatabase db,const QJsonObject& design) {
             continue;
         }
         QString reference;
-        if(calculated) {const auto expression=row.value("expression").toString().trimmed();if(expression.size()>4096)throw VbaRuntimeError(5,"Berechneter Ausdruck ist zu lang.");reference='('+accessScalarDomainExpression(expression,true)+')';}
+        if(calculated) {const auto expression=row.value("expression").toString().trimmed();if(expression.size()>4096)throw VbaRuntimeError(5,"Berechneter Ausdruck ist zu lang.");reference='('+accessVisualQueryScalarExpression(expression)+')';}
         else {const auto source=row.value("table").toString(table);const auto key=source.toCaseFolded()+QChar(0)+field.toCaseFolded();if(!sources.fields.value(source).contains(field) || used.contains(key))throw VbaRuntimeError(5,"Ein Feld fehlt oder wurde mehrfach aufgenommen.");used.insert(key);reference=quoted(source)+'.'+quoted(field);}
         const bool visible=row.value("visible").toBool();const auto alias=row.value("alias").toString().trimmed();
         if(calculated && alias.isEmpty())throw VbaRuntimeError(5,"Berechnetes Feld benötigt einen Alias.");
@@ -326,7 +326,7 @@ private:
         // Identical documented expression validator used by manually
         // authored calculated grid rows; no live objects or external values
         // or nested aggregate expressions.
-        (void)accessScalarDomainExpression(scalar,true);
+        (void)accessVisualQueryScalarExpression(scalar);
         return {{},mode,scalar};
     }
     template<typename End> void scanScalar(const End& end){

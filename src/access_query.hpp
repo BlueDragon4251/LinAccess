@@ -132,6 +132,7 @@ QString accessWhereClause(const QString& criteria);
 QString checkedAccessNamedFilter(QSqlDatabase db,const QString& source,const QString& expectedTable);
 // Bounded scalar domain expression; no clauses, aggregates or unregistered calls.
 QString accessScalarDomainExpression(const QString& expression,bool deterministicOnly=false);
+QString accessVisualQueryScalarExpression(const QString& expression);
 AccessQueryPlan compileAccessQuery(const QString& source);
 // Internal generated CREATE TABLE only; preserves checked physical column
 // definitions and never routes them back into the public Access DDL parser.
