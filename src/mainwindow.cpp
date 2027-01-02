@@ -4969,7 +4969,13 @@ void MainWindow::editForm(const QString& existingName) {
         vba->setPlainText(state.value("vba").toString());*importedBytes=QByteArray::fromBase64(state.value("original_vba").toString().toLatin1());
         formEvents=state.value("events").toObject();formTimerInterval=state.value("timer_interval").toInt();extraControls=state.value("controls").toArray();findings->clear();
     };
-    history=new linaccess::NativeDesignerHistory(dialog,*historyButtons,capture,restore);
+    const auto checkRevert=[this,revision,checkProject]{
+        checkProject();if(!revision->has_value())throw linaccess::VbaRuntimeError(3420,"Kein gespeicherter Formularentwurf verfügbar.");
+        const auto current=linaccess::findNativeDocument(db_,"form",(**revision).name);
+        if(!current||current->name!=(**revision).name||current->definition!=(**revision).definition)
+            throw linaccess::VbaRuntimeError(3420,"Gespeicherter Formularentwurf wurde geändert. Bitte neu öffnen.");
+    };
+    history=new linaccess::NativeDesignerHistory(dialog,*historyButtons,capture,restore,20,checkRevert);
     connect(sourceViewButton,&QPushButton::clicked,&dialog,[this,&dialog,source,startView,formOptions,checkProject,history] {
         try {checkProject();const auto captured=source->currentText();const auto result=editSourceView(&dialog,*startView,[&](const auto& settings){checkProject();if(source->currentText()!=captured) throw linaccess::VbaRuntimeError(3420,"Datenquelle wurde geändert.");linaccess::validateNativeSourceView(db_,captured,settings,false);
             if(!formOptions->isEmpty()) {
@@ -5348,7 +5354,20 @@ void MainWindow::editReport(const QString& existingName) {
         for(auto* field:combos)field->setCurrentIndex(state.value(field->objectName()).toInt());
         for(auto* field:checks)field->setChecked(state.value(field->objectName()).toBool());
     };
-    history=new linaccess::NativeDesignerHistory(dialog,*historyButtons,capture,restore,20);
+    const auto checkRevert=[this,revision,checkProject]{
+        checkProject();if(!revision->has_value())throw linaccess::VbaRuntimeError(3420,"Kein gespeicherter Berichtsentwurf verfügbar.");
+        const auto current=linaccess::findNativeDocument(db_,"report",(**revision).name);
+        if(!current||current->name!=(**revision).name)
+            throw linaccess::VbaRuntimeError(3420,"Gespeicherter Berichtsentwurf wurde geändert. Bitte neu öffnen.");
+        if(current->definition!=(**revision).definition){
+            const auto prior=QJsonDocument::fromJson((**revision).definition.toUtf8()),latest=QJsonDocument::fromJson(current->definition.toUtf8());
+            auto oldBody=prior.object(),newBody=latest.object();const auto oldPage=oldBody.take("page_setup"),newPage=newBody.take("page_setup");
+            if(!prior.isObject()||!latest.isObject()||oldBody!=newBody||oldPage==newPage)
+                throw linaccess::VbaRuntimeError(3420,"Gespeicherter Berichtsentwurf wurde geändert. Bitte neu öffnen.");
+            if(!newPage.isUndefined())(void)linaccess::report_page_store::load(db_,current->name);
+        }
+    };
+    history=new linaccess::NativeDesignerHistory(dialog,*historyButtons,capture,restore,20,checkRevert);
     const auto record=[history]{if(history)history->record();};
     for(auto* field:lines)connect(field,&QLineEdit::textChanged,history,record);
     for(auto* field:texts)connect(field,&QPlainTextEdit::textChanged,history,record);

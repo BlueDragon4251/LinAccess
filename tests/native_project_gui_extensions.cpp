@@ -3221,6 +3221,7 @@ void testNativeReportDesignerHistory(MainWindow& window,QSqlDatabase db) {
         auto* designer=qobject_cast<QDialog*>(QApplication::activeModalWidget());assert(designer&&designer->objectName()=="native-report-designer");
         auto* title=designer->findChild<QLineEdit*>("native-report-title");auto* source=designer->findChild<QPlainTextEdit*>("native-report-sql");
         auto* undo=designer->findChild<QPushButton*>("native-designer-undo");auto* redo=designer->findChild<QPushButton*>("native-designer-redo");assert(title&&source&&undo&&redo);
+        auto* revert=designer->findChild<QPushButton*>("native-designer-revert");assert(revert&&!revert->isEnabled());
         designer->findChild<QLineEdit*>("native-report-name")->setText(name);title->setText("History title");source->setPlainText(sourceA);
         QTimer::singleShot(0,designer,[&]{
             auto* dialog=qobject_cast<QDialog*>(QApplication::activeModalWidget());assert(dialog&&dialog->objectName()=="native-document-field-dialog");
@@ -3274,12 +3275,18 @@ void testNativeReportDesignerHistory(MainWindow& window,QSqlDatabase db) {
         undo->click();assert(source->toPlainText()==sourceA);save();const auto restored=persisted();
         assert(restored.value("sql").toString()==sourceA&&restored.value("field_layout")==baseline.value("field_layout")&&restored.value("field_captions")==baseline.value("field_captions"));
         // The original Access 2003 undo list holds the last 20 actions.
-        for(int i=1;i<=22;++i){title->setText(QString("History step %1").arg(i));QTest::qWait(270);}
+        for(int i=1;i<=22;++i){title->setText(QString("History step %1").arg(i));layout(330,0,false);}
         for(int i=22;i>2;--i){assert(undo->isEnabled());undo->click();assert(title->text()==QString("History step %1").arg(i-1));}
         assert(!undo->isEnabled()&&redo->isEnabled()&&persisted()==restored);
         for(int i=3;i<=22;++i){assert(redo->isEnabled());redo->click();assert(title->text()==QString("History step %1").arg(i));}
         assert(!redo->isEnabled());title->setText("History title");save();
-        assert(persisted().value("title").toString()=="History title");
+        assert(persisted().value("title").toString()=="History title"&&!revert->isEnabled());
+        const auto savedBeforeRevert=persisted();
+        group(0,true);title->setText("Unsaved report title");source->setPlainText("SELECT FROM");auto* code=designer->findChild<QPlainTextEdit*>("native-report-vba");assert(code);code->setPlainText("unfinished report VBA");
+        assert(designer->isWindowModified()&&revert->isEnabled()&&persisted()==savedBeforeRevert);
+        revert->click();assert(title->text()=="History title"&&source->toPlainText()==sourceA&&code->toPlainText().isEmpty());
+        assert(!designer->isWindowModified()&&!revert->isEnabled()&&!undo->isEnabled()&&!redo->isEnabled()&&persisted()==savedBeforeRevert);
+        group(0,false);layout(330,0,false);
         designer->reject();
     });action(window,"+ Bericht")->trigger();
     NativeStandardModuleHost host(&window,db,[]{});auto commands=host.applicationObject()->member("DoCmd",{}).object;assert(commands);
@@ -3295,6 +3302,58 @@ void testNativeReportDesignerHistory(MainWindow& window,QSqlDatabase db) {
     for(const auto* table:{"history_report_a","history_report_b"}){assert(query.exec(QString("SELECT count(*) FROM ")+table)&&query.next()&&query.value(0).toInt()==1);query.finish();assert(query.exec(QString("DROP TABLE ")+table));query.finish();}
 }
 
+void testNativeFormDesignerRevert(MainWindow& window,QSqlDatabase db) {
+    using namespace linaccess;
+    QSqlQuery query(db);
+    assert(query.exec("CREATE TABLE revert_form_a(id INTEGER PRIMARY KEY, label TEXT)"));
+    assert(query.exec("CREATE TABLE revert_form_b(id INTEGER PRIMARY KEY, label TEXT)"));
+    assert(query.exec("INSERT INTO revert_form_a VALUES(1,'REVERT_A')"));
+    assert(query.exec("INSERT INTO revert_form_b VALUES(1,'REVERT_B')"));query.finish();
+    const QString name="Native form revert",baselineCode="Public Sub SavedProcedure()\nEnd Sub\n";
+    QTimer::singleShot(0,&window,[&]{
+        auto* designer=qobject_cast<QDialog*>(QApplication::activeModalWidget());assert(designer&&designer->objectName()=="native-form-designer");
+        auto* title=designer->findChild<QLineEdit*>("native-form-caption");auto* source=designer->findChild<QComboBox*>("native-form-source");
+        auto* code=designer->findChild<QPlainTextEdit*>("native-form-vba");auto* revert=designer->findChild<QPushButton*>("native-designer-revert");
+        auto* undo=designer->findChild<QPushButton*>("native-designer-undo");auto* redo=designer->findChild<QPushButton*>("native-designer-redo");assert(title&&source&&code&&revert&&undo&&redo&&!revert->isEnabled());
+        designer->findChild<QLineEdit*>("native-form-name")->setText(name);source->setCurrentText("revert_form_a");title->setText("Saved form caption");code->setPlainText(baselineCode);
+        auto* list=designer->findChild<QListWidget*>("native-form-fields");assert(list);const QJsonObject geometry{{"left",1500},{"top",300},{"width",1500},{"height",300}};
+        for(int i=0;i<list->count();++i){auto* item=list->item(i);const auto field=item->data(Qt::UserRole).toString();item->setCheckState(field=="label"?Qt::Checked:Qt::Unchecked);if(field=="label")item->setData(Qt::UserRole+1,geometry);}
+        const auto save=[&]{QApplication::setActiveWindow(designer);designer->activateWindow();title->setFocus();QTest::keyClick(title,Qt::Key_S,Qt::ControlModifier);QApplication::processEvents();assert(designer->isVisible()&&!designer->isWindowModified());};
+        const auto persisted=[&]{auto revision=findNativeDocument(db,"form",name);assert(revision);return revision->definition;};
+        save();const auto baseline=persisted();assert(!revert->isEnabled());
+        const auto fieldGeometry=[&]{for(int i=0;i<list->count();++i)if(list->item(i)->data(Qt::UserRole).toString()=="label"){assert(list->item(i)->checkState()==Qt::Checked);return list->item(i)->data(Qt::UserRole+1).toJsonObject();}return QJsonObject{};};
+        assert(fieldGeometry()==geometry);
+        title->setText("Unsaved form caption");source->setCurrentText("revert_form_b");code->setPlainText("unfinished VBA");assert(revert->isEnabled());revert->click();
+        assert(title->text()=="Saved form caption"&&source->currentText()=="revert_form_a"&&code->toPlainText()==baselineCode&&fieldGeometry()==geometry);
+        assert(!designer->isWindowModified()&&!revert->isEnabled()&&!undo->isEnabled()&&!redo->isEnabled()&&persisted()==baseline);
+        // A newer catalog definition must never be treated as the old
+        // locally saved revision; refusal preserves the current draft.
+        auto external=QJsonDocument::fromJson(baseline.toUtf8()).object();external.insert("caption","External synthetic edit");
+        QSqlQuery update(db);const auto setDefinition=[&](const QString& value){assert(update.prepare("UPDATE _la_objects SET definition=? WHERE kind='form' AND name=?"));update.addBindValue(value);update.addBindValue(name);assert(update.exec()&&update.numRowsAffected()==1);update.finish();};
+        const auto externalJson=QString::fromUtf8(QJsonDocument(external).toJson(QJsonDocument::Compact));setDefinition(externalJson);
+        title->setText("Keep this draft");assert(revert->isEnabled());revert->click();
+        assert(title->text()=="Keep this draft"&&designer->isWindowModified()&&persisted()==externalJson);
+        assert(designer->findChild<QLabel*>("native-designer-history-status")->text().contains("geändert"));
+        setDefinition(baseline);revert->click();assert(title->text()=="Saved form caption"&&!designer->isWindowModified()&&persisted()==baseline);
+        // The form now has the same 20-step bound as the report.
+        for(int i=1;i<=21;++i){
+            title->setText(QString("Form step %1").arg(i));
+            // Modal entry flushes the pending editor changes, so each
+            // operation is distinct without depending on timer scheduling.
+            QTimer::singleShot(0,designer,[]{auto* modal=qobject_cast<QDialog*>(QApplication::activeModalWidget());assert(modal&&modal->objectName()=="native-form-layout-designer");modal->findChild<QDialogButtonBox*>("native-form-layout-buttons")->button(QDialogButtonBox::Cancel)->click();});
+            designer->findChild<QPushButton*>("native-form-visual-layout")->click();
+        }
+        for(int i=21;i>1;--i){assert(undo->isEnabled());undo->click();assert(title->text()==QString("Form step %1").arg(i-1));}
+        assert(!undo->isEnabled()&&redo->isEnabled()&&revert->isEnabled());revert->click();
+        assert(title->text()=="Saved form caption"&&!undo->isEnabled()&&!redo->isEnabled()&&!designer->isWindowModified()&&persisted()==baseline);
+        designer->reject();
+    });action(window,"+ Formular")->trigger();
+    const auto stored=loadNativeStoredForm(db,name);assert(stored);AccessFormPreview preview(stored->name,stored->layout,stored->code,db);
+    assert(preview.findChild<QLineEdit*>("access-control-label")->text()=="REVERT_A"&&preview.close());
+    assert(window.deleteDatabaseObject(2,name).value("error").toInt()==0);
+    for(const auto* table:{"revert_form_a","revert_form_b"}){assert(query.exec(QString("SELECT count(*) FROM ")+table)&&query.next()&&query.value(0).toInt()==1);query.finish();assert(query.exec(QString("DROP TABLE ")+table));query.finish();}
+}
+
 void testNativeProjectGuiExtensions(MainWindow& window,QSqlDatabase db,const std::function<void(const char*)>& phase) {
     testNativeFocusedRequery(window,db);
     testNativeDataFieldFocus(window,db);
@@ -3303,7 +3362,8 @@ void testNativeProjectGuiExtensions(MainWindow& window,QSqlDatabase db,const std
     testLongNativeTableAndQueryEditors(window,db);
     testNativeGeneratedEnterBehavior(window,db);
     testNativeLayoutAlignment(window,db);phase("native visual form alignment and sizing");
-    testNativeReportDesignerHistory(window,db);phase("native report designer undo/redo");
+    testNativeReportDesignerHistory(window,db);phase("native report designer undo/redo and revert");
+    testNativeFormDesignerRevert(window,db);phase("native form saved-draft revert");
     testNativePhysicalDefaultKeys(window,db);
     testNativeActivePhysicalDefaultKeys(window,db);
     testNativeJoinedQueryDatasheet(window,db);phase("native joined query editable datasheet");

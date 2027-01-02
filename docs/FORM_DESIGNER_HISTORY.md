@@ -20,7 +20,7 @@ Save changes the editor draft only. Redo is retired by a new edit. History is lo
 to the open designer and is released on close; there is no new history file or
 network export of VBA/source text.
 
-The bounded history keeps up to 64 undo steps and 32 MiB of serialized steps;
+The bounded form and report histories each keep up to 20 undo steps and 32 MiB of serialized steps;
 a single state exceeding 8 MiB disables this history with a visible status while
 preserving the actual editor contents. The saved baseline may additionally retain
 one shared state. This is not full Access designer/toolbox, text-cursor/selection,
@@ -84,6 +84,24 @@ settings is introduced by Undo/Redo.
 The native UI test checks layout and group-only edits, incomplete SQL, saved
 baseline dirty state, the 20-step boundary and redo, source switching with Save
 and Undo back to the earlier source's exact explicit layout/caption, then actual
-PDF output from the restored saved source. The Access drop-down history list,
-Revert command, subreport-specific history and full Access 2003 event oracle
-remain open.
+PDF output from the restored saved source. The Access drop-down history list, subreport-specific history and full Access 2003 event oracle remain open.
+
+
+## Revert to the saved form or report design
+
+The same Access 2003 Undo help documents the Revert command for changed saved
+form and report designs, including their VBA code. The native designer exposes
+this as a clearly labelled restore-saved-design command. It is unavailable in
+a new unsaved object or an unchanged saved draft. Accepting the command restores
+the remembered saved design, clears the modified flag and discards the obsolete
+undo/redo list; it neither saves nor changes the actual database. A changed or
+removed saved revision is not silently treated as the original baseline: the
+command refuses and preserves the draft. A report's independently saved page
+setup remains outside the draft history.
+
+Actual native UI tests cover immediate unsaved edits, form field geometry and
+code, report layout/source/group state, the stale-revision refusal, unchanged
+stored definition and source rows, and the 20-step history limit on both
+designers. Explicit modal checkpoints make distinct test operations independent
+of timer scheduling. The original Access menu placement and complete event
+oracle remain outside this bounded implementation.
