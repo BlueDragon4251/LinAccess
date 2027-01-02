@@ -3728,6 +3728,40 @@ End
     assert(reopened.close());
 }
 
+void testNativeDisabledLockedTextboxAppearance() {
+    using namespace linaccess;
+    auto db=QSqlDatabase::addDatabase("QSQLITE","native-disabled-locked-style");db.setDatabaseName(":memory:");assert(db.open());
+    const QByteArray source=R"FORM(Begin Form
+DefaultView =0
+ViewsAllowed =1
+Width =5000
+Begin Section
+Height =1200
+Begin TextBox
+Name ="Display"
+ControlSource ="=30"
+Enabled = NotDefault
+Locked = NotDefault
+ForeColor =255
+BackColor =65535
+Width =2600
+Height =300
+End
+End
+End
+)FORM";
+    AccessFormPreview preview("Disabled locked display",source,{},db);preview.show();QApplication::processEvents();
+    auto root=makePreviewFormObject(preview);auto display=root->objectMember("Display",{}).object;auto* widget=preview.findChild<QLineEdit*>("access-control-Display");assert(widget&&!widget->isEnabled()&&widget->isReadOnly()&&!widget->hasFocus());
+    const auto colors=[&](QColor fore,QColor back){assert(widget->palette().color(QPalette::Disabled,QPalette::Text)==fore&&widget->palette().color(QPalette::Disabled,QPalette::Base)==back);};
+    colors(Qt::red,Qt::yellow);
+    display->assign("Locked",VbaValue::logical(false));assert(!widget->isEnabled());colors(QApplication::palette().color(QPalette::Disabled,QPalette::Text),QApplication::palette().color(QPalette::Disabled,QPalette::Base));
+    display->assign("Locked",VbaValue::logical(true));colors(Qt::red,Qt::yellow);
+    auto rule=display->objectMember("FormatConditions",{}).object->objectMember("Add",{VbaValue::integer(0),VbaValue::integer(4),VbaValue::integer(20)}).object;
+    rule->assign("ForeColor",VbaValue::longInteger(32768));rule->assign("BackColor",VbaValue::longInteger(16777215));colors(QColor(0,128,0),Qt::white);assert(!widget->isEnabled()&&!widget->hasFocus());
+    display->objectMember("FormatConditions",{}).object->member("Delete",{});colors(Qt::red,Qt::yellow);
+    assert(!preview.hasUnsavedChanges()&&preview.close());std::cout<<"Disabled locked Access-style textbox: normal colors, no input/focus, conditional colors and palette reset verified\n";
+}
+
 void testNativeUnboundConditionalRules() {
     using namespace linaccess;
     auto db=QSqlDatabase::addDatabase("QSQLITE","native-unbound-conditional");db.setDatabaseName(":memory:");assert(db.open());
@@ -4748,6 +4782,7 @@ void testFormObjects() {
     testNativeDigitAutoTab();
     testNativeRequiredDigitMasks();
     testNativeControlTips();
+    testNativeDisabledLockedTextboxAppearance();
     testNativeUnboundConditionalRules();
     testNativeConditionalFocusRules();
     testNativeConditionalFieldValueRules();

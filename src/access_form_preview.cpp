@@ -4005,13 +4005,19 @@ QColor AccessFormPreview::resolveOleColor(qint32 color) {
 }
 
 void AccessFormPreview::applyForeColor(QWidget* widget,const linaccess::AccessVisualControl& control) {
-    if (!supportsControlFont(control) || !control.foreColor) return;
-    const auto color=resolveOleColor(*control.foreColor);
+    const bool formTextbox=widget->property("la_access_form_textbox").toBool()&&control.type=="TextBox";
+    if (!supportsControlFont(control) || (!control.foreColor&&!formTextbox)) return;
+    const auto native=QApplication::palette();
+    const auto color=control.foreColor?resolveOleColor(*control.foreColor):native.color(QPalette::Active,QPalette::Text);
     const auto apply=[&](QWidget* target) {
         target->ensurePolished();
         auto palette=target->palette();
-        for (const auto group:{QPalette::Active,QPalette::Inactive})
+        if(control.foreColor)for (const auto group:{QPalette::Active,QPalette::Inactive})
             for (const auto role:{QPalette::Text,QPalette::WindowText,QPalette::ButtonText}) palette.setColor(group,role,color);
+        // Access 2003's Enabled=No, Locked=Yes textbox cannot receive
+        // focus but retains normal text appearance. Qt otherwise dims it.
+        if(formTextbox)for(const auto role:{QPalette::Text,QPalette::WindowText,QPalette::ButtonText})
+            palette.setColor(QPalette::Disabled,role,!control.enabled&&control.locked?color:native.color(QPalette::Disabled,role));
         target->setPalette(palette);
     };
     apply(widget);
@@ -4028,6 +4034,8 @@ void AccessFormPreview::applyControlBackground(QWidget* widget,const linaccess::
     const auto background=control.backColor ? resolveOleColor(*control.backColor) : QApplication::palette().color(QPalette::Active,role);
     auto palette=widget->palette();
     for(const auto group:{QPalette::Active,QPalette::Inactive}) palette.setColor(group,role,control.backStyle==0 ? QColor(Qt::transparent) : background);
+    if(widget->property("la_access_form_textbox").toBool()&&control.type=="TextBox")
+        palette.setColor(QPalette::Disabled,role,!control.enabled&&control.locked?(control.backStyle==0?QColor(Qt::transparent):background):QApplication::palette().color(QPalette::Disabled,role));
     widget->setPalette(palette);
     if (auto* label=qobject_cast<QLabel*>(widget)) label->setAutoFillBackground(control.backStyle==1);
 }
@@ -4431,6 +4439,7 @@ void AccessFormPreview::buildControls(QWidget* canvas) {
             widget = shape;
         }
         if (!widget) continue;
+        if(layout_.kind==linaccess::AccessDocumentKind::Form&&control.type=="TextBox")widget->setProperty("la_access_form_textbox",true);
         applyControlFont(widget,control);
         applyForeColor(widget,control);
         applyControlBackground(widget,control);

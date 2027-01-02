@@ -342,3 +342,15 @@ form having a recordset. A nonempty unavailable RecordSource remains
 guarded, and numeric inputs still need the existing exact numeric proof.
 The form continues to report that it has no record source; conditional
 appearance does not create one or write records.
+
+### Disabled, locked display textboxes
+
+The [Access 2003 help for read-only controls](https://documentation.help/MS-Office-Access-2003/achowDisableEnableControlInFormViewS.htm)
+specifies that Enabled=No together with Locked=Yes should not dim a control,
+while it cannot receive focus. Native Form textboxes now use ordinary
+foreground/background colors in the disabled palette for that combination,
+including matched supported conditional styles. They remain disabled and
+read-only; removing Locked restores the dimmed palette, and removing the
+condition restores the base colors. This is the ordinary control-state
+appearance rule, not an implementation of conditional Enabled property
+semantics. Report controls are unchanged.
