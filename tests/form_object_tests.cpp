@@ -4041,6 +4041,92 @@ End Sub
     std::cout<<"Native conditional texts: cached calculated and unbound references, first-match, Undo and exact source text verified\n";
 }
 
+
+void testNativeConditionalCalculatedNumbers() {
+    using namespace linaccess;
+    auto db=QSqlDatabase::addDatabase("QSQLITE","native-conditional-calculated-numeric");db.setDatabaseName(":memory:");assert(db.open());
+    QSqlQuery query(db);assert(query.exec("CREATE TABLE CalculatedConditionRows(ID INTEGER4 PRIMARY KEY, Amount CURRENCY_TICKS, Note TEXT)"));
+    assert(query.exec("INSERT INTO CalculatedConditionRows VALUES(1,50001,'A'),(2,49999,'B'),(3,NULL,'C')"));query.finish();
+    const QByteArray source=R"FORM(Begin Form
+RecordSource ="CalculatedConditionRows"
+DefaultView =0
+ViewsAllowed =1
+Width =5000
+AllowAdditions =0
+Begin Section
+Height =1600
+Begin TextBox
+Name ="Amount"
+ControlSource ="Amount"
+Width =1600
+Height =300
+End
+Begin TextBox
+Name ="Twice"
+ControlSource ="=[Amount]*2"
+ForeColor =0
+BackColor =16777215
+Width =1600
+Top =400
+Height =300
+End
+Begin TextBox
+Name ="Note"
+ControlSource ="Note"
+ForeColor =0
+BackColor =16777215
+Width =1600
+Top =800
+Height =300
+End
+Begin TextBox
+Name ="KeyID"
+ControlSource ="ID"
+Top =1200
+Width =1600
+Height =300
+End
+End
+End
+)FORM";
+    const QByteArray code=R"VBA(
+Public Sub InstallCalculatedRules()
+Dim first As Access.FormatCondition
+Dim second As Access.FormatCondition
+Dim third As Access.FormatCondition
+Set first = Me.Twice.FormatConditions.Add(acFieldValue, acGreaterThan, 10)
+first.BackColor = 65535
+Set second = Me.Note.FormatConditions.Add(acExpression, , "[Twice] <= 10")
+second.ForeColor = 255
+Set third = Me.Note.FormatConditions.Add(acExpression, , "IsNull([Twice])")
+third.BackColor = 65280
+End Sub
+)VBA";
+    AccessFormPreview preview("Calculated numeric reference",source,code,db);preview.show();QApplication::processEvents();
+    auto root=makePreviewFormObject(preview);
+    auto* twice=preview.findChild<QLineEdit*>("access-control-Twice");auto* note=preview.findChild<QLineEdit*>("access-control-Note");auto* selector=preview.findChild<QComboBox*>("access-record-selector");
+    assert(twice&&note&&selector&&preview.hasDataSource());
+    std::vector<VbaValue> args;const auto install=preview.executeProcedure("InstallCalculatedRules",args);
+    if(install.status!=VbaExecutionStatus::Completed)std::cerr<<"Calculated numeric rule setup error "<<install.errorNumber<<" line "<<install.line<<'\n';
+    assert(install.status==VbaExecutionStatus::Completed);
+    const auto state=[&](bool high,bool low,bool null){
+        assert(twice->palette().color(QPalette::Active,QPalette::Base)==(high?QColor(Qt::yellow):QColor(Qt::white)));
+        assert(note->palette().color(QPalette::Active,QPalette::Text)==(low?QColor(Qt::red):QColor(Qt::black)));
+        assert(note->palette().color(QPalette::Active,QPalette::Base)==(null?QColor(Qt::green):QColor(Qt::white)));
+        assert(!twice->property("la_conditional_error").toInt()&&!note->property("la_conditional_error").toInt());
+    };
+    const auto value=[&](qlonglong units){const auto current=root->item("Twice");assert(current.kind==VbaValue::Kind::Currency&&current.currencyUnits==units);};
+    state(true,false,false);value(100002);
+    selector->setCurrentIndex(2);QApplication::processEvents();assert(root->item("KeyID").asNumber()==2);state(false,true,false);value(99998);
+    root->assignItem("Amount",VbaValue::currency(60000));state(true,false,false);value(120000);assert(preview.hasUnsavedChanges());
+    root->member("Undo",{});state(false,true,false);value(99998);assert(!preview.hasUnsavedChanges());
+    selector->setCurrentIndex(3);QApplication::processEvents();assert(root->item("KeyID").asNumber()==3);state(false,false,true);assert(root->item("Twice").kind==VbaValue::Kind::Null);
+    selector->setCurrentIndex(1);QApplication::processEvents();state(true,false,false);value(100002);
+    assert(query.exec("SELECT Amount FROM CalculatedConditionRows ORDER BY ID")&&query.next()&&query.value(0).toLongLong()==50001&&query.next()&&query.value(0).toLongLong()==49999&&query.next()&&query.value(0).isNull()&&!query.next());query.finish();
+    assert(preview.close());
+    std::cout<<"Native calculated numeric conditions: actual Currency cache, field-value and cross-control styles, Null, navigation and Undo verified\n";
+}
+
 void testNativeConditionalReferenceEvidence() {
     using namespace linaccess;
     // Synthetic fixture, not an Access 11 observation of the original Kassa.
@@ -4406,6 +4492,7 @@ void testFormObjects() {
     testNativeConditionalFieldValueRules();
     testNativeConditionalExpressionRules();
     testNativeConditionalTextReferences();
+    testNativeConditionalCalculatedNumbers();
     testNativeConditionalReferenceEvidence();
     testNativeWindowChrome();
     testNativeNullControlFormat();

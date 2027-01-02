@@ -226,3 +226,16 @@ Currency values one unit above and below the threshold) and a
 Null-only group, exact PDF colors, restore and source/data preservation.
 The four original receipt totals remain subject to actual Access 11
 rule reference and their independent missing-source/printer limitations.
+
+### Cached calculated numeric form operands
+
+The ordinary form calculation can also supply an already evaluated
+exact numeric (Integer/Long, Currency or Decimal) textbox to a
+field-value or direct same-form expression rule. The style pass never
+re-evaluates the source formula, coerces displayed text or consumes a
+previous record's cached value before the calculation pass completes.
+The actual form test uses two Currency rows on opposite sides of the
+comparison, a Null row, typed VBA rule creation, navigation and Undo.
+Original calculated controls, including register totals, still need
+their matching Access 11 condition metadata; arbitrary condition
+expressions and unsupported calculation types remain guarded.

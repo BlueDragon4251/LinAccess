@@ -4119,8 +4119,8 @@ std::shared_ptr<linaccess::NativeConditionalCollection> AccessFormPreview::nativ
 linaccess::VbaValue AccessFormPreview::nativeConditionalOperand(const QString& target,const linaccess::NativeConditionalRule& rule) const {
     using namespace linaccess;
     // acFieldValue uses the target; acExpression can reference a different
-    // directly bound textbox in this same form. Never resolve a free-form
-    // expression or call a calculated/VBA control during a style pass.
+    // directly bound or ordinarily calculated textbox in this same form.
+    // The style pass never evaluates its expression or calls VBA again.
     const auto name=rule.type==1?QString::fromUtf8(rule.expressionControl):target;
     const auto key=name.toCaseFolded();const auto* widget=controls_.value(key).data();
     const auto found=std::find_if(layout_.controls.cbegin(),layout_.controls.cend(),[&](const auto& item){return item.name.toCaseFolded()==key;});
@@ -4128,21 +4128,22 @@ linaccess::VbaValue AccessFormPreview::nativeConditionalOperand(const QString& t
     if(found->type!="TextBox"||!qobject_cast<const QLineEdit*>(widget))throw VbaRuntimeError(3251,"Conditional reference requires a textbox");
     const auto source=found->controlSource.trimmed();
     const auto type=widget->property("la_sql_type").toString().toUpper();
+    if(source.startsWith('=')){
+        // Consume only an already evaluated calculated textbox result.
+        // Match applies the exact same typed numeric/text rules as for
+        // physical fields; never convert a displayed number back to data.
+        const auto cached=calculatedValues_.value(key);
+        if(!cached||!calculatingControls_.isEmpty()||widget->property("la_calculation_error").toInt())
+            throw VbaRuntimeError(3251,"Calculated conditional value is not available");
+        return *cached;
+    }
     if(rule.textComparison()){
-        if(source.startsWith('=')){
-            // Consume only an already evaluated calculated textbox result.
-            // Never call calculatedControlValue or arbitrary VBA from styling.
-            const auto cached=calculatedValues_.value(key);
-            if(!cached||!calculatingControls_.isEmpty()||widget->property("la_calculation_error").toInt())
-                throw VbaRuntimeError(3251,"Calculated conditional text is not available");
-            return *cached;
-        }
         if(!source.isEmpty()&&(columnIndex(source,dataColumns_)<0||
            !QSet<QString>{"TEXT","MEMO","LONGTEXT","CHAR","VARCHAR"}.contains(type)))
             throw VbaRuntimeError(3251,"Conditional text reference requires a text textbox");
         return getFieldValue(key.toUtf8().toStdString());
     }
-    if(source.startsWith('=')||columnIndex(source,dataColumns_)<0)
+    if(columnIndex(source,dataColumns_)<0)
         throw VbaRuntimeError(3251,"Conditional reference requires a directly bound numeric textbox");
     if(!QSet<QString>{"INTEGER","INT","INTEGER1","INTEGER2","INTEGER4","CURRENCY_TICKS","DECIMAL_EXACT"}.contains(type))
         throw VbaRuntimeError(3251,"Conditional reference requires exact numeric data");
@@ -4158,8 +4159,7 @@ void AccessFormPreview::refreshConditionalFormats(bool allowCalculated) {
         const auto found=std::find_if(layout_.controls.cbegin(),layout_.controls.cend(),[&](const auto& item){return item.name.toCaseFolded()==key;});
         if(!widget||found==layout_.controls.cend()||(at.value()->rules.empty()&&!at.value()->applied))continue;
         if(!allowCalculated&&std::any_of(at.value()->rules.cbegin(),at.value()->rules.cend(),[&](const auto& rule){
-            if(!rule->textComparison())return false;
-            const auto reference=QString::fromUtf8(rule->expressionControl);
+            const auto reference=rule->type==1?QString::fromUtf8(rule->expressionControl):key;
             return std::any_of(layout_.controls.cbegin(),layout_.controls.cend(),[&](const auto& item){
                 return item.name.compare(reference,Qt::CaseInsensitive)==0&&item.controlSource.trimmed().startsWith('=');
             });
