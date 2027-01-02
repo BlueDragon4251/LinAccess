@@ -12,6 +12,8 @@
 #include <QClipboard>
 #include "execution_capabilities.hpp"
 #include "native_project_gui_extensions.hpp"
+#include "native_conditional_reference.hpp"
+#include <QFileDialog>
 #include "native_schema_editor.hpp"
 #include "native_stored_form.hpp"
 #include "native_form_layout_designer.hpp"
@@ -4533,6 +4535,56 @@ void testNativeJoinedUpdateReverse(MainWindow& window,QSqlDatabase db) {
     assert(window.deleteDatabaseObject(1,name).value("error").toInt()==0);assert(sql.exec("DROP TABLE reverse_update_d"));assert(sql.exec("DROP TABLE reverse_update_s"));
 }
 
+void testNativeConditionalReferenceImport(MainWindow& window,QSqlDatabase db) {
+    using namespace linaccess;
+    QTemporaryDir tmp;assert(tmp.isValid());
+    const QByteArray source=R"FORM(Begin Form
+Width =4000
+Begin Section
+Height =500
+Begin TextBox
+Name ="Amount"
+Width =1600
+Height =300
+ConditionalFormat = Begin
+0x0102
+End
+End
+End
+End
+)FORM";
+    const auto origin=QString::fromLatin1(QCryptographicHash::hash("native-conditional-gui-probe",QCryptographicHash::Sha256).toHex());
+    const auto sourceHash=QString::fromLatin1(QCryptographicHash::hash(source,QCryptographicHash::Sha256).toHex());
+    QSqlQuery q(db);assert(q.exec("SAVEPOINT conditional_gui_test"));const auto cleanup=qScopeGuard([&]{assert(q.exec("ROLLBACK TO conditional_gui_test")&&q.exec("RELEASE conditional_gui_test"));action(window,"Aktualisieren")->trigger();});
+    assert(q.prepare("INSERT INTO _la_access_artifacts(source_sha256,source_filename,kind,name,status,format,detail,source_bytes) VALUES (?,'synthetic.mdb','form','ConditionalGuiSynthetic','source_only','access-saveastext','',?)"));
+    q.addBindValue(origin);q.addBindValue(source);assert(q.exec());q.finish();
+    const QJsonObject rule{{"index",0},{"type",0},{"operator",5},{"expression1",QJsonObject{{"managed_type","Int32"},{"value","100"}}},
+        {"expression2",QJsonValue::Null},{"fore_color",255},{"back_color",16777215},{"font_bold",true},{"font_italic",false},{"font_underline",false},{"enabled",true}};
+    const QJsonObject object{{"kind","form"},{"name","ConditionalGuiSynthetic"},{"source_sha256",sourceHash},{"status","inspected"},
+        {"controls",QJsonArray{QJsonObject{{"control","Amount"},{"status","read"},{"count",1},{"rules",QJsonArray{rule}}}}}};
+    const QByteArray bytes=QJsonDocument(QJsonObject{{"format","linaccess-access11-conditional-reference-v1"},{"source_sha256",origin},{"handoff_sha256",QString(64,'b')},
+        {"access_version","11.0"},{"view","design"},{"records_read",false},{"vba_requested",false},{"objects",QJsonArray{object}}}).toJson();
+    const auto path=tmp.filePath("reference.json");QFile file(path);assert(file.open(QIODevice::WriteOnly)&&file.write(bytes)==bytes.size());file.close();
+    auto* import=window.findChild<QAction*>("native-conditional-reference-import");assert(import);
+    const auto run=[&](QMessageBox::StandardButton choice){
+        bool chooserSeen=false,promptSeen=false;
+        QTimer::singleShot(0,&window,[&]{
+            auto* dialog=qobject_cast<QFileDialog*>(QApplication::activeModalWidget());assert(dialog&&dialog->objectName()=="native-conditional-reference-file");
+            chooserSeen=true;dialog->selectFile(path);
+            QTimer::singleShot(0,&window,[&]{auto* prompt=qobject_cast<QMessageBox*>(QApplication::activeModalWidget());assert(prompt&&prompt->button(choice));promptSeen=true;prompt->button(choice)->click();});
+            static_cast<QDialog*>(dialog)->accept();
+        });
+        import->trigger();assert(chooserSeen&&promptSeen);
+    };
+    run(QMessageBox::No);assert(!nativeConditionalReferenceFromProject(db,source,"form","ConditionalGuiSynthetic"));
+    run(QMessageBox::Yes);auto found=nativeConditionalReferenceFromProject(db,source,"form","ConditionalGuiSynthetic");
+    assert(found&&found->complete()&&found->supported["amount"].front().matches(VbaValue::integer(99)));
+    run(QMessageBox::Yes);assert(q.prepare("SELECT COUNT(*) FROM _la_access_artifacts WHERE source_sha256=? AND kind='conditional_reference'"));
+    q.addBindValue(origin);assert(q.exec()&&q.next()&&q.value(0).toInt()==1);q.finish();
+    assert(q.prepare("SELECT source_bytes FROM _la_access_artifacts WHERE source_sha256=? AND kind='form'"));
+    q.addBindValue(origin);assert(q.exec()&&q.next()&&q.value(0).toByteArray()==source);q.finish();
+}
+
 void testNativeProjectGuiExtensions(MainWindow& window,QSqlDatabase db,const std::function<void(const char*)>& phase) {
     testNativeFocusedRequery(window,db);
     testNativeDataFieldFocus(window,db);
@@ -4604,4 +4656,5 @@ void testNativeProjectGuiExtensions(MainWindow& window,QSqlDatabase db,const std
     phase("native SQL object properties and module debugger");
     testNativeCapabilityReport(window,db);
     testNativeConditionCoercions(window,db);
+    testNativeConditionalReferenceImport(window,db);phase("native conditional-format reference import");
 }

@@ -68,6 +68,7 @@
 #include "vba_module_context.hpp"
 #include "access_form_objects.hpp"
 #include "bridge_importer.hpp"
+#include "native_conditional_reference.hpp"
 #include "vba_analyzer.hpp"
 #include "vba_runtime.hpp"
 #include "dao_database.hpp"
@@ -740,6 +741,9 @@ MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent) {
     openProject->setObjectName("project-open"); openProject->setShortcut(QKeySequence::Open);
     action(fileMenu,"Access untersuchen", [this] { inspectAccess(); });
     action(fileMenu,"Bridge-Export öffnen", [this] { inspectBridgeExport(); });
+    auto* conditionalReference=fileMenu->addAction("Access-Formatierungsreferenz ergänzen...");
+    conditionalReference->setObjectName("native-conditional-reference-import");
+    connect(conditionalReference,&QAction::triggered,this,[this]{inspectConditionalReference();});
     action(fileMenu,"Makros aus MDB ergänzen", [this] {
         if(!hasProject()) return;
         const auto path=QFileDialog::getOpenFileName(this,"Jet-4-Makros prüfen",{},"Microsoft Access (*.mdb *.MDB)");
@@ -3560,6 +3564,33 @@ void MainWindow::inspectBridgeExport() {
     BridgeImporter dialog(directory, db_, this);
     dialog.exec();
     refreshExplorer();
+}
+
+void MainWindow::inspectConditionalReference() {
+    if(!hasProject()||QApplication::activeModalWidget())return;
+    const auto identity=db_.databaseName();const auto generation=property("la_project_generation");
+    const auto check=[&]{
+        if(!db_.isOpen()||db_.databaseName()!=identity||property("la_project_generation")!=generation)
+            throw linaccess::VbaRuntimeError(3420,"Das Projekt hat sich geändert.");
+    };
+    try{
+        QFileDialog chooser(this,"Access 2003 Formatierungsreferenz auswählen");
+        chooser.setObjectName("native-conditional-reference-file");chooser.setOption(QFileDialog::DontUseNativeDialog);
+        chooser.setNameFilter("Formatierungsreferenz (*.json)");chooser.setFileMode(QFileDialog::ExistingFile);
+        chooser.setAcceptMode(QFileDialog::AcceptOpen);
+        if(chooser.exec()!=QDialog::Accepted||chooser.selectedFiles().size()!=1)return;check();
+        QFile file(chooser.selectedFiles().front());
+        if(!file.open(QIODevice::ReadOnly)||file.size()<=0||file.size()>1024*1024)
+            throw std::runtime_error("Ungültige oder zu große Formatierungsreferenz.");
+        const auto evidence=file.read(1024*1024+1);
+        if(evidence.isEmpty()||evidence.size()>1024*1024||!file.atEnd())throw std::runtime_error("Formatierungsreferenz konnte nicht vollständig gelesen werden.");
+        if(QMessageBox::question(this,"Access 2003 Formatierungsreferenz",
+            "Nur geprüfte, passende Regelmetadaten ergänzen? Originalquellen und Datensätze bleiben unverändert. Die Darstellung der Originalregeln ist noch nicht vollständig unterstützt.",
+            QMessageBox::Yes|QMessageBox::No,QMessageBox::No)!=QMessageBox::Yes)return;
+        check();const auto result=linaccess::nativeImportConditionalReference(db_,evidence);refreshExplorer();
+        statusBar()->showMessage(result.inserted?QString("%1 Objekte, %2 gelesene Regelgruppen als Metadaten ergänzt.").arg(result.objects).arg(result.observedControls):
+            QString("Identische Formatierungsreferenz ist bereits vorhanden."),10000);
+    }catch(const std::exception& error){messageError(this,QString("Formatierungsreferenz nicht übernommen: ")+QString::fromUtf8(error.what()));}
 }
 
 void MainWindow::showAccessArtifact(int id) {

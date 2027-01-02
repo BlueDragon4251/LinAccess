@@ -11,6 +11,7 @@
 #include "native_document_catalog.hpp"
 #include "native_stored_form.hpp"
 #include "native_form_controls.hpp"
+#include "native_conditional_reference.hpp"
 #include "access_form_preview.hpp"
 #include "access_form_objects.hpp"
 #include "access_query.hpp"
@@ -4040,6 +4041,97 @@ End Sub
     std::cout<<"Native conditional texts: cached calculated and unbound references, first-match, Undo and exact source text verified\n";
 }
 
+void testNativeConditionalReferenceEvidence() {
+    using namespace linaccess;
+    // Synthetic fixture, not an Access 11 observation of the original Kassa.
+    const QByteArray source=R"FORM(Begin Form
+Width =5000
+Begin Section
+Height =900
+Begin TextBox
+Name ="Amount"
+Width =1600
+Height =300
+ConditionalFormat = Begin
+0x0102
+End
+End
+Begin TextBox
+Name ="CaptionText"
+Top =400
+Width =1600
+Height =300
+ConditionalFormat = Begin
+0x0304
+End
+End
+End
+End
+)FORM";
+    const QString origin(64,'a'),archive(64,'b'),sourceHash=QString::fromLatin1(QCryptographicHash::hash(source,QCryptographicHash::Sha256).toHex());
+    const QJsonObject baseRule{{"index",0},{"type",0},{"operator",5},
+        {"expression1",QJsonObject{{"managed_type","Int32"},{"value","100"}}},{"expression2",QJsonValue::Null},
+        {"fore_color",255},{"back_color",16777215},{"font_bold",true},{"font_italic",false},{"font_underline",false},{"enabled",true}};
+    auto expressionRule=baseRule;expressionRule["type"]=1;expressionRule["operator"]=QJsonValue::Null;
+    expressionRule["expression1"]=QJsonObject{{"managed_type","String"},{"value","[Amount] <= 100"}};
+    const QJsonObject numeric{{"control","Amount"},{"status","read"},{"count",1},{"rules",QJsonArray{baseRule}}};
+    const QJsonObject text{{"control","CaptionText"},{"status","read"},{"count",1},{"rules",QJsonArray{expressionRule}}};
+    const auto packet=[&](QJsonArray controls){
+        QJsonObject obj{{"kind","form"},{"name","Synthetic"},{"source_sha256",sourceHash},{"status","inspected"},{"controls",controls}};
+        return QJsonObject{{"format","linaccess-access11-conditional-reference-v1"},{"source_sha256",origin},{"handoff_sha256",archive},
+            {"access_version","11.0"},{"view","design"},{"records_read",false},{"vba_requested",false},{"objects",QJsonArray{obj}}};
+    };
+    const auto read=[&](const QJsonObject& value,const QByteArray& original=QByteArray{},const QString& name="Synthetic"){
+        return nativeConditionalReferenceForObject(QJsonDocument(value).toJson(),original.isEmpty()?source:original,origin,"form",name);
+    };
+    const auto full=packet(QJsonArray{numeric,text});auto result=read(full);
+    assert(result&&result->complete()&&result->expected==2&&result->supported.size()==2);
+    const auto first=result->supported["amount"].front(),second=result->supported["captiontext"].front();
+    assert(first.style.bold&&first.style.foreColor==255&&first.matches(VbaValue::integer(99))&&!first.matches(VbaValue::integer(100)));
+    assert(second.expressionControl=="Amount"&&second.matches(VbaValue::integer(100))&&!second.matches(VbaValue::integer(101)));
+    const QJsonObject unavailable{{"control","CaptionText"},{"status","unavailable"},{"stage","FormatConditions"},{"hresult","0x80070057"}};
+    result=read(packet(QJsonArray{numeric,unavailable}));
+    assert(result&&!result->complete()&&result->supported.size()==1&&result->unavailable.contains("captiontext"));
+    const auto empty=QJsonObject{{"control","CaptionText"},{"status","read_empty"},{"count",0},{"rules",QJsonArray{}}};
+    result=read(packet(QJsonArray{numeric,empty}));assert(result&&!result->complete()&&result->unavailable.contains("captiontext"));
+    // Unsupported expressions or disabled-format metadata must not yield
+    // partial executable rules for the same control.
+    auto unsafe=expressionRule;unsafe["expression1"]=QJsonObject{{"managed_type","String"},{"value","DangerousFunction()"}};
+    auto partialRule=text;partialRule["count"]=2;unsafe["index"]=1;partialRule["rules"]=QJsonArray{expressionRule,unsafe};
+    result=read(packet(QJsonArray{numeric,partialRule}));assert(result&&!result->complete()&&!result->supported.contains("captiontext"));
+    auto disabled=expressionRule;disabled["enabled"]=false;auto disabledControl=text;disabledControl["rules"]=QJsonArray{disabled};
+    result=read(packet(QJsonArray{numeric,disabledControl}));assert(result&&!result->complete()&&result->unavailable.contains("captiontext"));
+    assert(!read(packet(QJsonArray{numeric,numeric})));
+    auto malformed=baseRule;malformed["fore_color"]=QString("255");auto malformedControl=numeric;malformedControl["rules"]=QJsonArray{malformed};
+    assert(!read(packet(QJsonArray{malformedControl,text})));
+    assert(!read(full,source+"\n"));assert(!read(full,{},"Another"));
+    auto wrongOrigin=full;wrongOrigin["source_sha256"]=QString(64,'c');assert(!read(wrongOrigin));
+    auto unsafeRead=full;unsafeRead["records_read"]=true;assert(!read(unsafeRead));
+    auto duplicate=full;auto entries=duplicate.value("objects").toArray();entries.append(entries.first());duplicate["objects"]=entries;assert(!read(duplicate));
+    auto unsupportedColor=expressionRule;unsupportedColor["fore_color"]=qint64(-2147483648LL);auto colorControl=text;colorControl["rules"]=QJsonArray{unsupportedColor};
+    result=read(packet(QJsonArray{numeric,colorControl}));assert(result&&!result->complete());
+    auto db=QSqlDatabase::addDatabase("QSQLITE","native-conditional-evidence");db.setDatabaseName(":memory:");assert(db.open());
+    QSqlQuery q(db);assert(q.exec("CREATE TABLE _la_access_artifacts (id INTEGER PRIMARY KEY,source_sha256 TEXT,source_filename TEXT,kind TEXT,name TEXT,status TEXT,format TEXT,detail TEXT,source_bytes BLOB)"));
+    assert(q.prepare("INSERT INTO _la_access_artifacts(source_sha256,source_filename,kind,name,status,format,source_bytes) VALUES (?,'synthetic.mdb','form','Synthetic','source_only','access-saveastext',?)"));
+    q.addBindValue(origin);q.addBindValue(source);assert(q.exec());q.finish();
+    const auto count=[&](){assert(q.exec("SELECT COUNT(*) FROM _la_access_artifacts")&&q.next());const auto n=q.value(0).toInt();q.finish();return n;};
+    const auto bytes=QJsonDocument(full).toJson();
+    assert(db.transaction());auto imported=nativeImportConditionalReference(db,bytes);
+    assert(imported.inserted&&imported.objects==1&&imported.observedControls==2&&count()==2);
+    assert(db.rollback()&&count()==1&&!nativeConditionalReferenceFromProject(db,source,"form","Synthetic"));
+    imported=nativeImportConditionalReference(db,bytes);assert(imported.inserted&&count()==2);
+    result=nativeConditionalReferenceFromProject(db,source,"form","Synthetic");assert(result&&result->complete());
+    imported=nativeImportConditionalReference(db,bytes);assert(!imported.inserted&&count()==2);
+    auto conflictingRule=baseRule;conflictingRule["fore_color"]=123;auto conflicting=numeric;conflicting["rules"]=QJsonArray{conflictingRule};
+    bool rejected=false;try{(void)nativeImportConditionalReference(db,QJsonDocument(packet(QJsonArray{conflicting,text})).toJson());}catch(const std::exception&){rejected=true;}
+    assert(rejected&&count()==2);
+    result=nativeConditionalReferenceFromProject(db,source,"form","Synthetic");assert(result&&result->complete()&&result->supported["amount"].front().style.foreColor==255);
+    assert(!nativeConditionalReferenceFromProject(db,source+"\n","form","Synthetic")&&!nativeConditionalReferenceFromProject(db,source,"report","Synthetic"));
+    assert(q.exec("SELECT source_bytes FROM _la_access_artifacts WHERE kind='form'")&&q.next()&&q.value(0).toByteArray()==source&&!q.next());q.finish();
+    db.close();
+    std::cout<<"Conditional reference: exact source/origin/control identity, complete and unavailable rules, malformed and unsupported rejection verified\n";
+}
+
 void testStandaloneCheckboxTripleState() {
     using namespace linaccess;
     // Use nullable integer fields, not an assertion that Jet Boolean storage
@@ -4254,6 +4346,7 @@ void testFormObjects() {
     testNativeConditionalFieldValueRules();
     testNativeConditionalExpressionRules();
     testNativeConditionalTextReferences();
+    testNativeConditionalReferenceEvidence();
     testNativeWindowChrome();
     testNativeNullControlFormat();
     testNativeFormDatasheetMetadata();

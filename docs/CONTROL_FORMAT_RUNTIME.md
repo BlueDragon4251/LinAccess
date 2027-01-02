@@ -141,3 +141,39 @@ This is relevant to the pinned original forms' hidden calculated and
 unbound controls. The original ConditionalFormat byte streams are
 preserved, not decoded or inferred from embedded expression-like bytes.
 Original rule metadata and visual equivalence still require verification.
+
+### Matching original design-reference evidence
+
+The read-only conditional reference format now has a bounded native
+evidence reader. It matches the actual imported origin hash and exact
+original SaveAsText bytes, document kind/name, Access 11 design-view
+format, and every control name containing an original nonmalformed
+opaque stream. The reader rejects missing or duplicate identities,
+malformed rules and nonmatching origins. It separates fully supported
+per-control rule collections from unavailable or unsupported controls;
+an incomplete collection is never returned as an empty replacement
+for original formatting. Unknown enable/disable, colors, expression
+types or unsupported managed operand variants are kept unresolved.
+Numeric and text expressions reuse the existing bounded native rule
+model, never the arbitrary VBA evaluator.
+
+The test uses a synthetic source and reference, deliberately not a
+claim of Access 2003 observations for the original database. It covers
+exact source/origin identity, a complete pair of rule collections,
+unavailable and empty results, partial and malformed metadata,
+duplicate controls/documents, and an unsupported rule within an
+otherwise valid collection. This reader does not automatically attach recovered rules to original forms
+or reports. Genuine Access 11 output remains required.
+
+The same reader supports a checked, metadata-only SQLite sidecar operation
+for an existing imported project. Every referenced original object must
+already exist unambiguously with the exact source hash/bytes and origin;
+a savepoint preserves an enclosing transaction. One immutable packet is
+stored per source origin, repeat imports of the exact bytes are idempotent,
+and a different packet is refused rather than silently replacing observed
+evidence. The synthetic SQL regression verifies rollback, the original
+source bytes, idempotency, conflicting evidence refusal and matching
+readback. The File menu exposes a guarded Access-formatting-reference JSON import,
+with explicit confirmation and current-project identity recheck. The
+metadata is retained locally in the project; runtime attachment remains
+separate.

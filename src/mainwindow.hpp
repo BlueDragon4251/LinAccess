@@ -96,6 +96,7 @@ private:
     Q_INVOKABLE void chooseDatabase();
     void inspectAccess();
     void inspectBridgeExport();
+    void inspectConditionalReference();
     void showAccessArtifact(int id);
     void refreshExplorer();
     QStringList tableNames();
