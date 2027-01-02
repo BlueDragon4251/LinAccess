@@ -1472,6 +1472,63 @@ End Function
     assert(report.close());window.focusDatabaseWindow();
 }
 
+void testNativeReportEventGeometry(MainWindow& window,QSqlDatabase database) {
+    QSqlQuery sql(database);assert(sql.exec("CREATE TABLE native_report_event_geometry(id INTEGER PRIMARY KEY,marker TEXT)"));
+    assert(sql.exec("INSERT INTO native_report_event_geometry VALUES(1,'ROW_KEEP'),(2,'FORMAT_SKIP'),(3,'PRINT_SKIP')"));sql.finish();
+    const QByteArray source=R"REPORT(Begin Report
+RecordSource ="SELECT id,marker FROM native_report_event_geometry ORDER BY id"
+Width =5000
+Begin Section
+Name ="DetailGeometry"
+Height =900
+OnFormat ="[Event Procedure]"
+OnPrint ="[Event Procedure]"
+Begin Label
+Name ="Title"
+Caption ="TITLE"
+Left =300
+Top =120
+Width =1200
+Height =300
+End
+Begin TextBox
+Name ="RowText"
+ControlSource ="marker"
+Left =300
+Top =450
+Width =2400
+Height =300
+End
+End
+End)REPORT";
+    const QByteArray code=R"VBA(Option Explicit
+Private Sub DetailGeometry_Format(Cancel As Integer, FormatCount As Integer)
+If Me!RowText.Width = 2400 And Me!RowText.Section = 0 And Me!RowText = "FORMAT_SKIP" Then Cancel = True
+End Sub
+Private Sub DetailGeometry_Print(Cancel As Integer, PrintCount As Integer)
+If Me!Title.Left = 300 And Me!RowText.Top = 450 And Me!RowText.Height = 300 And Me!RowText = "PRINT_SKIP" Then Cancel = True
+End Sub
+)VBA";
+    QTemporaryDir output;assert(output.isValid());
+    const auto generate=[&](const QString& name,const QByteArray& layout,const QByteArray& vba,const QString& pdf){
+        AccessFormPreview report(name,layout,vba,database,&window);assert(report.exportReportPdf(pdf));assert(report.close());
+        QFile file(pdf);assert(file.open(QIODevice::ReadOnly)&&file.read(5)=="%PDF-"&&file.size()>1000);
+    };
+    auto baseline=source;baseline.replace("OnFormat =\"[Event Procedure]\"","OnFormat =\"\"");baseline.replace("OnPrint =\"[Event Procedure]\"","OnPrint =\"\"");
+    const auto baselinePath=output.filePath("baseline.pdf"),actualPath=output.filePath("actual.pdf");
+    generate("Geometry baseline",baseline,{},baselinePath);generate("Geometry events",source,code,actualPath);
+    const auto textTool=QStandardPaths::findExecutable("pdftotext");
+    if(!textTool.isEmpty()) {
+        const auto textOf=[&](const QString& path){QProcess process;process.start(textTool,{"-layout",path,"-"});assert(process.waitForFinished(5000)&&process.exitCode()==0);return process.readAllStandardOutput();};
+        const auto before=textOf(baselinePath),after=textOf(actualPath);
+        assert(before.contains("ROW_KEEP")&&before.contains("FORMAT_SKIP")&&before.contains("PRINT_SKIP"));
+        assert(after.contains("ROW_KEEP")&&!after.contains("FORMAT_SKIP")&&!after.contains("PRINT_SKIP"));
+    }
+    auto badCode=code;badCode.replace("If Me!RowText.Width = 2400","Me!RowText.Width = 3000\nIf Me!RowText.Width = 2400");
+    AccessFormPreview refused("Geometry write refused",source,badCode,database,&window);assert(!refused.exportReportPdf(output.filePath("refused.pdf")));assert(refused.close());
+    assert(sql.exec("SELECT count(*) FROM native_report_event_geometry")&&sql.next()&&sql.value(0).toInt()==3);sql.finish();window.focusDatabaseWindow();
+}
+
 void testNativeMacroContinuations(MainWindow& window,QSqlDatabase db) {
     using linaccess::VbaValue;QSqlQuery sql(db);assert(sql.exec("CREATE TABLE macro_continuation_gate(id INTEGER PRIMARY KEY,n INTEGER)"));assert(sql.exec("INSERT INTO macro_continuation_gate VALUES(1,0)"));assert(sql.exec("CREATE TABLE macro_continuation_audit(n INTEGER)"));
     sql.prepare("INSERT INTO _la_objects VALUES('module','MacroContinuationCode',?)");sql.addBindValue(QJsonDocument(QJsonObject{{"version",1},{"vba","Public Function MacroContinuationGate() As Boolean\nCurrentDb.Execute \"UPDATE macro_continuation_gate SET n=n+1 WHERE id=1\"\nMacroContinuationGate=(DLookup(\"n\",\"macro_continuation_gate\",\"id=1\") Mod 2)=1\nEnd Function"}}).toJson(QJsonDocument::Compact));assert(sql.exec());sql.finish();
@@ -2218,6 +2275,7 @@ void testNativeProjectGuiExtensions(MainWindow& window,QSqlDatabase db,const std
     testNativeFormExtent(window,db);
     testNativeFormInterior(window,db);
     testNativeReportControlGeometry(window,db);
+    testNativeReportEventGeometry(window,db);
     phase("native form window and control geometry");
     testNativeMacroContinuations(window,db);
     phase("native filters, window commands and macro continuations");
