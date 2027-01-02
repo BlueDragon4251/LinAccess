@@ -291,7 +291,7 @@ public:
         }
         if(controlGeometryProperty(key)) {
             if(!args.empty())throw linaccess::VbaRuntimeError(450,"Control geometry property takes no arguments");
-            const auto& definition=geometryDefinition(preview,widget);
+            const auto& definition=preview.layout_.kind==linaccess::AccessDocumentKind::Report?reportGeometryDefinition(preview):geometryDefinition(preview,widget);
             const qint64 twips=key=="left"?definition.left:key=="top"?qint64(definition.top)-preview.layout_.sectionOffsets.value(definition.section):key=="width"?definition.width:definition.height;
             if(twips<std::numeric_limits<std::int16_t>::min()||twips>std::numeric_limits<std::int16_t>::max())
                 throw linaccess::VbaRuntimeError(6,"Control geometry Integer overflow");
@@ -852,6 +852,8 @@ public:
         const auto key = text(name).toCaseFolded();
         if(key=="section")throw linaccess::VbaRuntimeError(3251,"Runtime reassignment to another section is not supported");
         if(controlGeometryProperty(key)) {
+            if(preview.layout_.kind==linaccess::AccessDocumentKind::Report)
+                throw linaccess::VbaRuntimeError(3251,"Report control geometry mutation requires a verified Format event adapter");
             const QPointer<QWidget> initial(widget);
             const auto scalar=linaccess::scalarVbaValue(value);
             if(scalar.kind==linaccess::VbaValue::Kind::Null)throw linaccess::VbaRuntimeError(94,"Invalid Null control geometry");
@@ -1543,6 +1545,18 @@ private:
     static QRect projectControlGeometry(const linaccess::AccessVisualControl& definition) {
         const auto pixels=[](int value){return qMax(1,qRound(value/15.0));};
         return {pixels(definition.left),pixels(definition.top),qMax(12,pixels(definition.width)),qMax(14,pixels(definition.height))};
+    }
+    const linaccess::AccessVisualControl& reportGeometryDefinition(AccessFormPreview& preview) const {
+        if(preview.reportAggregateCaching_||preview.reportPrintPage_>0)
+            throw linaccess::VbaRuntimeError(3251,"Report band geometry requires the detached print context");
+        for(const auto& definition:preview.layout_.controls)if(definition.name.compare(name_,Qt::CaseInsensitive)==0) {
+            static const QStringList staticTypes{"TextBox","Label","Line","Rectangle","Image"};
+            if(!staticTypes.contains(definition.type)||definition.canGrow||definition.canShrink||
+                !preview.layout_.sectionOffsets.contains(definition.section)||!preview.layout_.sectionHeights.contains(definition.section))
+                throw linaccess::VbaRuntimeError(3251,"Report control geometry requires a fixed source section");
+            return definition;
+        }
+        throw linaccess::VbaRuntimeError(2465,"Report control definition unavailable");
     }
     linaccess::AccessVisualControl& geometryDefinition(AccessFormPreview& preview,QWidget* widget) const {
         if(preview.layout_.kind!=linaccess::AccessDocumentKind::Form||preview.layout_.defaultView!=0||

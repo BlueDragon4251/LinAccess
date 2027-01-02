@@ -1,4 +1,8 @@
 #include <QScopeGuard>
+#include <QTemporaryDir>
+#include <QFile>
+#include <QProcess>
+#include <QStandardPaths>
 #include <QAbstractScrollArea>
 #include <QScrollBar>
 #include <QLocale>
@@ -1387,6 +1391,87 @@ End Function
     assert(!root->member("Dirty",{}).boolean&&form.close());window.focusDatabaseWindow();
 }
 
+void testNativeReportControlGeometry(MainWindow& window,QSqlDatabase database) {
+    using linaccess::VbaValue;
+    const auto errorFrom=[](const auto& operation){try{operation();}catch(const linaccess::VbaRuntimeError& error){return error.number;}return 0;};
+    QSqlQuery sql(database);assert(sql.exec("CREATE TABLE native_report_geometry(id INTEGER PRIMARY KEY,grp TEXT,marker TEXT)"));
+    assert(sql.exec("INSERT INTO native_report_geometry VALUES(1,'B','ROW_BMARK'),(2,'A','ROW_AMARK')"));sql.finish();
+    const QByteArray source=R"REPORT(Begin Report
+RecordSource ="SELECT id,grp,marker FROM native_report_geometry ORDER BY id"
+Width =5000
+OnOpen ="[Event Procedure]"
+Begin BreakLevel
+ControlSource ="grp"
+SortOrder =0
+GroupHeader =-1
+GroupFooter =-1
+GroupOn =0
+GroupInterval =1
+KeepTogether =0
+End
+Begin BreakHeader
+Name ="GroupHeader"
+BreakLevel =0
+Height =900
+Begin TextBox
+Name ="HeaderText"
+ControlSource ="grp"
+Left =150
+Top =120
+Width =2400
+Height =300
+End
+End
+Begin Section
+Name ="DetailBody"
+Height =900
+Begin TextBox
+Name ="RowText"
+ControlSource ="marker"
+Left =300
+Top =150
+Width =2400
+Height =300
+End
+End
+Begin BreakFooter
+Name ="GroupFooter"
+BreakLevel =0
+Height =900
+Begin Label
+Name ="FooterText"
+Caption ="GROUP_END"
+Left =450
+Top =180
+Width =2400
+Height =300
+End
+End
+End)REPORT";
+    const QByteArray code=R"VBA(Private Sub Report_Open(Cancel As Integer)
+Me.Tag=CStr(Me!HeaderText.Section) & ":" & CStr(Me!RowText.Top) & ":" & CStr(Me!FooterText.Section)
+End Sub
+Function ReadGeometry() As Integer
+ReadGeometry = Me!HeaderText.Left + Me!FooterText.Top
+End Function
+)VBA";
+    AccessFormPreview report("NativeReportGeometry",source,code,database,&window);report.show();QApplication::processEvents();
+    auto root=makePreviewFormObject(report);assert(root->member("Tag",{}).asText()=="5:150:6");
+    const auto header=root->objectItem("HeaderText").object, detail=root->objectItem("RowText").object,footer=root->objectItem("FooterText").object;
+    const auto property=[](const auto& object,const std::string& name,int twips){const auto result=object->member(name,{});assert(result.kind==VbaValue::Kind::Number&&result.numericType==VbaValue::NumericType::Integer&&result.number==twips);};
+    property(header,"Section",5);property(header,"Left",150);property(header,"Top",120);property(header,"Width",2400);property(header,"Height",300);
+    property(detail,"Section",0);property(detail,"Left",300);property(detail,"Top",150);property(footer,"Section",6);property(footer,"Left",450);property(footer,"Top",180);
+    std::vector<VbaValue> args;const auto read=report.executeProcedure("ReadGeometry",args);assert(read.status==linaccess::VbaExecutionStatus::Completed&&read.typedReturnValue&&read.typedReturnValue->number==330);
+    assert(errorFrom([&]{header->assign("Left",VbaValue::integer(300));})==3251);
+    assert(errorFrom([&]{footer->assign("Section",VbaValue::integer(0));})==3251);
+    QTemporaryDir output;assert(output.isValid());const auto pdf=output.filePath("group-geometry.pdf");
+    assert(report.exportReportPdf(pdf));QFile file(pdf);assert(file.open(QIODevice::ReadOnly)&&file.read(5)=="%PDF-"&&file.size()>1000);file.close();
+    const auto textTool=QStandardPaths::findExecutable("pdftotext");
+    if(!textTool.isEmpty()) {QProcess text;text.start(textTool,{"-layout",pdf,"-"});assert(text.waitForFinished(5000)&&text.exitCode()==0);const auto contents=text.readAllStandardOutput();assert(contents.contains("ROW_AMARK")&&contents.contains("ROW_BMARK")&&contents.count("GROUP_END")==2);}
+    property(header,"Top",120);property(detail,"Top",150);property(footer,"Top",180);
+    assert(report.close());window.focusDatabaseWindow();
+}
+
 void testNativeMacroContinuations(MainWindow& window,QSqlDatabase db) {
     using linaccess::VbaValue;QSqlQuery sql(db);assert(sql.exec("CREATE TABLE macro_continuation_gate(id INTEGER PRIMARY KEY,n INTEGER)"));assert(sql.exec("INSERT INTO macro_continuation_gate VALUES(1,0)"));assert(sql.exec("CREATE TABLE macro_continuation_audit(n INTEGER)"));
     sql.prepare("INSERT INTO _la_objects VALUES('module','MacroContinuationCode',?)");sql.addBindValue(QJsonDocument(QJsonObject{{"version",1},{"vba","Public Function MacroContinuationGate() As Boolean\nCurrentDb.Execute \"UPDATE macro_continuation_gate SET n=n+1 WHERE id=1\"\nMacroContinuationGate=(DLookup(\"n\",\"macro_continuation_gate\",\"id=1\") Mod 2)=1\nEnd Function"}}).toJson(QJsonDocument::Compact));assert(sql.exec());sql.finish();
@@ -2132,6 +2217,7 @@ void testNativeProjectGuiExtensions(MainWindow& window,QSqlDatabase db,const std
     testNativeChoiceControlGeometry(window,db);
     testNativeFormExtent(window,db);
     testNativeFormInterior(window,db);
+    testNativeReportControlGeometry(window,db);
     phase("native form window and control geometry");
     testNativeMacroContinuations(window,db);
     phase("native filters, window commands and macro continuations");
