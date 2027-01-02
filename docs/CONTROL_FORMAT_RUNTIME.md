@@ -332,3 +332,13 @@ losing focus restores the next matching rule or the base appearance.
 No physical record writes or extra VBA executions are performed by the
 style pass. Unsupported imported focus evidence, report focus conditions,
 and focus-rule operand property reads remain guarded.
+
+### Unbound forms
+
+A genuinely unbound single form (empty RecordSource) may use a complete
+matched conditional reference or native saved rules for supported standalone
+textboxes. Ordinary cached calculations such as DSum do not depend on the
+form having a recordset. A nonempty unavailable RecordSource remains
+guarded, and numeric inputs still need the existing exact numeric proof.
+The form continues to report that it has no record source; conditional
+appearance does not create one or write records.

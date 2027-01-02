@@ -3728,6 +3728,43 @@ End
     assert(reopened.close());
 }
 
+void testNativeUnboundConditionalRules() {
+    using namespace linaccess;
+    auto db=QSqlDatabase::addDatabase("QSQLITE","native-unbound-conditional");db.setDatabaseName(":memory:");assert(db.open());
+    QSqlQuery q(db);assert(q.exec("CREATE TABLE UnboundRuleData(ID INTEGER4 PRIMARY KEY, Amount INTEGER4)"));assert(q.exec("INSERT INTO UnboundRuleData VALUES(1,10),(2,20)"));q.finish();
+    const QByteArray source=R"FORM(Begin Form
+DefaultView =0
+ViewsAllowed =1
+Width =5000
+Begin Section
+Height =1200
+Begin TextBox
+Name ="Total"
+ControlSource ="=DSum(""Amount"",""UnboundRuleData"")"
+ForeColor =0
+BackColor =16777215
+Width =2600
+Height =300
+End
+End
+End
+)FORM";
+    AccessFormPreview preview("Unbound conditional sum",source,{},db);
+    auto root=makePreviewFormObject(preview);auto* total=preview.findChild<QLineEdit*>("access-control-Total");assert(total&&!preview.hasDataSource());
+    auto rules=root->objectMember("Total",{}).object->objectMember("FormatConditions",{}).object;
+    auto rule=rules->objectMember("Add",{VbaValue::integer(0),VbaValue::integer(4),VbaValue::integer(20)}).object;
+    rule->assign("BackColor",VbaValue::longInteger(65535));assert(root->item("Total").asNumber()==30&&total->palette().color(QPalette::Active,QPalette::Base)==QColor(Qt::yellow));
+    assert(!total->property("la_conditional_error").toInt()&&!preview.hasUnsavedChanges()&&preview.close());
+    auto missing=source;missing.replace("Begin Form\n","Begin Form\nRecordSource =\"MissingSource\"\n");
+    AccessFormPreview unavailable("Missing source is not an unbound form",missing,{},db);int error=0;try{(void)makePreviewFormObject(unavailable)->objectMember("Total",{}).object->objectMember("FormatConditions",{});}catch(const VbaRuntimeError& e){error=e.number;}assert(error==3251&&unavailable.close());
+    assert(q.exec("CREATE TABLE _la_objects(kind TEXT NOT NULL,name TEXT NOT NULL,definition TEXT NOT NULL,PRIMARY KEY(kind,name))"));
+    assert(q.exec("CREATE TABLE _la_access_artifacts(id INTEGER PRIMARY KEY,kind TEXT,name TEXT,source_bytes BLOB,source_sha256 TEXT,status TEXT,format TEXT)"));q.finish();
+    const QJsonObject condition{{"type",0},{"operator",4},{"expression1","20"},{"font_bold",true},{"font_italic",false},{"font_underline",false},{"fore_color",0},{"back_color",65535}};
+    const QJsonObject definition{{"table",""},{"fields",QJsonArray{}},{"controls",QJsonArray{QJsonObject{{"type","TextBox"},{"name","Total"},{"control_source","=DSum(\"Amount\",\"UnboundRuleData\")"}}}},{"conditional_formats",QJsonObject{{"Total",QJsonArray{condition}}}}};
+    const QString name="Saved unbound conditions";(void)storeNativeDesign(db,"form",name,definition,{});const auto stored=loadNativeStoredForm(db,name);assert(stored);AccessFormPreview reopened(name,stored->layout,stored->code,db);auto* sum=reopened.findChild<QLineEdit*>("access-control-Total");assert(sum&&sum->property("la_conditional_design_live").toBool()&&sum->palette().color(QPalette::Active,QPalette::Base)==QColor(Qt::yellow)&&reopened.close());
+    assert(q.exec("SELECT sum(Amount) FROM UnboundRuleData")&&q.next()&&q.value(0).toInt()==30);q.finish();std::cout<<"Unbound conditional rules: cached DSum, missing source refused, saved unbound design and unchanged rows verified\n";
+}
+
 void testNativeConditionalFocusRules() {
     using namespace linaccess;
     auto db=QSqlDatabase::addDatabase("QSQLITE","native-focus-conditional");db.setDatabaseName(":memory:");assert(db.open());
@@ -4711,6 +4748,7 @@ void testFormObjects() {
     testNativeDigitAutoTab();
     testNativeRequiredDigitMasks();
     testNativeControlTips();
+    testNativeUnboundConditionalRules();
     testNativeConditionalFocusRules();
     testNativeConditionalFieldValueRules();
     testNativeConditionalExpressionRules();

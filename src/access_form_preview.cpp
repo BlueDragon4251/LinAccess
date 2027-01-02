@@ -4114,7 +4114,7 @@ std::shared_ptr<linaccess::NativeConditionalCollection> AccessFormPreview::makeC
 }
 void AccessFormPreview::recoverAuthoredConditionalFormats() {
     using namespace linaccess;
-    if(!dataSourceAvailable_||openingFormView_!=0)throw VbaRuntimeError(3251,"Native conditional design source unavailable");
+    if((!dataSourceAvailable_&&!layout_.recordSource.trimmed().isEmpty())||openingFormView_!=0)throw VbaRuntimeError(3251,"Native conditional design source unavailable");
     const auto decoded=QJsonDocument::fromJson(property("la_native_conditional_rules").toByteArray());
     if(!decoded.isObject())throw VbaRuntimeError(3251,"Invalid authored conditional rules");
     const auto design=nativeConditionalDesign(decoded.object(),layout_);
@@ -4132,7 +4132,7 @@ void AccessFormPreview::recoverNativeConditionalFormats(const QByteArray& source
     using namespace linaccess;
     // Only the supported real single-form renderer may make a design
     // sidecar live. Keep the stream and metadata immutable in the project.
-    if(layout_.defaultView!=0||openingFormView_!=0||layout_.viewsAllowed==2||!dataSourceAvailable_)return;
+    if(layout_.defaultView!=0||openingFormView_!=0||layout_.viewsAllowed==2||(!dataSourceAvailable_&&!layout_.recordSource.trimmed().isEmpty()))return;
     const auto evidence=nativeConditionalReferenceFromProject(db_,source,"form",formName_);
     if(!evidence)return;
     for(const auto& item:layout_.controls){
@@ -4157,7 +4157,7 @@ std::shared_ptr<linaccess::NativeConditionalCollection> AccessFormPreview::nativ
     const auto found=std::find_if(layout_.controls.cbegin(),layout_.controls.cend(),[&](const auto& item){return item.name.toCaseFolded()==key;});
     if(!widget||found==layout_.controls.cend())throw VbaRuntimeError(2465,"Conditional control unavailable");
     if(layout_.kind!=AccessDocumentKind::Form||layout_.defaultView!=0||openingFormView_!=0||layout_.viewsAllowed==2||
-       closed_||closing_||!dataSourceAvailable_||found->type!="TextBox"||!qobject_cast<QLineEdit*>(widget)||found->backStyle!=1)
+       closed_||closing_||(!dataSourceAvailable_&&!layout_.recordSource.trimmed().isEmpty())||found->type!="TextBox"||!qobject_cast<QLineEdit*>(widget)||found->backStyle!=1)
         throw VbaRuntimeError(3251,"Conditional formatting requires a supported single-form textbox");
     if(auto* store=conditionalStore(false))if(auto existing=store->collections.value(key))return existing;
     if(found->conditionalFormatSeen||layout_.viewsAllowed!=1)
