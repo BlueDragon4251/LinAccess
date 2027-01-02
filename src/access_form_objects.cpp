@@ -239,8 +239,13 @@ int conditionalLong(const linaccess::VbaValue& value) {
 }
 linaccess::NativeConditionalRule conditionalRuleArguments(const std::vector<linaccess::VbaValue>& args,linaccess::NativeConditionalStyle style) {
     using namespace linaccess;
-    if(args.size()<3||args.size()>4||args[2].kind==VbaValue::Kind::Missing)throw VbaRuntimeError(450,"Add/Modify requires Type and Expression1");
+    if(args.empty()||args.size()>4)throw VbaRuntimeError(450,"Add/Modify requires Type");
     const auto type=conditionalLong(args[0]);
+    if(type==2){
+        for(size_t i=1;i<args.size();++i)if(args[i].kind!=VbaValue::Kind::Missing)throw VbaRuntimeError(3251,"Focus condition does not require operands");
+        return nativeConditionalFocus(style);
+    }
+    if(args.size()<3||args[2].kind==VbaValue::Kind::Missing)throw VbaRuntimeError(450,"Add/Modify requires Expression1");
     if(type==1)return nativeConditionalExpression(args[2],style); // Operator/Expression2 are ignored.
     if(type!=0)throw VbaRuntimeError(3251,"Conditional format type is not supported");
     const auto op=args[1].kind==VbaValue::Kind::Missing?0:conditionalLong(args[1]);
@@ -266,11 +271,10 @@ public:
         if(!args.empty())throw VbaRuntimeError(450,"FormatCondition property takes no arguments");
         if(key=="type")return Value::longInteger(rule_->type);
         if(key=="operator"){
-            if(rule_->type!=0)throw VbaRuntimeError(3251,"The operator of an expression condition is not used");
+            if(rule_->type!=0)throw VbaRuntimeError(3251,"The operator of a non-field-value condition is not used");
             return Value::longInteger(rule_->op);
         }
-        if(key=="expression1")return rule_->first;
-        if(key=="expression2")return rule_->second;
+        if(key=="expression1"||key=="expression2"){if(rule_->type==2)throw VbaRuntimeError(3251,"Focus condition has no expression operands");return key=="expression1"?rule_->first:rule_->second;}
         if(key=="fontbold")return Value::logical(rule_->style.bold);
         if(key=="fontitalic")return Value::logical(rule_->style.italic);
         if(key=="fontunderline")return Value::logical(rule_->style.underline);

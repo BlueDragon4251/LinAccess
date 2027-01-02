@@ -4067,7 +4067,20 @@ linaccess::NativeConditionalStore* AccessFormPreview::conditionalStore(bool crea
     // Owned by this actual document, not a process-global cache. No store
     // is created merely because a normal form's value is refreshed.
     for(auto* child:children())if(auto* store=dynamic_cast<linaccess::NativeConditionalStore*>(child))return store;
-    return create?new linaccess::NativeConditionalStore(const_cast<AccessFormPreview*>(this)):nullptr;
+    if(!create)return nullptr;
+    auto* preview=const_cast<AccessFormPreview*>(this);
+    auto* store=new linaccess::NativeConditionalStore(preview);
+    QObject::connect(qApp,&QApplication::focusChanged,preview,[preview]{
+        // Refresh after the focus transition has completed. Ignore the
+        // previous/current raw pointers: a widget may have been destroyed.
+        // No source expression, VBA callback or record write.
+        const auto* owned=preview->conditionalStore(false);if(!owned)return;
+        for(auto at=owned->collections.cbegin();at!=owned->collections.cend();++at)
+            if(std::any_of(at.value()->rules.cbegin(),at.value()->rules.cend(),[](const auto& rule){return rule->type==2;})){
+                preview->refreshConditionalFormats();break;
+            }
+    },Qt::QueuedConnection);
+    return store;
 }
 linaccess::NativeConditionalStyle AccessFormPreview::nativeConditionalBaseStyle(const QString& name) const {
     using namespace linaccess;
@@ -4163,6 +4176,7 @@ linaccess::VbaValue AccessFormPreview::nativeConditionalOperand(const QString& t
     const auto found=std::find_if(layout_.controls.cbegin(),layout_.controls.cend(),[&](const auto& item){return item.name.toCaseFolded()==key;});
     if(!widget||found==layout_.controls.cend())throw VbaRuntimeError(2465,"Conditional reference unavailable");
     if(found->type!="TextBox"||!qobject_cast<const QLineEdit*>(widget))throw VbaRuntimeError(3251,"Conditional reference requires a textbox");
+    if(rule.type==2)return VbaValue::logical(QApplication::focusWidget()==widget);
     const auto source=found->controlSource.trimmed();
     const auto type=widget->property("la_sql_type").toString().toUpper();
     if(source.startsWith('=')){
@@ -4196,6 +4210,7 @@ void AccessFormPreview::refreshConditionalFormats(bool allowCalculated) {
         const auto found=std::find_if(layout_.controls.cbegin(),layout_.controls.cend(),[&](const auto& item){return item.name.toCaseFolded()==key;});
         if(!widget||found==layout_.controls.cend()||(at.value()->rules.empty()&&!at.value()->applied))continue;
         if(!allowCalculated&&std::any_of(at.value()->rules.cbegin(),at.value()->rules.cend(),[&](const auto& rule){
+            if(rule->type==2)return false;
             const auto reference=rule->type==1?QString::fromUtf8(rule->expressionControl):key;
             return std::any_of(layout_.controls.cbegin(),layout_.controls.cend(),[&](const auto& item){
                 return item.name.compare(reference,Qt::CaseInsensitive)==0&&item.controlSource.trimmed().startsWith('=');

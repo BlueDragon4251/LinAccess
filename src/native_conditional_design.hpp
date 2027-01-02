@@ -61,16 +61,20 @@ inline NativeConditionalDesign nativeConditionalDesign(const QJsonValue& value,c
             if(!entry.isObject())throw VbaRuntimeError(5,"Conditional design rule requires object");
             const auto rule=entry.toObject();
             for(auto p=rule.begin();p!=rule.end();++p)if(!keys.contains(p.key()))throw VbaRuntimeError(3251,"Unsupported conditional design property");
-            const auto type=integer(rule.value("type"),0,1);
+            const auto type=integer(rule.value("type"),0,2);
             const NativeConditionalStyle style{boolean(rule.value("font_bold")),boolean(rule.value("font_italic")),boolean(rule.value("font_underline")),
                 integer(rule.value("fore_color"),0,0xffffff),integer(rule.value("back_color"),0,0xffffff)};
-            const auto first=expression(rule.value("expression1"));
             NativeConditionalRule parsed;
-            if(type==1){
+            if(type==2){
+                if(rule.contains("operator")||rule.contains("expression1")||rule.contains("expression2"))throw VbaRuntimeError(5,"Focus condition has no operands");
+                parsed=nativeConditionalFocus(style);
+            }else if(type==1){
+                const auto first=expression(rule.value("expression1"));
                 if(rule.contains("operator")||rule.contains("expression2"))throw VbaRuntimeError(5,"Expression condition does not use a comparison operator");
                 parsed=nativeConditionalExpression(first,style);
                 (void)control(QString::fromUtf8(parsed.expressionControl));
             }else{
+                const auto first=expression(rule.value("expression1"));
                 const auto op=integer(rule.value("operator"),0,7);const bool two=op==0||op==1;
                 if(two!=rule.contains("expression2"))throw VbaRuntimeError(450,"Conditional design comparison argument count");
                 parsed=nativeConditionalRule(op,first,two?std::optional<VbaValue>(expression(rule.value("expression2"))):std::nullopt,style);

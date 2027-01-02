@@ -77,11 +77,12 @@ struct NativeConditionalRule {
     VbaValue first,second,lower,upper;
     NativeConditionalStyle style;
     std::weak_ptr<VbaObject> object;
-    int type{}; // acFieldValue or bounded acExpression
+    int type{}; // acFieldValue, bounded acExpression or acFieldHasFocus
     std::string expressionControl;
     enum class Predicate { Compare, IsNull, NotNull, TextEqual, TextNotEqual } predicate{Predicate::Compare};
     bool textComparison() const {return predicate==Predicate::TextEqual||predicate==Predicate::TextNotEqual;}
     bool matches(const VbaValue& input) const {
+        if(type==2){if(input.kind!=VbaValue::Kind::Boolean)throw VbaRuntimeError(3251,"Conditional focus requires actual focus evidence");return input.boolean;}
         if(textComparison()){
             if(input.kind==VbaValue::Kind::Null)return false;
             const bool equal=nativeConditionalFoldText(input)==nativeConditionalFoldText(lower);
@@ -107,6 +108,7 @@ struct NativeConditionalRule {
         }
     }
 };
+inline NativeConditionalRule nativeConditionalFocus(NativeConditionalStyle style) {NativeConditionalRule rule;rule.type=2;rule.style=style;return rule;}
 inline NativeConditionalRule nativeConditionalRule(int op,const VbaValue& first,
         const std::optional<VbaValue>& second,NativeConditionalStyle style) {
     if(op<0||op>7)throw VbaRuntimeError(5,"Conditional operator out of range");

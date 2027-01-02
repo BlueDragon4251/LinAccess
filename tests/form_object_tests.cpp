@@ -3728,6 +3728,71 @@ End
     assert(reopened.close());
 }
 
+void testNativeConditionalFocusRules() {
+    using namespace linaccess;
+    auto db=QSqlDatabase::addDatabase("QSQLITE","native-focus-conditional");db.setDatabaseName(":memory:");assert(db.open());
+    QSqlQuery q(db);assert(q.exec("CREATE TABLE FocusRows(ID INTEGER4 PRIMARY KEY, Amount INTEGER4)"));assert(q.exec("INSERT INTO FocusRows VALUES(1,90)"));q.finish();
+    const QByteArray source=R"FORM(Begin Form
+RecordSource ="FocusRows"
+DefaultView =0
+ViewsAllowed =1
+Width =5000
+AllowAdditions =0
+Begin Section
+Height =1200
+Begin TextBox
+Name ="Amount"
+ControlSource ="Amount"
+FontWeight =400
+ForeColor =0
+BackColor =16777215
+Width =2600
+Height =300
+End
+Begin TextBox
+Name ="KeyID"
+ControlSource ="ID"
+Top =400
+Width =2000
+Height =300
+End
+End
+End
+)FORM";
+    const QByteArray code=R"VBA(
+Public Sub InstallFocus()
+Dim rule As Access.FormatCondition
+Set rule = Me.Amount.FormatConditions.Add(acFieldHasFocus)
+rule.BackColor = 65535
+rule.FontBold = True
+End Sub
+)VBA";
+    AccessFormPreview preview("Focus conditional rules",source,code,db);preview.show();QApplication::setActiveWindow(&preview);preview.activateWindow();QApplication::processEvents();
+    auto root=makePreviewFormObject(preview);auto* amount=preview.findChild<QLineEdit*>("access-control-Amount");auto* key=preview.findChild<QLineEdit*>("access-control-KeyID");assert(amount&&key);
+    const auto focus=[&](QWidget* widget){widget->setFocus(Qt::OtherFocusReason);QApplication::processEvents();assert(QApplication::focusWidget()==widget);};
+    const auto state=[&](QColor background,bool bold){assert(amount->palette().color(QPalette::Active,QPalette::Base)==background&&amount->font().bold()==bold&&!amount->property("la_conditional_error").toInt());};
+    focus(key);std::vector<VbaValue> none;assert(preview.executeProcedure("InstallFocus",none).status==VbaExecutionStatus::Completed);
+    auto rules=root->objectMember("Amount",{}).object->objectMember("FormatConditions",{}).object;
+    assert(rules->member("Count",{}).asNumber()==1&&rules->member("Item",{VbaValue::integer(0)}).object->member("Type",{}).asNumber()==2);
+    state(Qt::white,false);focus(amount);state(Qt::yellow,true);focus(key);state(Qt::white,false);
+    auto second=rules->objectMember("Add",{VbaValue::integer(0),VbaValue::integer(2),VbaValue::integer(90)}).object;
+    second->assign("BackColor",VbaValue::longInteger(16711680));state(Qt::blue,false);
+    focus(amount);state(Qt::yellow,true);focus(key);state(Qt::blue,false);
+    rules->member("Item",{VbaValue::integer(0)}).object->member("Modify",{VbaValue::integer(0),VbaValue::integer(2),VbaValue::integer(90)});state(Qt::yellow,true);
+    rules->member("Delete",{});state(Qt::white,false);assert(!preview.hasUnsavedChanges()&&preview.close());
+    assert(q.exec("CREATE TABLE _la_objects(kind TEXT NOT NULL,name TEXT NOT NULL,definition TEXT NOT NULL,PRIMARY KEY(kind,name))"));
+    assert(q.exec("CREATE TABLE _la_access_artifacts(id INTEGER PRIMARY KEY,kind TEXT,name TEXT,source_bytes BLOB,source_sha256 TEXT,status TEXT,format TEXT)"));q.finish();
+    const QJsonObject focusRule{{"type",2},{"font_bold",true},{"font_italic",false},{"font_underline",false},{"fore_color",0},{"back_color",65535}};
+    const QJsonObject def{{"table","FocusRows"},{"fields",QJsonArray{"ID","Amount"}},{"conditional_formats",QJsonObject{{"Amount",QJsonArray{focusRule}}}}};
+    const QString name="Saved focus conditions";(void)storeNativeDesign(db,"form",name,def,{});
+    const auto stored=loadNativeStoredForm(db,name);assert(stored);AccessFormPreview saved(name,stored->layout,stored->code,db);saved.show();QApplication::setActiveWindow(&saved);saved.activateWindow();QApplication::processEvents();
+    auto* a=saved.findChild<QLineEdit*>("access-control-Amount");auto* k=saved.findChild<QLineEdit*>("access-control-ID");assert(a&&k&&a->property("la_conditional_design_live").toBool());
+    focus(k);assert(a->palette().color(QPalette::Active,QPalette::Base)==QColor(Qt::white));focus(a);assert(a->palette().color(QPalette::Active,QPalette::Base)==QColor(Qt::yellow)&&a->font().bold());focus(k);assert(a->palette().color(QPalette::Active,QPalette::Base)==QColor(Qt::white)&&!a->font().bold());assert(!saved.hasUnsavedChanges()&&saved.close());
+    auto invalid=focusRule;invalid.insert("expression1","123");auto bad=def;bad.insert("conditional_formats",QJsonObject{{"Amount",QJsonArray{invalid}}});int error=0;try{(void)nativeStoredForm(name,bad,db);}catch(const VbaRuntimeError& e){error=e.number;}assert(error==5);
+    assert(q.exec("SELECT Amount FROM FocusRows")&&q.next()&&q.value(0).toInt()==90&&!q.next());q.finish();
+    std::cout<<"Native focus conditional rules: actual focus changes, VBA Add/Modify, first match, saved revision and base style restored, data unchanged\n";
+}
+
 void testNativeConditionalFieldValueRules() {
     using namespace linaccess;
     // Independently verify exact numeric comparisons including values
@@ -4646,6 +4711,7 @@ void testFormObjects() {
     testNativeDigitAutoTab();
     testNativeRequiredDigitMasks();
     testNativeControlTips();
+    testNativeConditionalFocusRules();
     testNativeConditionalFieldValueRules();
     testNativeConditionalExpressionRules();
     testNativeConditionalTextReferences();

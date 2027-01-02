@@ -4594,6 +4594,7 @@ void testNativeConditionalDesigner(MainWindow& window,QSqlDatabase db) {
         auto* designer=qobject_cast<QDialog*>(QApplication::activeModalWidget());assert(designer&&designer->objectName()=="native-form-designer");
         designer->findChild<QLineEdit*>("native-form-name")->setText(name);
         designer->findChild<QComboBox*>("native-form-source")->setCurrentText("conditional_design_gui");
+        auto* fields=designer->findChild<QListWidget*>("native-form-fields");for(int i=0;i<fields->count();++i)fields->item(i)->setCheckState(Qt::Checked);
         auto* launch=designer->findChild<QPushButton*>("native-form-conditional");assert(launch);
         auto edit=[&](const QString& text,bool accept){
             QTimer::singleShot(0,designer,[&,text,accept]{
@@ -4610,16 +4611,20 @@ void testNativeConditionalDesigner(MainWindow& window,QSqlDatabase db) {
         auto* undo=designer->findChild<QPushButton*>("native-designer-undo");auto* redo=designer->findChild<QPushButton*>("native-designer-redo");assert(undo&&redo&&undo->isEnabled());undo->click();
         QTimer::singleShot(0,designer,[&]{auto* modal=qobject_cast<QDialog*>(QApplication::activeModalWidget());assert(modal&&modal->objectName()=="native-conditional-designer");auto* target=modal->findChild<QComboBox*>("conditional-target");target->setCurrentIndex(target->findData("amount"));assert(modal->findChild<QSpinBox*>("conditional-count")->value()==0);modal->findChild<QDialogButtonBox*>("conditional-buttons")->button(QDialogButtonBox::Cancel)->click();});
         launch->click();assert(redo->isEnabled());redo->click();
+        QTimer::singleShot(0,designer,[&]{auto* modal=qobject_cast<QDialog*>(QApplication::activeModalWidget());assert(modal&&modal->objectName()=="native-conditional-designer");auto* target=modal->findChild<QComboBox*>("conditional-target");assert(target->findData("id")>=0);target->setCurrentIndex(target->findData("id"));modal->findChild<QSpinBox*>("conditional-count")->setValue(1);modal->findChild<QComboBox*>("conditional-type-1")->setCurrentIndex(2);assert(!modal->findChild<QLineEdit*>("conditional-first-1")->isEnabled());modal->findChild<QCheckBox*>("conditional-italic-1")->setChecked(true);modal->findChild<QDialogButtonBox*>("conditional-buttons")->button(QDialogButtonBox::Ok)->click();});
+        launch->click();
         auto* title=designer->findChild<QLineEdit*>("native-form-caption");
         QApplication::setActiveWindow(designer);designer->activateWindow();title->setFocus();QTest::keyClick(title,Qt::Key_S,Qt::ControlModifier);QApplication::processEvents();
         const auto revision=findNativeDocument(db,"form",name);assert(revision);
         const auto body=QJsonDocument::fromJson(revision->definition.toUtf8()).object();
         const auto rules=body.value("conditional_formats").toObject().value("amount").toArray();
         assert(rules.size()==1&&rules[0].toObject().value("expression1").toString()=="20"&&rules[0].toObject().value("font_bold").toBool());
+        const auto focusRule=body.value("conditional_formats").toObject().value("id").toArray().at(0).toObject();assert(focusRule.value("type").toInt()==2&&focusRule.value("font_italic").toBool()&&!focusRule.contains("expression1"));
         designer->reject();
     });action(window,"+ Formular")->trigger();
     const auto stored=loadNativeStoredForm(db,name);assert(stored);AccessFormPreview preview(stored->name,stored->layout,stored->code,db);
-    auto* amount=preview.findChild<QLineEdit*>("access-control-amount");assert(amount&&amount->text()=="10"&&amount->font().bold()&&preview.close());
+    auto* amount=preview.findChild<QLineEdit*>("access-control-amount");auto* id=preview.findChild<QLineEdit*>("access-control-id");assert(amount&&id&&amount->text()=="10"&&amount->font().bold());
+    preview.show();QApplication::setActiveWindow(&preview);preview.activateWindow();amount->setFocus();QApplication::processEvents();assert(!id->font().italic());id->setFocus();QApplication::processEvents();assert(id->font().italic());amount->setFocus();QApplication::processEvents();assert(!id->font().italic()&&preview.close());
     assert(window.deleteDatabaseObject(2,name).value("error").toInt()==0);
     assert(q.exec("DROP TABLE conditional_design_gui"));
 }

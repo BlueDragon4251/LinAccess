@@ -319,3 +319,16 @@ are validated again before saving; unsupported expressions or targets are
 not silently translated into a different rule. Imported Access metadata is
 not modified. Focus and enabled/disabled-condition behavior, other control
 types and unsupported views remain outside this authoring scope.
+
+### Focus conditions
+
+Access 2003 documents a field-has-focus condition and first-true ordering
+in its conditional formatting help, and lists acFieldHasFocus in the
+[Access 2003 FormatCondition Type reference](https://learn.microsoft.com/en-us/previous-versions/office/developer/office-2003/aa173461(v=office.11)).
+Native single-form textboxes now accept that condition with no operands,
+including VBA Add/Modify and the saved-rule design. The renderer listens to
+actual Qt focus transitions, not a cursor guess or a recalculated value;
+losing focus restores the next matching rule or the base appearance.
+No physical record writes or extra VBA executions are performed by the
+style pass. Unsupported imported focus evidence, report focus conditions,
+and focus-rule operand property reads remain guarded.
