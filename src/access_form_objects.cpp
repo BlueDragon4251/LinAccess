@@ -2406,6 +2406,7 @@ class PreviewFormObject final : public linaccess::VbaObject, private PreviewObje
 public:
     explicit PreviewFormObject(AccessFormPreview& preview) : PreviewObjectBase(preview),report_(preview.layout_.kind==linaccess::AccessDocumentKind::Report) {}
     std::optional<linaccess::VbaArgumentSignature> argumentSignature(std::string_view name) const override {
+        if(!report_ && text(name).compare("Move",Qt::CaseInsensitive)==0) return linaccess::VbaArgumentSignature{{"Left","Top","Width","Height"},1};
         if(report_ && text(name).compare("GroupLevel",Qt::CaseInsensitive)==0) return linaccess::VbaArgumentSignature{{"Index"},1};
         auto& preview=checked();const auto aliases=linaccess::projectVbaEnumAliases(preview.db_);return linaccess::nativeVbaPropertySignature(preview.vba_.toUtf8().toStdString(),name,linaccess::VbaPropertyAccess::Get,true,&aliases);
     }
@@ -2480,6 +2481,41 @@ public:
     }
     linaccess::VbaValue member(std::string_view name,const std::vector<linaccess::VbaValue>& args) override {
         auto& preview = checked(); const auto key = text(name).toCaseFolded();
+        if(key=="move") {
+            // Access 2003 Form.Move is object-specific; only trailing
+            // optional arguments can be omitted. Never move an active peer.
+            const auto twips=linaccess::nativeMacroMoveSizeArguments(args);
+            bool omitted=false;
+            for(const auto& value:twips) {
+                if(!value) omitted=true;
+                else if(omitted) throw linaccess::VbaRuntimeError(450,"Move requires preceding arguments");
+            }
+            auto* project=normalWindowProject(preview);
+            if(preview.property("la_form_datasheet_active").toBool()||QApplication::activeModalWidget())
+                throw linaccess::VbaRuntimeError(3251,"Move requires an ordinary form view without a modal window");
+            const auto before=preview.frameGeometry();
+            const auto margins=preview.windowHandle()->frameMargins();
+            if(margins.left()<0||margins.top()<0||margins.right()<0||margins.bottom()<0
+                ||preview.geometry().marginsAdded(margins)!=before)
+                throw linaccess::VbaRuntimeError(3251,"Move requires verified frame dimensions");
+            const auto origin=project->frameGeometry().topLeft();
+            const auto pixels=[](int value){return qRound(value/15.0);};
+            const QRect requested(origin.x()+pixels(*twips[0]),twips[1]?origin.y()+pixels(*twips[1]):before.y(),
+                twips[2]?pixels(*twips[2]):before.width(),twips[3]?pixels(*twips[3]):before.height());
+            const auto target=requested.marginsRemoved(margins);
+            if(target.width()<qMax(1,preview.minimumWidth())||target.height()<qMax(1,preview.minimumHeight())
+                ||target.width()>preview.maximumWidth()||target.height()>preview.maximumHeight())
+                throw linaccess::VbaRuntimeError(5,"Move dimensions are outside the window constraints");
+            static thread_local bool moving=false;
+            if(moving) throw linaccess::VbaRuntimeError(2046,"Move is unavailable during a window geometry change");
+            const QScopedValueRollback<bool> movingGuard(moving,true);
+            enterNativeUiExecution();const auto leave=qScopeGuard([]{leaveNativeUiExecution();});
+            preview.setGeometry(target);
+            auto& current=checked();
+            if(!current.isVisible()||current.frameGeometry()!=requested)
+                throw linaccess::VbaRuntimeError(2046,"The form did not accept the requested window geometry");
+            return {};
+        }
         if(!report_&&key=="activecontrol") {
             if(!args.empty())throw linaccess::VbaRuntimeError(450,"ActiveControl takes no arguments");
             auto* focus=QApplication::focusWidget();
@@ -2556,13 +2592,7 @@ public:
         if(key=="windowleft"||key=="windowtop"||key=="windowwidth"||key=="windowheight") {
             // Access 2003 Window* describes the live window, not the saved
             // form layout. Limit this to mapped normal top-level project forms.
-            const auto* project=qobject_cast<QMainWindow*>(preview.parentWidget());
-            if(report_||!project||!project->isVisible()||!preview.isWindow()||!preview.isVisible()
-                ||preview.isPopupDocument()||preview.isModal()||preview.isMinimized()||preview.isMaximized()
-                ||preview.isFullScreen()||preview.windowType()==Qt::Tool||preview.windowType()==Qt::Popup
-                ||!preview.windowHandle()||!preview.windowHandle()->isExposed()
-                ||QGuiApplication::platformName().startsWith("wayland"))
-                throw linaccess::VbaRuntimeError(3251,"Window geometry requires a mapped normal project form");
+            const auto* project=normalWindowProject(preview);
             const auto frame=preview.frameGeometry();
             const auto projectFrame=project->frameGeometry();
             const qint64 pixels=key=="windowleft" ? qint64(frame.x())-projectFrame.x() :
@@ -2745,7 +2775,7 @@ public:
     }
     linaccess::VbaValue objectMember(std::string_view name,const std::vector<linaccess::VbaValue>& args) override {
         const auto key=text(name).toCaseFolded();
-        if (!args.empty() || key=="grouplevel" || (report_ && key=="dategrouping") || key=="page" || key=="pages" || key=="name" || key=="caption" || key=="visible" || key=="tag" || key=="dataentry" || key=="allowadditions" || key=="allowdeletions" || key=="allowedits" || key=="allowfilters" || nativeRectanglePropertyName(key) || key=="recordsource" || key=="recordsettype" || key=="recordset" || key=="recordsetclone" || key=="bookmark" || key=="currentrecord" || key=="openargs" || key=="modal" || key=="popup" || key=="dirty" || key=="newrecord" || key=="controls" || key=="requery" || key=="refresh" || key=="recalc" || key=="repaint" || key=="undo" || key=="onundo" || key=="onerror" || key=="ondblclick" || key=="keypreview" || key=="timerinterval" || key=="cycle" || key=="rowheight" || key=="currentview" || key=="defaultview" || key=="viewsallowed" || key=="windowleft" || key=="windowtop" || key=="windowwidth" || key=="windowheight" || key=="autocenter" || key=="autoresize" || key=="controlbox" || key=="closebutton" || key=="minmaxbuttons" || key=="borderstyle" || key=="navigationbuttons" || key=="recordselectors" || key=="scrollbars" || key=="setfocus" || (!report_&&key=="activecontrol") || key=="filter" || key=="filteron" || key=="orderby" || key=="orderbyon")
+        if (!args.empty() || key=="grouplevel" || (report_ && key=="dategrouping") || key=="page" || key=="pages" || key=="name" || key=="caption" || key=="visible" || key=="tag" || key=="dataentry" || key=="allowadditions" || key=="allowdeletions" || key=="allowedits" || key=="allowfilters" || nativeRectanglePropertyName(key) || key=="recordsource" || key=="recordsettype" || key=="recordset" || key=="recordsetclone" || key=="bookmark" || key=="currentrecord" || key=="openargs" || key=="modal" || key=="popup" || key=="dirty" || key=="newrecord" || key=="controls" || key=="requery" || key=="refresh" || key=="recalc" || key=="repaint" || key=="undo" || key=="onundo" || key=="onerror" || key=="ondblclick" || key=="keypreview" || key=="timerinterval" || key=="cycle" || key=="rowheight" || key=="currentview" || key=="defaultview" || key=="viewsallowed" || key=="windowleft" || key=="windowtop" || key=="windowwidth" || key=="windowheight" || key=="autocenter" || key=="autoresize" || key=="controlbox" || key=="closebutton" || key=="minmaxbuttons" || key=="borderstyle" || key=="navigationbuttons" || key=="recordselectors" || key=="scrollbars" || key=="move" || key=="setfocus" || (!report_&&key=="activecontrol") || key=="filter" || key=="filteron" || key=="orderby" || key=="orderbyon")
             return member(name,args);
         if (auto value=checked().getModuleMember(name,true)) return *value;
         return objectItem(bytes(checked().controlMemberName(text(name))));
@@ -3009,6 +3039,16 @@ public:
         objectItem(bytes(preview.controlMemberName(text(name)))).object->assign("Value",value);
     }
 private:
+    QMainWindow* normalWindowProject(AccessFormPreview& preview) const {
+        auto* project=qobject_cast<QMainWindow*>(preview.parentWidget());
+        if(report_||!project||!project->isVisible()||!preview.isWindow()||!preview.isVisible()
+            ||preview.isPopupDocument()||preview.isModal()||preview.isMinimized()||preview.isMaximized()
+            ||preview.isFullScreen()||preview.windowType()==Qt::Tool||preview.windowType()==Qt::Popup
+            ||!preview.windowHandle()||!preview.windowHandle()->isExposed()
+            ||QGuiApplication::platformName().startsWith("wayland"))
+            throw linaccess::VbaRuntimeError(3251,"Window geometry requires a mapped normal project form");
+        return project;
+    }
     bool report_{};
 };
 class PreviewFormsObject final : public linaccess::VbaObject, private PreviewObjectBase {

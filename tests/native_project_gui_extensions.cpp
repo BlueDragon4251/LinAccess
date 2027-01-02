@@ -892,6 +892,9 @@ End Function
 Function ReadWindowLeft() As Integer
 ReadWindowLeft = WindowLeft
 End Function
+Sub MoveByObject()
+Me.Move Height:=6450, Width:=7950, Left:=390, Top:=540
+End Sub
 Sub RefuseGeometryAssignment()
 Me.WindowWidth = 15
 End Sub
@@ -940,6 +943,21 @@ End Sub
     assert(refusedAssignment.status==linaccess::VbaExecutionStatus::Error&&refusedAssignment.errorNumber==383);
     const auto readHeight=linaccess::executeVbaProcedure("Function ReadHeight() As Integer\nReadHeight=Forms(\"NativeMoveSizeForm\").WindowHeight\nEnd Function","ReadHeight",host);
     assert(readHeight.status==linaccess::VbaExecutionStatus::Completed&&readHeight.typedReturnValue&&readHeight.typedReturnValue->number==windowFrame.height()*15);
+    const auto moveByObject=form.executeProcedure("MoveByObject",resizeArgs);
+    assert(moveByObject.status==linaccess::VbaExecutionStatus::Completed);
+    const QRect movedFrame(projectFrame.topLeft()+QPoint(26,36),QSize(530,430));
+    assert(form.frameGeometry()==movedFrame);
+    assert(formObject->member("WindowLeft",{}).number==390&&formObject->member("WindowHeight",{}).number==6450);
+    const auto moveFromStandard=linaccess::executeVbaProcedure("Sub MoveFromStandard()\nForms(\"NativeMoveSizeForm\").Move 450\nEnd Sub","MoveFromStandard",host);
+    assert(moveFromStandard.status==linaccess::VbaExecutionStatus::Completed);
+    const QRect leftOnly(projectFrame.topLeft()+QPoint(30,36),QSize(530,430));
+    assert(form.frameGeometry()==leftOnly&&window.geometry()==projectGeometry);
+    assert(errorFrom([&]{formObject->member("Move",{});})==450);
+    assert(errorFrom([&]{formObject->member("Move",{VbaValue::missing(),VbaValue::integer(15)});})==450);
+    assert(errorFrom([&]{formObject->member("Move",{VbaValue::integer(15),VbaValue::missing(),VbaValue::integer(3000)});})==450);
+    assert(errorFrom([&]{formObject->member("Move",{VbaValue::integer(15),VbaValue::integer(15),VbaValue::integer(0)});})==5);
+    assert(form.frameGeometry()==leftOnly);
+    run(commands,"ResizeProjectForm");run(formCommands,"ResizeFormHeight");
     assert(form.geometry()==expected);
     form.setMinimumWidth(90);
     assert(errorFrom([&] {run(formCommands,"ResizeFormTooSmall");})==5 && form.geometry()==expected);
@@ -956,6 +974,7 @@ End Sub
     assert(errorFrom([&] {formCommands->member("MoveSize",{VbaValue::integer(210)});})==2046);
     assert(form.isMaximized() && form.geometry()==maximized);
     assert(errorFrom([&] {formObject->member("WindowWidth",{});})==3251);
+    assert(errorFrom([&] {formObject->member("Move",{VbaValue::integer(15)});})==3251);
     form.showNormal();
     formObject->member("Undo",{});
     assert(form.close());
@@ -977,6 +996,8 @@ End Sub
     const QRect popupFrame(14,26,500,350);
     assert(popup.frameGeometry()==popupFrame);
     assert(errorFrom([&] {makePreviewFormObject(popup)->member("WindowLeft",{});})==3251);
+    assert(errorFrom([&] {makePreviewFormObject(popup)->member("Move",{VbaValue::integer(15)});})==3251);
+    assert(popup.frameGeometry()==popupFrame);
     auto popupCommands=makePreviewApplicationObject(popup)->member("DoCmd",{}).object;
     run(popupCommands,"ResizeFormHeight");
     assert(popup.frameGeometry()==QRect(14,26,500,400));
