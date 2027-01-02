@@ -4281,6 +4281,48 @@ void testNativeQueryRepeatedFieldsReverse(MainWindow& window,QSqlDatabase db) {
     assert(window.deleteDatabaseObject(1,name).value("error").toInt()==0);assert(sql.exec("DROP TABLE reverse_repeat"));
 }
 
+void testNativeGroupedPhysicalExpressionReverse(MainWindow& window,QSqlDatabase db) {
+    using namespace linaccess;
+    QSqlQuery sql(db);assert(sql.exec("CREATE TABLE reverse_group_expr(tax INTEGER4,amount INTEGER4,hidden INTEGER4)"));
+    assert(sql.exec("INSERT INTO reverse_group_expr VALUES(0,7,3),(1,11,4),(1,22,5),(2,24,6),(NULL,99,7)"));sql.finish();
+    const QString name="Native grouped physical expression";
+    const QString original="SELECT tax,amount AS GrossVal,IIf([tax]=1,[GrossVal]/(1+([tax]/10)),0) AS Net10,0 AS Tax0,IIf([tax]=1,[Net10]*([tax]/10),0) AS Tax10 FROM reverse_group_expr GROUP BY tax,amount ORDER BY tax,amount;";
+    const auto recovered=nativeQueryDesignFromSql(db,original);assert(recovered);
+    const auto fields=recovered->state.value("fields").toArray();assert(fields.size()==5&&fields[2].toObject().value("total").toString()=="Expression"&&fields[3].toObject().value("total").toString()=="Expression"&&fields[4].toObject().value("total").toString()=="Expression");
+    const auto before=executeAccessQueryPlan(db,compileAccessQuery(original),{}),after=executeAccessQueryPlan(db,compileAccessQuery(recovered->sql),{});
+    assert(before.columns==after.columns&&before.columnTypes==after.columnTypes&&before.rows==after.rows&&after.rows.size()==5);
+    int matched=0;for(const auto& row:after.rows){if(!row[0].isNull()&&row[0].toInt()==1){const double gross=row[1].toDouble();assert((gross==11||gross==22)&&qAbs(row[2].toDouble()-gross/1.1)<0.00001&&qAbs(row[4].toDouble()-gross/11)<0.00001);++matched;}}assert(matched==2);
+    // No implicit ungrouped reference, alias forward-reference, collision
+    // or live object is accepted by the enhanced expression rule.
+    for(const auto* unsupported:{
+        "SELECT tax,amount AS GrossVal,IIf([hidden]=1,[GrossVal],0) AS bad FROM reverse_group_expr GROUP BY tax,amount",
+        "SELECT tax,IIf([tax]=1,[GrossVal],0) AS bad,amount AS GrossVal FROM reverse_group_expr GROUP BY tax,amount",
+        "SELECT hidden AS tax,IIf([tax]=1,1,0) AS bad FROM reverse_group_expr GROUP BY tax,hidden",
+        "SELECT tax,amount AS GrossVal,IIf(Forms!Foo!Bar=1,[GrossVal],0) AS bad FROM reverse_group_expr GROUP BY tax,amount",
+        "SELECT tax,Sum(amount) AS GrossVal,IIf([tax]=1,[GrossVal],0) AS bad FROM reverse_group_expr GROUP BY tax"
+    })assert(!nativeQueryDesignFromSql(db,unsupported));
+    QTimer::singleShot(0,&window,[&]{
+        auto* editor=qobject_cast<QDialog*>(QApplication::activeModalWidget());assert(editor&&editor->objectName()=="native-query-designer");
+        editor->findChild<QLineEdit*>("native-query-name")->setText(name);auto* source=editor->findChild<QPlainTextEdit*>("native-query-sql");source->setPlainText(original);
+        const auto open=[&](bool modify){
+            QTimer::singleShot(0,editor,[&,modify]{
+                auto* dialog=qobject_cast<QDialog*>(QApplication::activeModalWidget());assert(dialog&&dialog->objectName()=="native-query-builder");
+                auto* grid=dialog->findChild<QTableWidget*>("native-query-builder-fields");assert(grid&&grid->rowCount()==6);
+                assert(grid->item(2,1)->data(Qt::UserRole+1).toString()=="Expression"&&grid->item(3,1)->text()=="0");
+                if(modify)grid->item(3,1)->setText("5");
+                auto* apply=dialog->findChild<QPushButton*>("native-query-builder-apply");assert(apply&&apply->isEnabled());apply->click();
+            });editor->findChild<QPushButton*>("native-query-design")->click();
+        };
+        open(false);assert(source->toPlainText()==original);open(true);assert(source->toPlainText()!=original);
+        auto changed=executeAccessQueryPlan(db,compileAccessQuery(source->toPlainText()),{});assert(changed.rows.size()==5);
+        for(const auto& row:changed.rows)assert(row[3].toInt()==5);
+        editor->findChild<QPushButton*>("native-query-run")->click();auto* grid=editor->findChild<QTableView*>();assert(grid&&grid->model()->rowCount()==5&&grid->model()->index(0,3).data().toInt()==5);
+        editor->findChild<QPushButton*>("native-query-save")->click();
+    });action(window,"+ Abfrage")->trigger();
+    const auto revision=findNativeDocument(db,"query",name);assert(revision&&QJsonDocument::fromJson(revision->definition.toUtf8()).object().value("visual_query").toObject().value("design").toObject().value("fields").toArray()[3].toObject().value("expression").toString()=="5");
+    assert(window.deleteDatabaseObject(1,name).value("error").toInt()==0);assert(sql.exec("DROP TABLE reverse_group_expr"));
+}
+
 void testNativeProjectGuiExtensions(MainWindow& window,QSqlDatabase db,const std::function<void(const char*)>& phase) {
     testNativeFocusedRequery(window,db);
     testNativeDataFieldFocus(window,db);
@@ -4309,6 +4351,7 @@ void testNativeProjectGuiExtensions(MainWindow& window,QSqlDatabase db,const std
     testNativeQueryNestedRightReverse(window,db);phase("native nested right orientation reverse");
     testNativeQueryDirectFormValuesReverse(window,db);phase("native direct form control SQL reverse");
     testNativeQueryRepeatedFieldsReverse(window,db);phase("native repeated physical field reverse");
+    testNativeGroupedPhysicalExpressionReverse(window,db);phase("native grouped physical expression reverse");
     testNativePhysicalDefaultKeys(window,db);
     testNativeActivePhysicalDefaultKeys(window,db);
     testNativeJoinedQueryDatasheet(window,db);phase("native joined query editable datasheet");

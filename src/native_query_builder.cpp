@@ -73,20 +73,32 @@ public:using QStyledItemDelegate::QStyledItemDelegate;
         return editor;
     }
 };
-// Bounded Access total Expression: a calculation over already projected
-// aliases, not an unproven ungrouped physical field or live object.
-bool aliasOnlyScalar(const QString& expression,const QSet<QString>& previousAliases){
-    static const QRegularExpression lex(R"alias(\G(?:\s+|(\[(?:[^\]]|\]\])+\])|'(?:[^']|'')*'|"(?:[^"]|"")*"|[+-]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][+-]?[0-9]+)?|[()+*/^&-]|\\))alias");
-    qsizetype at=0;bool sawAlias=false;
+// Allow only deterministic scalar expressions over already projected
+// unique aliases or provably grouped, unambiguous physical fields. Never
+// reinterpret an ungrouped source or a colliding output alias.
+QSet<QString> independentlyGroupedNames(const QMap<QString,QStringList>& schemas,const QSet<QString>& groupKeys,const QSet<QString>& projectedAliases){
+    QMap<QString,int> occurrences;QSet<QString> candidates;
+    for(auto source=schemas.cbegin();source!=schemas.cend();++source)for(const auto& field:source.value()){
+        const auto name=field.toCaseFolded();++occurrences[name];
+        if(groupKeys.contains(source.key().toCaseFolded()+QChar(0)+name))candidates.insert(name);
+    }
+    for(auto it=candidates.begin();it!=candidates.end();){if(occurrences.value(*it)!=1||projectedAliases.contains(*it))it=candidates.erase(it);else ++it;}
+    return candidates;
+}
+bool groupedScalar(const QString& expression,const QSet<QString>& previousAliases,const QSet<QString>& groupedNames){
+    // The full scalar validator is applied separately; this token pass
+    // enforces reference provenance, not another expression evaluator.
+    static const QRegularExpression lex(R"alias(\G(?:\s+|(\[(?:[^\]]|\]\])+\])|'(?:[^']|'')*'|"(?:[^"]|"")*"|[+-]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][+-]?[0-9]+)?|IIf(?=\s*\()|[(),+*/^&<>=-]|\\))alias",QRegularExpression::CaseInsensitiveOption);
+    qsizetype at=0;
     while(at<expression.size()){
         const auto token=lex.match(expression,at);if(!token.hasMatch()||token.capturedStart()!=at||token.capturedEnd()<=at)return false;
         at=token.capturedEnd();
         if(!token.captured(1).isEmpty()){
-            const auto alias=token.captured(1).mid(1,token.captured(1).size()-2).replace("]]","]").toCaseFolded();
-            if(!previousAliases.contains(alias))return false;sawAlias=true;
+            const auto name=token.captured(1).mid(1,token.captured(1).size()-2).replace("]]","]").toCaseFolded();
+            if(!previousAliases.contains(name)&&!groupedNames.contains(name))return false;
         }
     }
-    return sawAlias;
+    return !expression.trimmed().isEmpty();
 }
 QString designSql(QSqlDatabase db,const QJsonObject& design) {
     const auto top=design.value("top").toInt();if(design.contains("top") && (!design.value("top").isDouble() || design.value("top").toDouble()!=top || top<0))throw VbaRuntimeError(5,"TOP benötigt eine nichtnegative ganze Zahl;0 bedeutet alle Datensätze.");
@@ -99,6 +111,13 @@ QString designSql(QSqlDatabase db,const QJsonObject& design) {
     const auto count=design.value("groups").toInt(1);if(count<1 || count>8)throw VbaRuntimeError(3251,"Abfrageentwurf unterstützt1..8 Kriteriengruppen.");
     const bool activeWildcard=std::any_of(rows.cbegin(),rows.cend(),[](const auto& value){const auto row=value.toObject();return row.contains("wildcard")&&row.value("visible").toBool();});
     QStringList projection,sort,grouping;QVector<QStringList> predicates(count),having(count);const bool totals=design.value("totals").toBool();QSet<QString> used,labels,previousAliases,physicalNames;for(const auto& names:sources.fields)for(const auto& name:names)physicalNames.insert(name.toCaseFolded());bool wildcardSeen=false,wildcardOutput=false;
+    QSet<QString> groupedPhysical,projectedAliases;
+    for(const auto& value:rows){
+        const auto row=value.toObject();const auto source=row.value("table").toString(table),name=row.value("name").toString();
+        if(totals&&!row.contains("expression")&&!row.contains("wildcard")&&row.value("total").toString("Group By")=="Group By"&&sources.fields.value(source).contains(name))groupedPhysical.insert(source.toCaseFolded()+QChar(0)+name.toCaseFolded());
+        const auto alias=row.value("alias").toString().trimmed().toCaseFolded();if(row.value("visible").toBool()&&!alias.isEmpty())projectedAliases.insert(alias);
+    }
+    const auto groupedNames=independentlyGroupedNames(sources.fields,groupedPhysical,projectedAliases);
     const bool distinct=design.value("distinct").toBool();
     if(design.contains("distinctRow")&&!design.value("distinctRow").isBool())throw VbaRuntimeError(5,"Ungültige DISTINCTROW-Eigenschaft.");const bool distinctRow=design.value("distinctRow").toBool();if(distinctRow&&(distinct||((top>0||totals)&&!design.value("joins").toArray().isEmpty())||design.value("action").toObject().value("type").toString("select")!="select"))throw VbaRuntimeError(3251,"DISTINCTROW mit TOP oder Gruppierung ist hier nur bei einer Auswahlquelle verfügbar.");
     static const QRegularExpression operatorPrefix("^(?:[=<>]|(?:Not\\s+)?Like\\b|Is\\s+(?:Not\\s+)?Null\\b|Between\\b|(?:Not\\s+)?In\\s*\\()",QRegularExpression::CaseInsensitiveOption);
@@ -127,7 +146,7 @@ QString designSql(QSqlDatabase db,const QJsonObject& design) {
         if(where && (visible || row.value("sort").toInt()!=0))throw VbaRuntimeError(5,"Where-Felder müssen ausgeblendet und unsortiert sein.");
         if(expressionTotal){
             if(!totals||!calculated||!visible||row.value("sort").toInt()!=0||!row.value("criteria").toString().isEmpty()||
-               !aliasOnlyScalar(row.value("expression").toString(),previousAliases))throw VbaRuntimeError(3251,"Expression benötigt hier eine Berechnung aus zuvor ausgegebenen eindeutigen Aliasnamen.");
+               !groupedScalar(row.value("expression").toString(),previousAliases,groupedNames))throw VbaRuntimeError(3251,"Expression benötigt hier Literale, eindeutige gruppierte Felder oder zuvor ausgegebene Aliasnamen.");
             for(const auto& criterion:row.value("or_criteria").toArray())if(!criterion.toString().isEmpty())throw VbaRuntimeError(3251,"Expression unterstützt hier keine eigenen Kriterien.");
         }
         if(totals && total=="Group By")grouping.append(reference);
@@ -663,11 +682,14 @@ std::optional<NativeQueryDesign> reverseSelection(QSqlDatabase database,const QS
         }
         if(totals){
             QSet<QString> previousAliases,physicalNames;
+            QSet<QString> projectedAliases;
             for(const auto& names:schemas)for(const auto& name:names)physicalNames.insert(name.toCaseFolded());
+            for(const auto& row:output){const auto alias=row.value("alias").toString().toCaseFolded();if(!alias.isEmpty())projectedAliases.insert(alias);}
+            const auto groupedNames=independentlyGroupedNames(schemas,groupKeys,projectedAliases);
             for(int i=0;i<output.size();++i){
                 auto& row=output[i];const auto scalar=row.value("expression").toString();
                 if(!scalar.isEmpty()&&row.value("total").toString()=="Group By"&&!groupKeys.contains(SimpleQueryReverse::scalarKey(scalar))){
-                    if(!aliasOnlyScalar(scalar,previousAliases))throw ReverseReject{};
+                    if(!groupedScalar(scalar,previousAliases,groupedNames))throw ReverseReject{};
                     calculatedIndices.remove(modeKey(scalar,"Group By"));calculatedIndices.insert(modeKey(scalar,"Expression"),i);row.insert("total","Expression");
                 }
                 const auto alias=row.value("alias").toString().toCaseFolded();

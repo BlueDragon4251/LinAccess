@@ -967,6 +967,15 @@ void testOriginalReceiptSearch(const QDir& directory,const QJsonArray& objects,Q
     const auto a4Key=a4Rows.columns.indexOf("ReNr"),a4Amount=a4Rows.columns.indexOf("ArtSumme"),a4Booking=a4Rows.columns.indexOf("BuTyp");
     std::cerr<<"Original A4 query: independently expected="<<expectedA4Rows<<", actual="<<a4Rows.rows.size()<<"\n";
     assert(a4Key>=0&&a4Amount>=0&&a4Booking>=0&&a4Rows.rows.size()==expectedA4Rows);
+    if(recovered){
+        const auto visual=linaccess::nativeQueryDesignFromSql(db,linaccess::decodeVbaSource(readArtifact("query","qryReAuswahl")));
+        assert(visual);
+        const auto rebuilt=linaccess::executeAccessQueryPlan(db,linaccess::compileAccessQuery(visual->sql),{});
+        assert(a4Rows.columns==rebuilt.columns&&a4Rows.columnTypes==rebuilt.columnTypes&&rebuilt.rows.size()==expectedA4Rows);
+        const auto digest=[](const auto& rows){QList<QByteArray> values;for(const auto& row:rows){QByteArray bytes;QDataStream stream(&bytes,QIODevice::WriteOnly);stream<<row;assert(stream.status()==QDataStream::Ok);values.append(QCryptographicHash::hash(bytes,QCryptographicHash::Sha256));}std::sort(values.begin(),values.end());return values;};
+        assert(digest(a4Rows.rows)==digest(rebuilt.rows));
+        std::cout<<"Original selected A4 query recovered: "<<expectedA4Rows<<" exact typed rows matched\n";
+    }
     long long actualA4Total=0;assert(a4Rows.columnTypes.value(a4Amount)=="CURRENCY_TICKS");
     for(const auto& row:a4Rows.rows){assert(row.value(a4Key).toString()==a4Invoice);actualA4Total+=row.value(a4Amount).toLongLong();}
     QSqlQuery a4Total(db);assert(a4Total.prepare("SELECT sum(amount) FROM (SELECT d.Summe AS amount"+a4Join+" WHERE h.ReNr=?"+a4Groups+")"));
@@ -1852,6 +1861,18 @@ void verifyOriginalDirectFormParameter(QSqlDatabase db,AccessFormPreview* liveFo
         QMap<QStringList,int> parentRows,childRows;
         for(const auto& pair:std::array<std::pair<std::shared_ptr<VbaObject>,std::shared_ptr<VbaObject>>,2>{{{op,opParam},{opChild,opChildParam}}}) {
             supply(pair.second,"OPEANTmp",value);
+            if(liveForm&&pair.first==op){
+                // The original computed name/address groups are functions
+                // of their explicitly grouped physical inputs. Count the
+                // entire physical grouping independently before comparing
+                // the visual reconstruction under the genuine live input.
+                QSqlQuery count(db);
+                const QString groups=" GROUP BY o.OP_ID,o.OPgenEAN,o.PersonalNr,o.Datum,o.Adressen_ID,a.Anrede,a.Titel,a.StraßeNr,a.Land,o.BuTyp,b.Art,o.ReNr,d.ArtikelNr,d.Bezeichnung,d.Preis,d.Menge,d.Summe,o.Summe,o.offen,t.STGNr,a.Vorname,a.NachName,a.PLZ,a.Ort,p.Vorname,p.Nachname";
+                assert(count.prepare("SELECT count(*) FROM (SELECT 1"+joins+" WHERE o.offen=-1 AND o.OPgenEAN=:v"+groups+")"));
+                count.bindValue(":v",value);assert(count.exec()&&count.next());const auto expected=count.value(0).toInt();count.finish();assert(expected>0);
+                compareRecoveredLive(opSql,expected);
+                std::cout<<"Original open-item query recovered: "<<expected<<" exact typed rows matched\n";
+            }
             auto rs=pair.first->member("OpenRecordset",{VbaValue::integer(4)}).object;
             auto& destination=pair.first==op?parentRows:childRows;
             if(pair.first==opChild) {

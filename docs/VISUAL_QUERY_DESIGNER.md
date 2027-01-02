@@ -786,3 +786,37 @@ independently counted row, with identical projected names, column types and
 typed row digest. The existing original A4/BON report checks still explicitly
 refuse output at the missing original lookup source; this is not a printing
 or daily-close success. No physical printer or original MDB was changed.
+
+## Grouped-field expressions and conditional calculations
+
+Expression-mode output now also admits literal constants and IIf calculations
+over a uniquely resolvable physical field explicitly present in GROUP BY,
+plus earlier noncolliding projected aliases. This is a conservative reference
+provenance check in addition to the existing deterministic scalar validator.
+A physical name appearing in multiple sources, aliases shadowing physical
+fields, forward aliases, ungrouped fields, live object accesses and arbitrary
+new functions remain outside this path. An aggregate alias that the native
+runtime cannot evaluate is still refused, not silently replaced or mistaken
+for a grouped physical field.
+
+The actual design and execution test uses typed INTEGER4 source columns,
+grouped amount and tax class, dependent tax expressions, and a literal column.
+The expected fractional results are verified independently for tax class 1;
+Null and nonmatching tax classes are included in exact original/reconstructed
+comparisons. The dialog edits and saves the literal column.
+The separate pinned original Kassa differential now recovers 77 of 98
+artifacts, with 69 exact typed row multiset matches (222,179 rows), eight
+matching missing-context errors and zero mismatches. The additional queries
+are qryOPEAN and qryReAuswahl. The cold reimported original receipt test
+selects an actual A4 invoice and compares all reconstructed query columns,
+types and the nonempty typed row multiset; its independent original grouping
+count is one. The preexisting BON check also passes. Original printing still
+refuses the missing lookup source.
+
+The original open-item form input is also verified against two actual
+OPgenEAN selections, not a synthetic parameter: qryOPEAN returns 17 and
+6 rows respectively. An independent physical grouping of the six joined
+source tables confirms the expected counts, and the original/reconstructed
+typed row multisets agree. The original source data and query definitions
+remain unchanged. This validates the open-item selection query, not the
+subsequent settlement or invoice printing workflow.
