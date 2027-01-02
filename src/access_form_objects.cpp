@@ -2553,6 +2553,26 @@ public:
             if (pages<=0) throw linaccess::VbaRuntimeError(3251,"Page properties require paginated output");
             return key=="page" ? linaccess::VbaValue::longInteger(page) : linaccess::VbaValue::integer(pages);
         }
+        if(key=="windowleft"||key=="windowtop"||key=="windowwidth"||key=="windowheight") {
+            // Access 2003 Window* describes the live window, not the saved
+            // form layout. Limit this to mapped normal top-level project forms.
+            const auto* project=qobject_cast<QMainWindow*>(preview.parentWidget());
+            if(report_||!project||!project->isVisible()||!preview.isWindow()||!preview.isVisible()
+                ||preview.isPopupDocument()||preview.isModal()||preview.isMinimized()||preview.isMaximized()
+                ||preview.isFullScreen()||preview.windowType()==Qt::Tool||preview.windowType()==Qt::Popup
+                ||!preview.windowHandle()||!preview.windowHandle()->isExposed()
+                ||QGuiApplication::platformName().startsWith("wayland"))
+                throw linaccess::VbaRuntimeError(3251,"Window geometry requires a mapped normal project form");
+            const auto frame=preview.frameGeometry();
+            const auto projectFrame=project->frameGeometry();
+            const qint64 pixels=key=="windowleft" ? qint64(frame.x())-projectFrame.x() :
+                key=="windowtop" ? qint64(frame.y())-projectFrame.y() :
+                key=="windowwidth" ? frame.width() : frame.height();
+            const auto twips=pixels*15;
+            if(twips<std::numeric_limits<std::int16_t>::min()||twips>std::numeric_limits<std::int16_t>::max())
+                throw linaccess::VbaRuntimeError(6,"Window geometry Integer overflow");
+            return linaccess::VbaValue::integer(static_cast<std::int16_t>(twips));
+        }
         if (key == "name") return linaccess::VbaValue::string(bytes(preview.formName_));
         if (key == "tag") return linaccess::VbaValue::string(bytes(preview.property("la_access_tag").toString()));
         if(key=="ondblclick"){
@@ -2725,7 +2745,7 @@ public:
     }
     linaccess::VbaValue objectMember(std::string_view name,const std::vector<linaccess::VbaValue>& args) override {
         const auto key=text(name).toCaseFolded();
-        if (!args.empty() || key=="grouplevel" || (report_ && key=="dategrouping") || key=="page" || key=="pages" || key=="name" || key=="caption" || key=="visible" || key=="tag" || key=="dataentry" || key=="allowadditions" || key=="allowdeletions" || key=="allowedits" || key=="allowfilters" || nativeRectanglePropertyName(key) || key=="recordsource" || key=="recordsettype" || key=="recordset" || key=="recordsetclone" || key=="bookmark" || key=="currentrecord" || key=="openargs" || key=="modal" || key=="popup" || key=="dirty" || key=="newrecord" || key=="controls" || key=="requery" || key=="refresh" || key=="recalc" || key=="repaint" || key=="undo" || key=="onundo" || key=="onerror" || key=="ondblclick" || key=="keypreview" || key=="timerinterval" || key=="cycle" || key=="rowheight" || key=="currentview" || key=="defaultview" || key=="viewsallowed" || key=="autocenter" || key=="autoresize" || key=="controlbox" || key=="closebutton" || key=="minmaxbuttons" || key=="borderstyle" || key=="navigationbuttons" || key=="recordselectors" || key=="scrollbars" || key=="setfocus" || (!report_&&key=="activecontrol") || key=="filter" || key=="filteron" || key=="orderby" || key=="orderbyon")
+        if (!args.empty() || key=="grouplevel" || (report_ && key=="dategrouping") || key=="page" || key=="pages" || key=="name" || key=="caption" || key=="visible" || key=="tag" || key=="dataentry" || key=="allowadditions" || key=="allowdeletions" || key=="allowedits" || key=="allowfilters" || nativeRectanglePropertyName(key) || key=="recordsource" || key=="recordsettype" || key=="recordset" || key=="recordsetclone" || key=="bookmark" || key=="currentrecord" || key=="openargs" || key=="modal" || key=="popup" || key=="dirty" || key=="newrecord" || key=="controls" || key=="requery" || key=="refresh" || key=="recalc" || key=="repaint" || key=="undo" || key=="onundo" || key=="onerror" || key=="ondblclick" || key=="keypreview" || key=="timerinterval" || key=="cycle" || key=="rowheight" || key=="currentview" || key=="defaultview" || key=="viewsallowed" || key=="windowleft" || key=="windowtop" || key=="windowwidth" || key=="windowheight" || key=="autocenter" || key=="autoresize" || key=="controlbox" || key=="closebutton" || key=="minmaxbuttons" || key=="borderstyle" || key=="navigationbuttons" || key=="recordselectors" || key=="scrollbars" || key=="setfocus" || (!report_&&key=="activecontrol") || key=="filter" || key=="filteron" || key=="orderby" || key=="orderbyon")
             return member(name,args);
         if (auto value=checked().getModuleMember(name,true)) return *value;
         return objectItem(bytes(checked().controlMemberName(text(name))));
@@ -2751,6 +2771,8 @@ public:
     }
     void assign(std::string_view name,const linaccess::VbaValue& value) override {
         auto& preview = checked(); const auto key = text(name).toCaseFolded();
+        if(key=="windowleft"||key=="windowtop"||key=="windowwidth"||key=="windowheight")
+            throw linaccess::VbaRuntimeError(383,"Window geometry properties are read-only");
         if(key=="rowheight") {
             if(report_)throw linaccess::VbaRuntimeError(438,"Form RowHeight requires a form");
             const auto scalar=linaccess::scalarVbaValue(value);checked().setFormDatasheetRowHeight(scalar);return;
