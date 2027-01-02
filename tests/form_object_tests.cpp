@@ -3927,6 +3927,119 @@ End Sub
     std::cout<<"Native conditional expressions: named and omitted arguments, cross-control formatting, IsNull, first-match and guarded mutations verified\n";
 }
 
+void testNativeConditionalTextReferences() {
+    using namespace linaccess;
+    const NativeConditionalStyle style{false,false,false,0,8421504};
+    const auto text=nativeConditionalExpression(VbaValue::string(R"EXPR([Mode]="PRICE")EXPR"),style);
+    assert(text.type==1&&text.textComparison()&&text.matches(VbaValue::string("price"))&&!text.matches(VbaValue{}));
+    const auto quote=nativeConditionalExpression(VbaValue::string(R"EXPR([Mode]="A""B")EXPR"),style);
+    assert(quote.matches(VbaValue::string("a\"b"))&&!quote.matches(VbaValue::string("ab")));
+    const auto empty=nativeConditionalExpression(VbaValue::string(R"EXPR([Mode]="")EXPR"),style);
+    assert(empty.matches(VbaValue::empty())&&empty.matches(VbaValue::string(""))&&!empty.matches(VbaValue{}));
+    const auto different=nativeConditionalExpression(VbaValue::string(R"EXPR([Mode]<>"PRICE")EXPR"),style);
+    assert(different.matches(VbaValue::string("qty"))&&!different.matches(VbaValue::string("Price"))&&!different.matches(VbaValue{}));
+    for(const std::string bad:{R"EXPR([Mode]>"A")EXPR",R"EXPR([Mode]="A" & "B")EXPR",R"EXPR([Mode]="Ä")EXPR"}){
+        int error=0;try{(void)nativeConditionalExpression(VbaValue::string(bad),style);}catch(const VbaRuntimeError& failure){error=failure.number;}assert(error==3251);
+    }
+    auto db=QSqlDatabase::addDatabase("QSQLITE","native-conditional-text");db.setDatabaseName(":memory:");assert(db.open());
+    QSqlQuery query(db);assert(query.exec("CREATE TABLE TextConditionRows(ID INTEGER4 PRIMARY KEY, Amount INTEGER4, Note TEXT)"));
+    assert(query.exec("INSERT INTO TextConditionRows VALUES(1,1,'alpha'),(2,9,'beta')"));query.finish();
+    const QByteArray source=R"FORM(Begin Form
+RecordSource ="TextConditionRows"
+DefaultView =0
+ViewsAllowed =1
+Width =5000
+AllowAdditions =0
+Begin Section
+Height =2400
+Begin TextBox
+Name ="Amount"
+ControlSource ="Amount"
+Width =1600
+Height =300
+End
+Begin TextBox
+Name ="Note"
+ControlSource ="Note"
+FontWeight =400
+ForeColor =0
+BackColor =16777215
+Top =400
+Width =2600
+Height =300
+End
+Begin TextBox
+Name ="KeyID"
+ControlSource ="ID"
+Top =800
+Width =2000
+Height =300
+End
+Begin TextBox
+Name ="ColourOpt"
+ControlSource ="=IIf([Amount]=[KeyID],\"GRAU\",\"WEISS\")"
+Visible =NotDefault
+Locked =NotDefault
+TabStop =NotDefault
+Top =1200
+Width =2000
+Height =300
+End
+Begin TextBox
+Name ="Mode"
+Top =1600
+Width =2000
+Height =300
+End
+End
+End
+)FORM";
+    const QByteArray code=R"VBA(
+Public Sub InstallTextRules()
+Dim rules As Access.FormatConditions
+Dim condition As Access.FormatCondition
+Set rules = Me.Note.FormatConditions
+Set condition = rules.Add(acExpression, , "[ColourOpt]=""GRAU""")
+condition.BackColor = 8421504
+Set condition = rules.Add(acExpression, , "[Mode]=""PRICE""")
+condition.ForeColor = 255
+End Sub
+)VBA";
+    AccessFormPreview preview("Native cached conditional texts",source,code,db);preview.show();QApplication::processEvents();
+    auto root=makePreviewFormObject(preview);
+    auto noteControl=root->objectMember("Note",{}).object;
+    auto* note=preview.findChild<QLineEdit*>("access-control-Note");
+    auto* colour=preview.findChild<QLineEdit*>("access-control-ColourOpt");
+    auto* selector=preview.findChild<QComboBox*>("access-record-selector");assert(note&&colour&&selector&&colour->isHidden());
+    assert(root->item("ColourOpt").asText()=="GRAU");
+    std::vector<VbaValue> none;const auto install=preview.executeProcedure("InstallTextRules",none);
+    if(install.status!=VbaExecutionStatus::Completed)std::cerr<<"Conditional text VBA error "<<install.errorNumber<<" line "<<install.line<<'\n';
+    assert(install.status==VbaExecutionStatus::Completed);
+    auto rules=noteControl->objectMember("FormatConditions",{}).object;assert(rules&&rules->member("Count",{}).asNumber()==2);
+    const QColor black(0,0,0),white(255,255,255),red(255,0,0),gray(128,128,128);
+    const auto appearance=[&](QColor foreground,QColor background,const QString& value){
+        assert(note->palette().color(QPalette::Active,QPalette::Text)==foreground&&note->palette().color(QPalette::Active,QPalette::Base)==background);
+        assert(note->property("la_conditional_error").toInt()==0&&note->text()==value);
+    };
+    appearance(black,gray,"alpha");
+    root->assignItem("Mode",VbaValue::string("price"));
+    assert(!preview.hasUnsavedChanges());appearance(black,gray,"alpha"); // first rule wins
+    selector->setCurrentIndex(2);QApplication::processEvents();assert(root->item("KeyID").asNumber()==2&&root->item("ColourOpt").asText()=="WEISS");
+    // Unbound control state is explicitly assigned, not inferred from navigation.
+    root->assignItem("Mode",VbaValue::string("price"));appearance(red,white,"beta");
+    root->assignItem("Amount",VbaValue::longInteger(2));assert(root->item("ColourOpt").asText()=="GRAU"&&preview.hasUnsavedChanges());appearance(black,gray,"beta");
+    root->member("Undo",{});assert(!preview.hasUnsavedChanges()&&root->item("Amount").asNumber()==9&&root->item("ColourOpt").asText()=="WEISS");
+    root->assignItem("Mode",VbaValue::string("price"));appearance(red,white,"beta");
+    root->assignItem("Mode",VbaValue::string("qty"));appearance(black,white,"beta");
+    auto first=rules->objectMember("Item",{VbaValue::integer(0)}).object;
+    assert(first->member("Expression1",{}).asText()==R"EXPR([ColourOpt]="GRAU")EXPR");
+    int failure=0;try{first->member("Modify",{VbaValue::integer(1),VbaValue::missing(),VbaValue::string(R"EXPR([Amount]="9")EXPR")});}catch(const VbaRuntimeError& error){failure=error.number;}
+    assert(failure==3251&&first->member("Expression1",{}).asText()==R"EXPR([ColourOpt]="GRAU")EXPR");
+    assert(query.exec("SELECT Amount,Note FROM TextConditionRows ORDER BY ID")&&query.next()&&query.value(0).toInt()==1&&query.value(1).toString()=="alpha"&&query.next()&&query.value(0).toInt()==9&&query.value(1).toString()=="beta"&&!query.next());query.finish();
+    assert(preview.close());
+    std::cout<<"Native conditional texts: cached calculated and unbound references, first-match, Undo and exact source text verified\n";
+}
+
 void testStandaloneCheckboxTripleState() {
     using namespace linaccess;
     // Use nullable integer fields, not an assertion that Jet Boolean storage
@@ -4140,6 +4253,7 @@ void testFormObjects() {
     testNativeControlTips();
     testNativeConditionalFieldValueRules();
     testNativeConditionalExpressionRules();
+    testNativeConditionalTextReferences();
     testNativeWindowChrome();
     testNativeNullControlFormat();
     testNativeFormDatasheetMetadata();

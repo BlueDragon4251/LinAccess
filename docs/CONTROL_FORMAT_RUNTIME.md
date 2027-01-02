@@ -117,3 +117,27 @@ conditions and nulls, and verifies the unchanged underlying text/number
 values. Original imported binary rules, design persistence, broader
 expressions, report/continuous/datasheet styles and Windows-specific
 readback are still outside this bounded implementation.
+
+### Cached and unbound text references
+
+The bounded same-form Expression Is adapter also accepts direct equality
+and inequality against a quoted printable ASCII text literal, including
+doubled quote escaping and the empty string. Text comparison follows the
+native case-insensitive ASCII database-text convention; Null never matches
+a comparison and numeric data is not coerced into a string. Complete
+Windows locale collation is not established.
+
+The referenced textbox may be directly bound text, an unbound textbox
+with an actual text value, or a calculated textbox with an already
+evaluated text value. A conditional style pass consumes the calculated
+value cache only after the normal complete calculation pass; it never
+executes a calculated expression or repeats its VBA side effects. Ordinary
+text changes and accepted numeric edits recalculate and refresh as
+appropriate. The native regression uses a hidden IIf text control, an
+unbound textbox, actual typed record edits, Undo, rule priority and
+unchanged database rows.
+
+This is relevant to the pinned original forms' hidden calculated and
+unbound controls. The original ConditionalFormat byte streams are
+preserved, not decoded or inferred from embedded expression-like bytes.
+Original rule metadata and visual equivalence still require verification.

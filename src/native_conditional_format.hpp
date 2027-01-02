@@ -28,6 +28,20 @@ inline VbaValue nativeConditionalNumber(const VbaValue& input,bool allowLiteral)
     }
     throw VbaRuntimeError(3251,"Conditional expression requires an exact numeric operand");
 }
+// Text equality for the bounded ASCII lane uses the Access database
+// case-insensitive text convention without claiming full locale collation.
+inline std::string nativeConditionalFoldText(const VbaValue& value) {
+    if(value.kind==VbaValue::Kind::Empty)return {};
+    if(value.kind!=VbaValue::Kind::Text)throw VbaRuntimeError(3251,"Conditional text comparison requires a Text value");
+    auto result=value.text;
+    if(result.size()>4096)throw VbaRuntimeError(3251,"Conditional text value exceeds supported bound");
+    for(auto& c:result){
+        const auto byte=static_cast<unsigned char>(c);
+        if(byte<32||byte>126)throw VbaRuntimeError(3251,"Conditional text comparison currently requires printable ASCII");
+        if(c>='A'&&c<='Z')c=static_cast<char>(c-'A'+'a');
+    }
+    return result;
+}
 struct NativeConditionalStyle {
     bool bold{},italic{},underline{};
     std::int32_t foreColor{},backColor{};
@@ -39,8 +53,14 @@ struct NativeConditionalRule {
     std::weak_ptr<VbaObject> object;
     int type{}; // acFieldValue or bounded acExpression
     std::string expressionControl;
-    enum class Predicate { Compare, IsNull, NotNull } predicate{Predicate::Compare};
+    enum class Predicate { Compare, IsNull, NotNull, TextEqual, TextNotEqual } predicate{Predicate::Compare};
+    bool textComparison() const {return predicate==Predicate::TextEqual||predicate==Predicate::TextNotEqual;}
     bool matches(const VbaValue& input) const {
+        if(textComparison()){
+            if(input.kind==VbaValue::Kind::Null)return false;
+            const bool equal=nativeConditionalFoldText(input)==nativeConditionalFoldText(lower);
+            return predicate==Predicate::TextEqual?equal:!equal;
+        }
         if(predicate!=Predicate::Compare) {
             if(input.kind!=VbaValue::Kind::Null)(void)nativeConditionalNumber(input,false);
             return predicate==Predicate::IsNull ? input.kind==VbaValue::Kind::Null : input.kind!=VbaValue::Kind::Null;
@@ -116,8 +136,24 @@ inline NativeConditionalRule nativeConditionalExpression(const VbaValue& input,N
         const std::pair<std::string_view,int> operators[]={{"<=",7},{">=",6},{"<>",3},{"=",2},{">",4},{"<",5}};
         int op=-1;
         for(const auto& [token,kind]:operators)if(remainder.starts_with(token)){op=kind;remainder=nativeConditionalTrim(remainder.substr(token.size()));break;}
-        if(op<0||remainder.empty())throw VbaRuntimeError(3251,"Conditional expression requires a direct numeric comparison");
-        result=nativeConditionalRule(op,VbaValue::string(std::string(remainder)),{},style);
+        if(op<0||remainder.empty())throw VbaRuntimeError(3251,"Conditional expression requires a direct comparison");
+        if(remainder.front()=='"'){
+            if(op!=2&&op!=3)throw VbaRuntimeError(3251,"Only conditional text equality/inequality is supported");
+            std::string literal;bool closed=false;
+            for(std::size_t at=1;at<remainder.size();++at){
+                if(remainder[at]=='"'){
+                    if(at+1<remainder.size()&&remainder[at+1]=='"'){literal+='"';++at;continue;}
+                    if(at+1!=remainder.size())throw VbaRuntimeError(3251,"Unexpected tokens after conditional text literal");
+                    closed=true;break;
+                }
+                literal+=remainder[at];
+                if(literal.size()>255)throw VbaRuntimeError(3251,"Conditional text literal exceeds supported bound");
+            }
+            if(!closed)throw VbaRuntimeError(3251,"Unterminated conditional text literal");
+            result.lower=VbaValue::string(std::move(literal));(void)nativeConditionalFoldText(result.lower);
+            result.style=style;
+            predicate=op==2?NativeConditionalRule::Predicate::TextEqual:NativeConditionalRule::Predicate::TextNotEqual;
+        }else result=nativeConditionalRule(op,VbaValue::string(std::string(remainder)),{},style);
     }
     result.expressionControl=std::string(control);result.first=std::move(value);result.type=1;result.predicate=predicate;
     return result;

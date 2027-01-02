@@ -4069,22 +4069,47 @@ linaccess::VbaValue AccessFormPreview::nativeConditionalOperand(const QString& t
     const auto name=rule.type==1?QString::fromUtf8(rule.expressionControl):target;
     const auto key=name.toCaseFolded();const auto* widget=controls_.value(key).data();
     const auto found=std::find_if(layout_.controls.cbegin(),layout_.controls.cend(),[&](const auto& item){return item.name.toCaseFolded()==key;});
-    if(!widget||found==layout_.controls.cend())throw VbaRuntimeError(2465,"Conditional numeric reference unavailable");
-    if(found->type!="TextBox"||!qobject_cast<const QLineEdit*>(widget)||found->controlSource.trimmed().startsWith('=')||
-       columnIndex(found->controlSource,dataColumns_)<0)throw VbaRuntimeError(3251,"Conditional reference requires a directly bound numeric textbox");
+    if(!widget||found==layout_.controls.cend())throw VbaRuntimeError(2465,"Conditional reference unavailable");
+    if(found->type!="TextBox"||!qobject_cast<const QLineEdit*>(widget))throw VbaRuntimeError(3251,"Conditional reference requires a textbox");
+    const auto source=found->controlSource.trimmed();
     const auto type=widget->property("la_sql_type").toString().toUpper();
+    if(rule.textComparison()){
+        if(source.startsWith('=')){
+            // Consume only an already evaluated calculated textbox result.
+            // Never call calculatedControlValue or arbitrary VBA from styling.
+            const auto cached=calculatedValues_.value(key);
+            if(!cached||!calculatingControls_.isEmpty()||widget->property("la_calculation_error").toInt())
+                throw VbaRuntimeError(3251,"Calculated conditional text is not available");
+            return *cached;
+        }
+        if(!source.isEmpty()&&(columnIndex(source,dataColumns_)<0||
+           !QSet<QString>{"TEXT","MEMO","LONGTEXT","CHAR","VARCHAR"}.contains(type)))
+            throw VbaRuntimeError(3251,"Conditional text reference requires a text textbox");
+        return getFieldValue(key.toUtf8().toStdString());
+    }
+    if(source.startsWith('=')||columnIndex(source,dataColumns_)<0)
+        throw VbaRuntimeError(3251,"Conditional reference requires a directly bound numeric textbox");
     if(!QSet<QString>{"INTEGER","INT","INTEGER1","INTEGER2","INTEGER4","CURRENCY_TICKS","DECIMAL_EXACT"}.contains(type))
         throw VbaRuntimeError(3251,"Conditional reference requires exact numeric data");
     return getFieldValue(key.toUtf8().toStdString());
 }
-void AccessFormPreview::refreshConditionalFormats() {
+void AccessFormPreview::refreshConditionalFormats() {refreshConditionalFormats(true);}
+void AccessFormPreview::refreshConditionalFormats(bool allowCalculated) {
     using namespace linaccess;
     auto* store=conditionalStore(false);
-    if(closed_||closing_||!store||store->collections.isEmpty())return;
+    if(closed_||closing_||!store||store->collections.isEmpty()||!calculatingControls_.isEmpty())return;
     for(auto at=store->collections.cbegin();at!=store->collections.cend();++at){
         const auto key=at.key();auto* widget=controls_.value(key).data();
         const auto found=std::find_if(layout_.controls.cbegin(),layout_.controls.cend(),[&](const auto& item){return item.name.toCaseFolded()==key;});
         if(!widget||found==layout_.controls.cend()||(at.value()->rules.empty()&&!at.value()->applied))continue;
+        if(!allowCalculated&&std::any_of(at.value()->rules.cbegin(),at.value()->rules.cend(),[&](const auto& rule){
+            if(!rule->textComparison())return false;
+            const auto reference=QString::fromUtf8(rule->expressionControl);
+            return std::any_of(layout_.controls.cbegin(),layout_.controls.cend(),[&](const auto& item){
+                return item.name.compare(reference,Qt::CaseInsensitive)==0&&item.controlSource.trimmed().startsWith('=');
+            });
+        }))continue; // wait until the complete ordinary calculation pass
+
         auto style=nativeConditionalBaseStyle(key);widget->setProperty("la_conditional_error",0);bool matched=false;
         try{
             if(const auto* rule=at.value()->firstMatch([&](const NativeConditionalRule& candidate){return nativeConditionalOperand(key,candidate);})){style=rule->style;matched=true;}
@@ -4096,10 +4121,11 @@ void AccessFormPreview::refreshConditionalFormats() {
         at.value()->applied=!at.value()->rules.empty();
     }
 }
-void AccessFormPreview::refreshTextAlignments() {
+void AccessFormPreview::refreshTextAlignments() {refreshTextAlignments(false);}
+void AccessFormPreview::refreshTextAlignments(bool completedCalculation) {
     for (const auto& control:layout_.controls)
         if (auto* widget=controls_.value(control.name.toCaseFolded()).data()) applyTextAlignment(widget,control);
-    refreshConditionalFormats();
+    refreshConditionalFormats(completedCalculation);
 }
 
 void AccessFormPreview::applyControlTipText(QWidget* widget,const QString& text) {
@@ -8174,7 +8200,7 @@ void AccessFormPreview::refreshCalculatedControls() {
         if (control.controlSource.trimmed().startsWith('=') && !reportRunningValues_.contains(control.name.toCaseFolded())) {
             try { (void)calculatedControlValue(control.name); } catch (const std::exception&) { /* Error is visible on the control. */ }
         }
-    refreshTextAlignments();
+    refreshTextAlignments(true);
 }
 linaccess::VbaValue AccessFormPreview::controlColumnValue(const QString& name,const std::vector<linaccess::VbaValue>& arguments) {
     if (arguments.empty() || arguments.size()>2) throw linaccess::VbaRuntimeError(450,"Column requires column and optional row");

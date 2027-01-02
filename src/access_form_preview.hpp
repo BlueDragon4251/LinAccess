@@ -138,9 +138,11 @@ private:
     static void applyTextAlignment(QWidget* widget,const linaccess::AccessVisualControl& control);
     static void applyControlTipText(QWidget* widget,const QString& text);
     void refreshTextAlignments();
+    void refreshTextAlignments(bool completedCalculation);
     linaccess::NativeConditionalStore* conditionalStore(bool create) const;
     std::shared_ptr<linaccess::NativeConditionalCollection> nativeConditionalCollection(const QString& name);
     void refreshConditionalFormats();
+    void refreshConditionalFormats(bool allowCalculated);
     linaccess::NativeConditionalStyle nativeConditionalBaseStyle(const QString& name) const;
     linaccess::VbaValue nativeConditionalOperand(const QString& target,const linaccess::NativeConditionalRule& rule) const;
 
