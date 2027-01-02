@@ -4777,10 +4777,11 @@ void MainWindow::editForm(const QString& existingName) {
             const auto original=elements;
             const auto geometryObject=[](QJsonObject object,const QRect& rect){object.insert("left",rect.x());object.insert("top",rect.y());object.insert("width",rect.width());object.insert("height",rect.height());return object;};
             const auto candidateControls=[&](const QList<linaccess::NativeLayoutElement>& draft){auto candidate=extraControls;for(int i=0;i<draft.size();++i){const auto& item=draft[i];if(item.controlRow>=0 && item.rect!=original[i].rect)candidate[item.controlRow]=geometryObject(candidate[item.controlRow].toObject(),item.rect);}return candidate;};
+            if(history)history->checkpoint();
             if(!linaccess::editNativeFormLayout(&dialog,elements,[&](const auto& draft){(void)linaccess::nativeFormControls(candidateControls(draft),selected,schema,{},name->text().trimmed(),db_,schemaTypes);}))return;
             checkProject();bool changed=false;
             {const QSignalBlocker fieldSignals(fields),modelSignals(fields->model());for(int i=0;i<elements.size();++i)if(elements[i].fieldRow>=0 && elements[i].rect!=original[i].rect){auto* field=fields->item(elements[i].fieldRow);field->setData(Qt::UserRole+1,geometryObject(field->data(Qt::UserRole+1).toJsonObject(),elements[i].rect));changed=true;}}
-            const auto next=candidateControls(elements);if(next!=extraControls){extraControls=next;changed=true;}if(changed){updateGeometry();dialog.setWindowModified(true);if(history)history->record();}
+            const auto next=candidateControls(elements);if(next!=extraControls){extraControls=next;changed=true;}if(changed){updateGeometry();dialog.setWindowModified(true);if(history)history->checkpoint();}
         }catch(const std::exception& error){messageError(&dialog,QString::fromUtf8(error.what()));}
     });
     auto* eventEditor=new QPushButton("Ereignisse zuordnen...",&dialog);eventEditor->setObjectName("native-form-event-bindings");propertyButtons->addWidget(eventEditor);

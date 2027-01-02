@@ -12,6 +12,9 @@
 #include "native_project_gui_extensions.hpp"
 #include "native_schema_editor.hpp"
 #include "native_stored_form.hpp"
+#include "native_form_layout_designer.hpp"
+#include "native_stored_report.hpp"
+#include <QMouseEvent>
 #include "native_document_catalog.hpp"
 #include <QListWidget>
 #include <QCheckBox>
@@ -3045,6 +3048,165 @@ void testNativeJoinedQueryGridFilters(MainWindow& window,QSqlDatabase db) {
     assert(sql.exec("DELETE FROM _la_objects WHERE kind='query' AND name='Native joined grid criteria'"));sql.finish();
     assert(sql.exec("DROP TABLE join_filter_target"));sql.finish();assert(sql.exec("DROP TABLE join_filter_lookup"));sql.finish();
 }
+void testNativeLayoutAlignment(MainWindow& window,QSqlDatabase db) {
+    using namespace linaccess;
+    // Drive the actual shared visual designer, not a separate geometry model.
+    const auto box=[](QGraphicsView* view,const QString& name){
+        for(auto* item:view->scene()->items())if(item->data(0).toString()==name)
+            if(auto* rect=dynamic_cast<layout_designer::LayoutBox*>(item))return rect;
+        return static_cast<layout_designer::LayoutBox*>(nullptr);
+    };
+    const auto select=[&](QGraphicsView* view,const QString& first,const QString& second) {
+        const auto click=[&](const QString& name,Qt::KeyboardModifiers modifiers){
+            auto* item=box(view,name);assert(item);const auto r=item->geometry();
+            const auto point=view->mapFromScene(QPointF(r.left()+r.width()/3.0,r.top()+r.height()/3.0));
+            assert(view->viewport()->rect().contains(point));QTest::mouseClick(view->viewport(),Qt::LeftButton,modifiers,point);
+        };
+        click(first,Qt::NoModifier);click(second,Qt::ShiftModifier);
+        assert(view->scene()->selectedItems().size()==2&&box(view,first)->isSelected()&&box(view,second)->isSelected());
+    };
+    const auto command=[](QDialog* dialog,const char* name){
+        auto* action=dialog->findChild<QAction*>(name);assert(action&&action->isEnabled());action->trigger();
+    };
+    const auto rect=[&](QGraphicsView* view,const char* name){auto* item=box(view,name);assert(item);return item->geometry();};
+    QList<NativeLayoutElement> elements{
+        {"A","A","TextBox",{},QRect(150,150,300,150)},
+        {"B","B","Label",{},QRect(600,600,450,300)},
+        {"C","C","TextBox",{},QRect(1200,150,600,450)},
+        {"D","D","CommandButton",{},QRect(2400,600,750,300)},
+        {"Keep","Keep","TextBox",{},QRect(4200,900,450,300)},
+        {"PageScope","PageScope","Page",{},QRect(0,0,1200,1200)},
+        {"Wide","Wide","TextBox","PageScope",QRect(0,0,900,300)},
+        {"Edge","Edge","TextBox","PageScope",QRect(900,600,300,300)}
+    };
+    const auto before=elements;
+    for(bool accept:{false,true}){
+        QTimer::singleShot(0,&window,[&,accept]{
+            auto* dialog=qobject_cast<QDialog*>(QApplication::activeModalWidget());assert(dialog&&dialog->objectName()=="native-form-layout-designer");
+            auto* view=dialog->findChild<QGraphicsView*>("native-form-layout-canvas");assert(view);QApplication::processEvents();
+            assert(!dialog->findChild<QAction*>("native-layout-align-left")->isEnabled());
+            select(view,"A","B");command(dialog,"native-layout-align-left");
+            assert(rect(view,"A")==QRect(150,150,300,150)&&rect(view,"B")==QRect(150,600,450,300));
+            command(dialog,"native-layout-align-top"); // would overlap; no partial change
+            assert(rect(view,"A")==QRect(150,150,300,150)&&rect(view,"B")==QRect(150,600,450,300));
+            assert(dialog->findChild<QLabel*>("native-form-layout-status")->text().contains("überlappenden"));
+            command(dialog,"native-layout-align-right");assert(rect(view,"A").right()==rect(view,"B").right()&&rect(view,"A").left()==300);
+            command(dialog,"native-layout-size-narrowest");assert(rect(view,"A").width()==300&&rect(view,"B").width()==300);
+            command(dialog,"native-layout-size-tallest");assert(rect(view,"A").height()==300&&rect(view,"B").height()==300);
+            // The Access-style selection rectangle uses the real canvas.
+            const auto rubberStart=view->mapFromScene(QPointF(1100,90)),rubberEnd=view->mapFromScene(QPointF(3350,1000));auto* viewport=view->viewport();
+            assert(viewport->rect().contains(rubberStart)&&viewport->rect().contains(rubberEnd));
+            QTest::mousePress(viewport,Qt::LeftButton,Qt::NoModifier,rubberStart);
+            QMouseEvent rubberMove(QEvent::MouseMove,QPointF(rubberEnd),QPointF(viewport->mapToGlobal(rubberEnd)),Qt::NoButton,Qt::LeftButton,Qt::NoModifier);
+            QApplication::sendEvent(viewport,&rubberMove);QTest::mouseRelease(viewport,Qt::LeftButton,Qt::NoModifier,rubberEnd);
+            assert(view->scene()->selectedItems().size()==2&&box(view,"C")->isSelected()&&box(view,"D")->isSelected());
+            command(dialog,"native-layout-align-top");assert(rect(view,"C").top()==150&&rect(view,"D").top()==150);
+            command(dialog,"native-layout-align-bottom");assert(rect(view,"C").bottom()==rect(view,"D").bottom()&&rect(view,"D").top()==300);
+            command(dialog,"native-layout-size-widest");assert(rect(view,"C").width()==750&&rect(view,"D").width()==750);
+            command(dialog,"native-layout-size-shortest");assert(rect(view,"C").height()==300&&rect(view,"D").height()==300);
+            assert(rect(view,"Keep")==before[4].rect);
+            auto* scope=dialog->findChild<QComboBox*>("native-form-layout-scope");assert(scope&&scope->count()==2);scope->setCurrentIndex(1);QApplication::processEvents();
+            assert(!dialog->findChild<QAction*>("native-layout-align-left")->isEnabled());
+            select(view,"Wide","Edge");command(dialog,"native-layout-size-widest");
+            assert(rect(view,"Wide")==before[6].rect&&rect(view,"Edge")==before[7].rect);
+            dialog->findChild<QDialogButtonBox*>("native-form-layout-buttons")->button(accept?QDialogButtonBox::Ok:QDialogButtonBox::Cancel)->click();
+        });
+        assert(editNativeFormLayout(&window,elements,[](const auto& candidate){assert(candidate.size()==8);})==accept);
+        if(!accept)for(int i=0;i<elements.size();++i)assert(elements[i].rect==before[i].rect);
+    }
+    assert(elements[0].rect==QRect(300,150,300,300)&&elements[1].rect==QRect(150,600,300,300));
+    assert(elements[2].rect==QRect(1200,150,750,300)&&elements[3].rect==QRect(2400,300,750,300));
+    for(int i=4;i<elements.size();++i)assert(elements[i].rect==before[i].rect);
+
+    QSqlQuery sql(db);assert(sql.exec("CREATE TABLE native_alignment_rows(id INTEGER PRIMARY KEY, left_text TEXT, right_text TEXT)"));
+    assert(sql.exec("INSERT INTO native_alignment_rows VALUES(1,'ALIGNED_LEFT','ALIGNED_RIGHT')"));sql.finish();
+    const QString name="Native aligned form";
+    const auto geometry=[](int x,int y,int w,int h){return QJsonObject{{"left",x},{"top",y},{"width",w},{"height",h}};};
+    QTimer::singleShot(0,&window,[&]{
+        auto* designer=qobject_cast<QDialog*>(QApplication::activeModalWidget());assert(designer&&designer->objectName()=="native-form-designer");
+        designer->findChild<QLineEdit*>("native-form-name")->setText(name);
+        designer->findChild<QComboBox*>("native-form-source")->setCurrentText("native_alignment_rows");
+        auto* list=designer->findChild<QListWidget*>("native-form-fields");assert(list);QListWidgetItem *left=nullptr,*right=nullptr;
+        for(int i=0;i<list->count();++i){
+            auto* item=list->item(i);const auto field=item->data(Qt::UserRole).toString();
+            item->setCheckState(field=="id"?Qt::Unchecked:Qt::Checked);
+            if(field=="left_text")left=item;if(field=="right_text")right=item;
+        }
+        assert(left&&right);
+        const auto beforeLeft=geometry(1000,300,1200,300),beforeRight=geometry(1600,1200,1800,450);
+        left->setData(Qt::UserRole+1,beforeLeft);right->setData(Qt::UserRole+1,beforeRight);
+        QTimer::singleShot(0,designer,[&]{
+            auto* dialog=qobject_cast<QDialog*>(QApplication::activeModalWidget());assert(dialog&&dialog->objectName()=="native-form-layout-designer");
+            auto* view=dialog->findChild<QGraphicsView*>("native-form-layout-canvas");assert(view);QApplication::processEvents();
+            select(view,"left_text","right_text");command(dialog,"native-layout-align-left");command(dialog,"native-layout-size-widest");command(dialog,"native-layout-size-tallest");
+            assert(rect(view,"left_text")==QRect(1000,300,1800,450)&&rect(view,"right_text")==QRect(1000,1200,1800,450));
+            dialog->findChild<QDialogButtonBox*>("native-form-layout-buttons")->button(QDialogButtonBox::Ok)->click();
+        });
+        designer->findChild<QPushButton*>("native-form-visual-layout")->click();
+        const auto afterLeft=geometry(1000,300,1800,450),afterRight=geometry(1000,1200,1800,450);
+        assert(left->data(Qt::UserRole+1).toJsonObject()==afterLeft&&right->data(Qt::UserRole+1).toJsonObject()==afterRight);
+        auto* undo=designer->findChild<QPushButton*>("native-designer-undo");auto* redo=designer->findChild<QPushButton*>("native-designer-redo");assert(undo&&redo&&undo->isEnabled());undo->click();
+        // Undo rebuilds the list; resolve live items again rather than use old pointers.
+        const auto fieldGeometry=[&](const QString& wanted){for(int i=0;i<list->count();++i)if(list->item(i)->data(Qt::UserRole).toString()==wanted)return list->item(i)->data(Qt::UserRole+1).toJsonObject();return QJsonObject{};};
+        assert(fieldGeometry("left_text")==beforeLeft&&fieldGeometry("right_text")==beforeRight&&redo->isEnabled());redo->click();
+        assert(fieldGeometry("left_text")==afterLeft&&fieldGeometry("right_text")==afterRight);
+        designer->findChild<QPushButton*>("native-form-save")->click();
+    });action(window,"+ Formular")->trigger();
+    const auto revision=findNativeDocument(db,"form",name);assert(revision);const auto positions=QJsonDocument::fromJson(revision->definition.toUtf8()).object().value("field_layout").toObject();
+    assert(positions.value("left_text").toObject()==geometry(1000,300,1800,450)&&positions.value("right_text").toObject()==geometry(1000,1200,1800,450));
+    const auto stored=loadNativeStoredForm(db,name);assert(stored);
+    {
+        AccessFormPreview preview(stored->name,stored->layout,stored->code,db);preview.show();QApplication::processEvents();
+        auto root=makePreviewFormObject(preview);
+        for(const auto* field:{"left_text","right_text"}){
+            auto control=root->objectItem(field).object;assert(control&&control->member("Left",{}).number==1000&&control->member("Width",{}).number==1800&&control->member("Height",{}).number==450);
+        }
+        assert(preview.findChild<QLineEdit*>("access-control-left_text")->text()=="ALIGNED_LEFT");
+        assert(preview.findChild<QLineEdit*>("access-control-right_text")->text()=="ALIGNED_RIGHT");assert(preview.close());
+    }
+    assert(window.deleteDatabaseObject(2,name).value("error").toInt()==0);
+    const QString reportName="Native aligned report";
+    QTimer::singleShot(0,&window,[&]{
+        auto* designer=qobject_cast<QDialog*>(QApplication::activeModalWidget());assert(designer&&designer->objectName()=="native-report-designer");
+        designer->findChild<QLineEdit*>("native-report-name")->setText(reportName);
+        designer->findChild<QPlainTextEdit*>("native-report-sql")->setPlainText("SELECT left_text,right_text FROM native_alignment_rows");
+        QTimer::singleShot(0,designer,[&]{
+            auto* dialog=qobject_cast<QDialog*>(QApplication::activeModalWidget());assert(dialog&&dialog->objectName()=="native-form-layout-designer");
+            auto* view=dialog->findChild<QGraphicsView*>("native-form-layout-canvas");assert(view);QApplication::processEvents();
+            const auto beforeLeft=rect(view,"left_text"),beforeRight=rect(view,"right_text");assert(beforeLeft.top()==30&&beforeRight.top()==30&&beforeRight.height()==270);
+            const auto drag=[&](QPointF from,QPointF to){
+                const auto start=view->mapFromScene(from),end=view->mapFromScene(to);auto* viewport=view->viewport();
+                assert(viewport->rect().contains(start)&&viewport->rect().contains(end));QTest::mousePress(viewport,Qt::LeftButton,Qt::NoModifier,start);
+                QMouseEvent move(QEvent::MouseMove,QPointF(end),QPointF(viewport->mapToGlobal(end)),Qt::NoButton,Qt::LeftButton,Qt::NoModifier);QApplication::sendEvent(viewport,&move);
+                QTest::mouseRelease(viewport,Qt::LeftButton,Qt::NoModifier,end);QApplication::processEvents();
+            };
+            const auto start=QPointF(beforeRight.left()+600,beforeRight.top()+105);drag(start,start+QPointF(0,300));
+            auto* right=box(view,"right_text");assert(right&&right->geometry().top()==330);
+            const auto corner=right->pos()+right->rect().bottomRight()-QPointF(45,45);drag(corner,corner+QPointF(0,150));assert(right->geometry().height()==420);
+            select(view,"left_text","right_text");command(dialog,"native-layout-align-top");command(dialog,"native-layout-size-tallest");
+            assert(rect(view,"left_text")==QRect(beforeLeft.x(),30,beforeLeft.width(),420)&&rect(view,"right_text")==QRect(beforeRight.x(),30,beforeRight.width(),420));
+            dialog->findChild<QDialogButtonBox*>("native-form-layout-buttons")->button(QDialogButtonBox::Ok)->click();
+        });
+        designer->findChild<QPushButton*>("native-report-visual-layout")->click();designer->findChild<QPushButton*>("native-report-save")->click();
+    });action(window,"+ Bericht")->trigger();
+    const auto reportRevision=findNativeDocument(db,"report",reportName);assert(reportRevision);
+    const auto reportPositions=QJsonDocument::fromJson(reportRevision->definition.toUtf8()).object().value("field_layout").toObject();
+    for(const auto* field:{"left_text","right_text"})assert(reportPositions.value(field).toObject().value("top").toInt()==30&&reportPositions.value(field).toObject().value("height").toInt()==420);
+    const auto savedReport=loadNativeStoredReport(db,reportName);assert(savedReport);
+    // The stored native report carries its SQL separately. Open it through
+    // DoCmd, which binds the actual saved source before the preview runs.
+    {NativeStandardModuleHost host(&window,db,[]{});auto commands=host.applicationObject()->member("DoCmd",{}).object;assert(commands);
+        commands->member("OpenReport",{VbaValue::string(reportName.toStdString()),VbaValue::integer(2)});
+        AccessFormPreview* preview=nullptr;for(const auto& document:AccessFormPreview::projectDocuments(db))if(document&&document->documentName()==reportName)preview=document;
+        assert(preview&&preview->hasDataSource());QTemporaryDir output;assert(output.isValid());const auto pdf=output.filePath("aligned.pdf");assert(preview->exportReportPdf(pdf));
+        const auto textTool=QStandardPaths::findExecutable("pdftotext");if(!textTool.isEmpty()){QProcess read;read.start(textTool,{"-layout",pdf,"-"});assert(read.waitForFinished(5000)&&read.exitCode()==0);const auto text=read.readAllStandardOutput();assert(text.contains("ALIGNED_LEFT")&&text.contains("ALIGNED_RIGHT"));}
+        commands->member("Close",{VbaValue::integer(3),VbaValue::string(reportName.toStdString()),VbaValue::integer(2)});
+    }
+    assert(window.deleteDatabaseObject(3,reportName).value("error").toInt()==0);
+    assert(sql.exec("SELECT left_text,right_text FROM native_alignment_rows WHERE id=1")&&sql.next()&&sql.value(0).toString()=="ALIGNED_LEFT"&&sql.value(1).toString()=="ALIGNED_RIGHT");sql.finish();
+    assert(sql.exec("DROP TABLE native_alignment_rows"));sql.finish();
+}
+
 void testNativeProjectGuiExtensions(MainWindow& window,QSqlDatabase db,const std::function<void(const char*)>& phase) {
     testNativeFocusedRequery(window,db);
     testNativeDataFieldFocus(window,db);
@@ -3052,6 +3214,7 @@ void testNativeProjectGuiExtensions(MainWindow& window,QSqlDatabase db,const std
     testNativeDataSheetRectangleWrites(window,db);
     testLongNativeTableAndQueryEditors(window,db);
     testNativeGeneratedEnterBehavior(window,db);
+    testNativeLayoutAlignment(window,db);phase("native visual form alignment and sizing");
     testNativePhysicalDefaultKeys(window,db);
     testNativeActivePhysicalDefaultKeys(window,db);
     testNativeJoinedQueryDatasheet(window,db);phase("native joined query editable datasheet");

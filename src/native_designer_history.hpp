@@ -18,6 +18,8 @@ public:
     using Restore=std::function<void(const QJsonObject&)>;
     NativeDesignerHistory(QDialog& dialog,QBoxLayout& buttons,Capture capture,Restore restore);
     void record();
+    // Separate an accepted modal edit from pending text/field edits.
+    void checkpoint(){flush();}
     void markSaved();
 private:
     void flush();

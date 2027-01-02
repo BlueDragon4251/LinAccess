@@ -32,3 +32,32 @@ It independently reads the saved SQLite object to verify that Undo/Redo has not
 saved those drafts, and checks the saved-baseline dirty flag and restored original
 field order/caption. No new CTest or catalog IDs are introduced; F080/F148 remain
 open. Exact final validation is recorded in handoff/progress.
+
+## Multi-control geometry in the visual designer
+
+The native form and report detail editors share a visual canvas. Shift-click
+or a selection rectangle selects multiple ordinary controls within the current
+form/page. Format → Align uses the corresponding extreme of the selected
+rectangles; Format → Size uses the selected maximum/minimum width or height.
+Coordinates remain exact twips and the unselected controls are unchanged.
+All proposed rectangles are checked before any are changed. A request outside
+the current bounds or below a control minimum leaves the draft unchanged.
+
+This is the bounded non-overlapping alignment case in the original Access 2003
+[alignment](https://documentation.help/MS-Office-Access-2003/achowAlignControlsEachOtherS.htm)
+and [sizing](https://documentation.help/MS-Office-Access-2003/achowSizeControlS.htm)
+help. Access also has overlap displacement, selected group-handle resizing, grid
+and fit-to-content behavior; those are not claimed here. Tabs and compound
+controls retain their existing individual geometry paths.
+
+The form editor checkpoints pending field edits before opening the modal canvas
+and the changed draft on acceptance, so a grouped edit is one independent
+Undo/Redo step even immediately after a different edit. Cancel changes neither
+the outer draft nor the database. The native report editor also commits only an
+accepted canvas draft; report-wide Undo/Redo parity remains open.
+
+The real native designer tests exercise Shift-click, selection rectangle, all
+eight commands, atomic bounds/overlap refusal and Cancel. They verify saved
+form coordinates, one-step Undo/Redo, reopened bound controls, saved report
+geometry and actual PDF text from a reopened report. The source rows remain
+unchanged. F080/F148 remain broad open requirements.
