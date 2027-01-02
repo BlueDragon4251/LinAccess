@@ -1,3 +1,4 @@
+#include "access_format.hpp"
 #include "native_report_control_geometry.hpp"
 #include "native_conditional_reference.hpp"
 #include "native_imported_report_page_store.hpp"
@@ -989,6 +990,75 @@ End
     std::cout<<"Report format refusal: exact control and error number, existing PDF and source data preserved\n";
 }
 
+void testObservedReportTextDisplay() {
+    const auto priorLocale=QLocale();QLocale::setDefault(QLocale(QLocale::German,QLocale::Austria));
+    QTemporaryDir output;assert(output.isValid());auto db=QSqlDatabase::addDatabase("QSQLITE","native-report-text-display-reference");db.setDatabaseName(":memory:");assert(db.open());
+    QSqlQuery query(db);assert(query.exec("CREATE TABLE observed_report_text(id INTEGER4 PRIMARY KEY,stamp TEXT,amount CURRENCY_TICKS)"));assert(query.exec("INSERT INTO observed_report_text VALUES(1,'Montag, 2. Januar 2017',-56700),(2,'Montag, 2. Januar 2017',0)"));query.finish();
+    const QByteArray source=QString::fromUtf8(R"REPORT(Begin Report
+RecordSource ="SELECT id,stamp,amount FROM observed_report_text ORDER BY id"
+Width =6500
+Begin Section
+Name ="DetailSection"
+Height =900
+Begin TextBox
+Name ="LabelIn"
+ControlSource ="=IIf([id]=1,\"LottoEIN\",\"\")"
+Format ="#,##0.00 €;-#,##0.00 €"
+Width =2600
+Height =450
+End
+Begin TextBox
+Name ="LabelOut"
+ControlSource ="=IIf([id]=1,\"LottoAus\",\"\")"
+Format ="#,##0.00 €;-#,##0.00 €"
+Left =3100
+Width =2600
+Height =450
+End
+Begin TextBox
+Name ="DefaultCurrency"
+ControlSource ="amount"
+Top =470
+Width =2200
+Height =350
+End
+End
+Begin PageFooter
+Height =600
+Begin TextBox
+Name ="DayText"
+ControlSource ="=[stamp]"
+Format ="Short Date"
+Width =3500
+Height =450
+End
+Begin TextBox
+Name ="PageText"
+ControlSource ="=\"SEITE \" & [Page] & \" VON \" & [Pages]"
+Left =3800
+Width =2400
+Height =450
+End
+End
+End
+)REPORT").toUtf8();
+    AccessFormPreview preview("Observed report text display",source,{},db);assert(preview.hasDataSource());
+    auto* label=preview.findChild<QLineEdit*>("access-control-LabelIn");assert(label&&label->text()=="LottoEIN"&&!label->property("la_format_error").toInt());
+    auto* currency=preview.findChild<QLineEdit*>("access-control-DefaultCurrency");assert(currency&&currency->text()==QString::fromUtf8("-€ 5,67")&&!currency->property("la_format_error").toInt());
+    const auto target=output.filePath("reference.pdf");assert(preview.exportReportPdf(target));
+    if(const auto tool=QStandardPaths::findExecutable("pdftotext");!tool.isEmpty()){
+        QProcess extract;extract.start(tool,{"-layout",target,"-"});assert(extract.waitForFinished(20000)&&extract.exitCode()==0);
+        const auto text=QString::fromUtf8(extract.readAllStandardOutput()).simplified();
+        assert(text.count("LottoEIN")==1&&text.count("LottoAus")==1&&text.contains("Montag, 2. Januar 2017")&&text.contains("SEITE 1 VON 1")&&text.contains(QString::fromUtf8("-€ 5,67"))&&text.contains(QString::fromUtf8("€ 0,00")));
+    }
+    assert(label->text()=="LottoEIN"&&preview.close());
+    assert(query.exec("SELECT stamp,amount FROM observed_report_text ORDER BY id")&&query.next()&&query.value(0).toString()=="Montag, 2. Januar 2017"&&query.value(1).toLongLong()==-56700&&query.next()&&query.value(0).toString()=="Montag, 2. Januar 2017"&&query.value(1).toLongLong()==0&&!query.next());query.finish();
+    // Explicit Format and other unobserved report masks are not relaxed.
+    int failure=0;try{(void)linaccess::formatAccessValue(linaccess::VbaValue::string("LottoEIN"),"#,##0.00 €;-#,##0.00 €",true);}catch(const linaccess::VbaRuntimeError& error){failure=error.number;}assert(failure==13);
+    QLocale::setDefault(priorLocale);
+    std::cout<<"Access 11 synthetic RTF: report text, default bound Currency, empty labels and page footer verified\n";
+}
+
 void testReportEvents() {
     testImportedReportPageGeometry();
     testSortOnlyReportSource();
@@ -999,6 +1069,7 @@ void testReportEvents() {
     testReportConditionalReferenceDetail();
     testReportTransparentConditionalReference();
     testReportFormatRefusalDiagnostic();
+    testObservedReportTextDisplay();
     testReportConditionalReferenceGroupSum(false);
     testReportConditionalReferenceGroupSum(true);
     testReportConditionalHeaderInvariant();

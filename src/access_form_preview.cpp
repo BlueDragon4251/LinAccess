@@ -89,6 +89,7 @@
 #include "access_value_list.hpp"
 #include "access_autonumber.hpp"
 #include "access_format.hpp"
+#include "native_report_display_format.hpp"
 #include <QElapsedTimer>
 #include "sqlite_execution.hpp"
 #include "jet_sql_functions.hpp"
@@ -7230,7 +7231,8 @@ void AccessFormPreview::loadBoundControl(const linaccess::AccessVisualControl& c
     widget->setProperty("la_sql_type",type);
     widget->setProperty("la_sql_field",index>=0 ? dataColumns_[index] : QString{});
     setText(widget,linaccess::qtFieldText(value,type),value.isNull()); widget->setProperty("la_null",value.isNull());
-    if(control.type=="TextBox" && (!control.format.isEmpty() || widget->property("la_format_owned_value").toBool() || widget->property("la_short_date_mask").toBool())) displayFormattedControl(widget,control.name,linaccess::qtFieldValue(value,type),linaccess::qtFieldText(value,type));
+    const bool reportCurrency=layout_.kind==linaccess::AccessDocumentKind::Report&&!control.runningSum&&(type=="CURRENCY_TICKS"||type=="CURRENCY_REAL");
+    if(control.type=="TextBox" && (!control.format.isEmpty() || reportCurrency || widget->property("la_format_owned_value").toBool() || widget->property("la_short_date_mask").toBool())) displayFormattedControl(widget,control.name,linaccess::qtFieldValue(value,type),linaccess::qtFieldText(value,type));
     widget->setProperty("la_vba_kind",static_cast<int>(linaccess::VbaValue::Kind::Text));
 }
 
@@ -8396,14 +8398,22 @@ void AccessFormPreview::displayFormattedControl(QWidget* widget,const QString& n
         formattedControlValues_.insert(key,std::make_shared<linaccess::VbaValue>(value));
         const auto* line=qobject_cast<QLineEdit*>(widget);
         const QSignalBlocker blocked(widget);
-        if(control.format.isEmpty() || (line && line->hasFocus() && !line->isReadOnly())) {setText(widget,editing,value.kind==linaccess::VbaValue::Kind::Null);return;}
+        // The Access 11 report reference also shows its bound Currency
+        // field without a Format property using the regional Currency
+        // display, rather than exposing the invariant stored number.
+        const bool report=layout_.kind==linaccess::AccessDocumentKind::Report;
+        const bool defaultReportCurrency=report&&linaccess::defaultReportCurrencyDisplay(value,control.format,control.decimalPlaces,control.controlSource,control.runningSum!=0);
+        if((control.format.isEmpty()&&!defaultReportCurrency) || (line && line->hasFocus() && !line->isReadOnly())) {setText(widget,editing,value.kind==linaccess::VbaValue::Kind::Null);return;}
         if(value.kind==linaccess::VbaValue::Kind::Null) {
             const auto literal=linaccess::accessExplicitNullDisplay(control.format.toUtf8().toStdString());
             setText(widget,literal?QString::fromStdString(*literal):QString{},true);return;
         }
         if(value.kind==linaccess::VbaValue::Kind::Error) return;
-        try {setText(widget,QString::fromStdString(linaccess::formatAccessTableNumber(value,control.format.toUtf8().toStdString(),control.decimalPlaces).asText()));}
-        catch(const linaccess::VbaRuntimeError& failure) {widget->setProperty("la_format_error",failure.number);setText(widget,"#Fehler ("+QString::number(failure.number)+")");}
+        try {
+            const auto formatted=report?linaccess::formatNativeReportControl(value,control.format,control.decimalPlaces,control.controlSource,control.runningSum!=0):
+                linaccess::formatAccessTableNumber(value,control.format.toUtf8().toStdString(),control.decimalPlaces);
+            setText(widget,QString::fromStdString(formatted.asText()));
+        }catch(const linaccess::VbaRuntimeError& failure) {widget->setProperty("la_format_error",failure.number);setText(widget,"#Fehler ("+QString::number(failure.number)+")");}
         return;
     }
 }

@@ -3,6 +3,7 @@
 #include <QLineEdit>
 #include <QJsonDocument>
 #include "access_format.hpp"
+#include "native_report_display_format.hpp"
 #include "native_report_text_layout.hpp"
 #include "native_printout_arguments.hpp"
 #include "native_find_value.hpp"
@@ -1117,7 +1118,13 @@ void AccessFormPreview::printReportDirect(const linaccess::NativePrintOutArgumen
 bool AccessFormPreview::renderLayout(QPrinter& printer) {
     for(const auto& widget:controls_) if(widget && widget->property("la_format_error").toInt()) return false;
     for(const auto& control:layout_.controls) if(control.type=="TextBox" && !control.format.isEmpty()) {
-        try {const auto actual=getFieldValue(control.name.toStdString());if(actual.kind!=linaccess::VbaValue::Kind::Null && actual.kind!=linaccess::VbaValue::Kind::Error) (void)linaccess::formatAccessTableNumber(actual,control.format.toStdString(),control.decimalPlaces);}catch(const std::exception&) {return false;}
+        try {
+            const auto actual=getFieldValue(control.name.toStdString());
+            if(actual.kind!=linaccess::VbaValue::Kind::Null&&actual.kind!=linaccess::VbaValue::Kind::Error) {
+                if(layout_.kind==linaccess::AccessDocumentKind::Report)(void)linaccess::formatNativeReportControl(actual,control.format,control.decimalPlaces,control.controlSource,control.runningSum!=0);
+                else (void)linaccess::formatAccessTableNumber(actual,control.format.toStdString(),control.decimalPlaces);
+            }
+        } catch(const std::exception&) {return false;}
     }
     auto* canvas = findChild<QWidget*>("access-form-canvas");
     if (!canvas || canvas->width()<=0 || canvas->height()<=0) return false;

@@ -486,3 +486,32 @@ no conditional background fill, preserved section color, and restoration
 of the original palette, font and source rows. Arbitrary calculated
 condition operands, other transparent bands, incompatible original
 display masks and incomplete group metadata remain guarded.
+
+### Observed Access 11 report Text display with nonmatching formats
+
+An Access 2003 RTF export of the exact original Kassenbericht design with two
+fixed artificial rows (the original report query was replaced only in a
+temporary copy) directly showed `LottoEIN` and `LottoAus` unchanged despite
+their custom numeric currency Format property. On the second row, both
+calculated labels were empty. The page footer retained its supplied long
+German date string despite `Short Date`. It also displayed `SEITE 1 VON 1`.
+The original-data export separately failed in Access on its `Format$` query.
+This reference is not an original-data report or a pixel-level print oracle.
+
+The native report TextBox now preserves valid bounded Text if its existing
+formatter reports type mismatch 13 for the observed currency mask
+`#,##0.00 €;-#,##0.00 €` or `Short Date`. Other masks, non-Text values,
+invalid text, forms, datasheets, and explicit VBA/SQL Format calls use their
+existing paths. The actual RTF also represents negative currency with a
+leading currency symbol; the physical PDF/print layout and additional
+numeric display conventions are not established by this text export.
+
+The same reference established that the directly bound `LottoAus` Currency
+control has no explicit Format property, but displays `-€ 5,67` and `€ 0,00`
+under the Austrian currency settings. The native report now supplies the
+existing regional Currency formatter for an ordinary directly bound, proven Currency
+value with no explicit report Format and automatic DecimalPlaces. RunningSum
+controls retain their existing exact display (the reference did not include one). Explicit
+masks retain priority, non-Currency values and other document kinds are not
+changed, and the typed value is retained. Additional inherited source-field
+custom formats and pixel-level printer parity are separate work.
