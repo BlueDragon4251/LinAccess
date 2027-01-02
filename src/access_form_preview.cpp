@@ -4113,8 +4113,12 @@ std::shared_ptr<linaccess::NativeConditionalCollection> AccessFormPreview::makeC
         const auto reference=rule.type==1?QString::fromUtf8(rule.expressionControl).toCaseFolded():key;
         auto* operandWidget=controls_.value(reference).data();
         const auto operand=std::find_if(layout_.controls.cbegin(),layout_.controls.cend(),[&](const auto& c){return c.name.toCaseFolded()==reference;});
-        if(!operandWidget||operand==layout_.controls.cend()||operand->type!="TextBox"||!qobject_cast<QLineEdit*>(operandWidget))
-            throw VbaRuntimeError(3251,"Conditional reference requires a supported textbox");
+        if(!operandWidget||operand==layout_.controls.cend())
+            throw VbaRuntimeError(3251,"Conditional reference unavailable");
+        const auto comboOperand=rule.type==1&&operand->type=="ComboBox"&&qobject_cast<QComboBox*>(operandWidget)
+            &&columnIndex(operand->controlSource,dataColumns_)>=0;
+        if(!comboOperand&&(operand->type!="TextBox"||!qobject_cast<QLineEdit*>(operandWidget)))
+            throw VbaRuntimeError(3251,"Conditional reference requires a supported textbox or bound lookup operand");
         (void)resolveOleColor(rule.style.foreColor);(void)resolveOleColor(rule.style.backColor);
         collection->rules.push_back(std::make_shared<NativeConditionalRule>(rule));
     }
@@ -4183,10 +4187,29 @@ linaccess::VbaValue AccessFormPreview::nativeConditionalOperand(const QString& t
     const auto key=name.toCaseFolded();const auto* widget=controls_.value(key).data();
     const auto found=std::find_if(layout_.controls.cbegin(),layout_.controls.cend(),[&](const auto& item){return item.name.toCaseFolded()==key;});
     if(!widget||found==layout_.controls.cend())throw VbaRuntimeError(2465,"Conditional reference unavailable");
-    if(found->type!="TextBox"||!qobject_cast<const QLineEdit*>(widget))throw VbaRuntimeError(3251,"Conditional reference requires a textbox");
-    if(rule.type==2)return VbaValue::logical(QApplication::focusWidget()==widget);
     const auto source=found->controlSource.trimmed();
+    const auto* combo=qobject_cast<const QComboBox*>(widget);
+    const bool comboOperand=rule.type==1&&found->type=="ComboBox"&&combo&&columnIndex(source,dataColumns_)>=0;
+    if(!comboOperand&&(found->type!="TextBox"||!qobject_cast<const QLineEdit*>(widget)))throw VbaRuntimeError(3251,"Conditional reference requires a supported textbox or bound lookup operand");
+    if(rule.type==2)return VbaValue::logical(QApplication::focusWidget()==widget);
     const auto type=widget->property("la_sql_type").toString().toUpper();
+    std::optional<VbaValue> comboFallback;
+    if(comboOperand&&(!combo->property("la_rows_loaded").toBool()||
+        (!combo->property("la_null").toBool()&&(combo->currentIndex()<0||combo->currentText()!=combo->itemText(combo->currentIndex()))))) {
+        // A lazy lookup must not trigger a row-source fetch or treat its
+        // displayed caption/editor text as a key. On a stable bound
+        // record, read the already loaded physical form value instead.
+        if(!dataSourceAvailable_||formRecordsetDeletedOrdinal_||pendingControls_.contains(found->name)||bufferedTextControls_.contains(found->name))
+            throw VbaRuntimeError(3251,"Conditional lookup requires a stable bound value");
+        const auto column=columnIndex(source,dataColumns_);
+        const auto canonical=dataColumns_.at(column).toCaseFolded();const auto declared=dataTypes_.value(canonical);
+        if(recordFieldEdits_.contains(canonical))comboFallback=qtFieldValue(recordFieldEdits_.value(canonical),declared);
+        else if(currentRecordIndex_>0&&currentRecordIndex_<=recordRows_.size())comboFallback=qtFieldValue(recordRows_.at(currentRecordIndex_-1).at(column),declared);
+        else if(currentRecordIndex_==0&&tableLiteralDefaults_.contains(canonical))comboFallback=qtFieldValue(tableLiteralDefaults_.value(canonical),declared);
+        else if(combo->property("la_null").toBool())comboFallback=VbaValue{};
+        else throw VbaRuntimeError(3251,"Conditional lookup bound value unavailable");
+    }
+    const auto read=[&]{return comboFallback?*comboFallback:getFieldValue(key.toUtf8().toStdString());};
     if(source.startsWith('=')){
         // Consume only an already evaluated calculated textbox result.
         // Match applies the exact same typed numeric/text rules as for
@@ -4200,13 +4223,13 @@ linaccess::VbaValue AccessFormPreview::nativeConditionalOperand(const QString& t
         if(!source.isEmpty()&&(columnIndex(source,dataColumns_)<0||
            !QSet<QString>{"TEXT","MEMO","LONGTEXT","CHAR","VARCHAR"}.contains(type)))
             throw VbaRuntimeError(3251,"Conditional text reference requires a text textbox");
-        return getFieldValue(key.toUtf8().toStdString());
+        return read();
     }
     if(columnIndex(source,dataColumns_)<0)
         throw VbaRuntimeError(3251,"Conditional reference requires a directly bound numeric textbox");
     if(!QSet<QString>{"INTEGER","INT","INTEGER1","INTEGER2","INTEGER4","CURRENCY_TICKS","DECIMAL_EXACT"}.contains(type))
         throw VbaRuntimeError(3251,"Conditional reference requires exact numeric data");
-    return getFieldValue(key.toUtf8().toStdString());
+    return read();
 }
 void AccessFormPreview::refreshConditionalFormats() {refreshConditionalFormats(true);}
 void AccessFormPreview::refreshConditionalFormats(bool allowCalculated) {

@@ -3728,6 +3728,59 @@ End
     assert(reopened.close());
 }
 
+void testNativeConditionalLookupReference() {
+    using namespace linaccess;
+    auto db=QSqlDatabase::addDatabase("QSQLITE","native-conditional-lookup");db.setDatabaseName(":memory:");assert(db.open());
+    QSqlQuery q(db);assert(q.exec("CREATE TABLE LookupRuleRows(ID INTEGER4 PRIMARY KEY, ChoiceID INTEGER4, Note TEXT)"));assert(q.exec("INSERT INTO LookupRuleRows VALUES(1,1,'first'),(2,2,'second'),(3,NULL,'missing')"));q.finish();
+    const QByteArray source=R"FORM(Begin Form
+RecordSource ="LookupRuleRows"
+DefaultView =0
+ViewsAllowed =1
+Width =5000
+AllowAdditions =0
+Begin Section
+Height =1200
+Begin ComboBox
+Name ="Choice"
+ControlSource ="ChoiceID"
+RowSourceType ="Value List"
+RowSource ="1;Alpha;2;Beta"
+ColumnCount =2
+BoundColumn =1
+ColumnWidths ="0;1440"
+Width =1600
+Height =300
+End
+Begin TextBox
+Name ="Note"
+ControlSource ="Note"
+ForeColor =0
+BackColor =16777215
+Top =400
+Width =2600
+Height =300
+End
+End
+End
+)FORM";
+    AccessFormPreview preview("Bound lookup conditional operand",source,{},db);preview.show();QApplication::processEvents();
+    auto root=makePreviewFormObject(preview);auto* note=preview.findChild<QLineEdit*>("access-control-Note");auto* combo=preview.findChild<QComboBox*>("access-control-Choice");auto* selector=preview.findChild<QComboBox*>("access-record-selector");assert(note&&combo&&selector);
+    auto rules=root->objectMember("Note",{}).object->objectMember("FormatConditions",{}).object;
+    auto rule=rules->objectMember("Add",{VbaValue::integer(1),VbaValue::missing(),VbaValue::string("[Choice] = 2")}).object;
+    rule->assign("BackColor",VbaValue::longInteger(65535));
+    assert(!combo->property("la_rows_loaded").toBool());
+    selector->setCurrentIndex(2);QApplication::processEvents();assert(!combo->property("la_rows_loaded").toBool()&&note->palette().color(QPalette::Active,QPalette::Base)==QColor(Qt::yellow)&&!note->property("la_conditional_error").toInt());
+    selector->setCurrentIndex(1);QApplication::processEvents();root->objectMember("Choice",{}).object->member("Requery",{});
+    const auto state=[&](int row,int value,QString caption,QColor color){selector->setCurrentIndex(row);QApplication::processEvents();assert(root->item("Choice").asNumber()==value&&combo->currentText()==caption&&note->palette().color(QPalette::Active,QPalette::Base)==color&&!note->property("la_conditional_error").toInt());};
+    state(1,1,"Alpha",Qt::white);state(2,2,"Beta",Qt::yellow);selector->setCurrentIndex(3);QApplication::processEvents();assert(root->item("Choice").kind==VbaValue::Kind::Null&&note->palette().color(QPalette::Active,QPalette::Base)==QColor(Qt::white));
+    state(1,1,"Alpha",Qt::white);root->assignItem("Choice",VbaValue::integer(2));assert(root->item("Choice").asNumber()==2&&combo->currentText()=="Beta"&&note->palette().color(QPalette::Active,QPalette::Base)==QColor(Qt::yellow));root->member("Undo",{});state(1,1,"Alpha",Qt::white);
+    const QJsonObject condition{{"type",1},{"expression1","[Choice] = 2"},{"font_bold",false},{"font_italic",false},{"font_underline",false},{"fore_color",0},{"back_color",65535}};
+    const auto design=nativeConditionalDesign(QJsonObject{{"Note",QJsonArray{condition}}},parseAccessFormLayout(QString::fromUtf8(source)));assert(design.size()==1);
+    int error=0;try{(void)nativeConditionalDesign(QJsonObject{{"Choice",QJsonArray{condition}}},parseAccessFormLayout(QString::fromUtf8(source)));}catch(const VbaRuntimeError& e){error=e.number;}assert(error==3251);
+    assert(!preview.hasUnsavedChanges()&&preview.close());assert(q.exec("SELECT ChoiceID FROM LookupRuleRows ORDER BY ID")&&q.next()&&q.value(0).toInt()==1&&q.next()&&q.value(0).toInt()==2&&q.next()&&q.value(0).isNull()&&!q.next());q.finish();
+    std::cout<<"Bound lookup conditional operand: actual typed key rather than caption, navigation, Null, Undo and saved rule validation verified\n";
+}
+
 void testNativeConditionalFractionalSign() {
     using namespace linaccess;
     const NativeConditionalStyle style{true,false,false,0,65535};
@@ -4831,6 +4884,7 @@ void testFormObjects() {
     testNativeDigitAutoTab();
     testNativeRequiredDigitMasks();
     testNativeControlTips();
+    testNativeConditionalLookupReference();
     testNativeConditionalFractionalSign();
     testNativeDisabledLockedTextboxAppearance();
     testNativeUnboundConditionalRules();

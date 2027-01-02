@@ -388,3 +388,13 @@ current Enabled/Locked state instead of accidentally restoring the base
 background or disabled text color. A nonmatch, condition error or rule
 deletion clears the matched appearance. No expression is evaluated by the
 state-only repaint and no data or VBA behavior changes.
+
+### Bound lookup expression operands
+
+A supported textbox's conditional expression may refer to a directly
+bound ComboBox in the same single form. A loaded matching row supplies
+its actual typed bound value, not its caption. Where the list is still
+lazy/unloaded, an unchanged bound record supplies its existing typed
+value without fetching the row source. Unsupported or unmatched pending
+editor input is refused. Null, numeric key/caption separation, navigation
+and Undo are exercised; the target remains a supported textbox.
