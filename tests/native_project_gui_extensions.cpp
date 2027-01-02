@@ -3687,6 +3687,41 @@ void testNativeQueryCalculatedReverse(MainWindow& window,QSqlDatabase db) {
     assert(sql.exec("SELECT count(*) FROM Rückgabe")&&sql.next()&&sql.value(0).toInt()==4);sql.finish();assert(sql.exec("DROP TABLE reverse_calc_join"));assert(sql.exec("DROP TABLE Rückgabe"));
 }
 
+void testNativeQueryRightJoinBudget(MainWindow& window,QSqlDatabase db) {
+    using namespace linaccess;
+    QSqlQuery sql(db);assert(sql.exec("CREATE TABLE reverse_budget_l(id INTEGER4 PRIMARY KEY)"));
+    assert(sql.exec("CREATE TABLE reverse_budget_r(id INTEGER4 PRIMARY KEY)"));
+    assert(sql.exec("WITH RECURSIVE seq(n) AS (VALUES(1) UNION ALL SELECT n+1 FROM seq WHERE n<2000) INSERT INTO reverse_budget_r SELECT n FROM seq"));
+    assert(sql.exec("INSERT INTO reverse_budget_l SELECT id FROM reverse_budget_r WHERE id%2=0"));sql.finish();
+    const QString name="Native recovered right join";
+    const QString sourceSql="SELECT reverse_budget_r.id AS rid,IIf(reverse_budget_l.id=reverse_budget_r.id,1,0) AS matched FROM reverse_budget_l RIGHT JOIN reverse_budget_r ON reverse_budget_l.id=reverse_budget_r.id ORDER BY reverse_budget_r.id";
+    const auto recovered=nativeQueryDesignFromSql(db,sourceSql);assert(recovered);
+    const auto originalPlan=compileAccessQuery(sourceSql),canonicalPlan=compileAccessQuery(recovered->sql);
+    assert(!originalPlan.rightJoinSql.isEmpty()&&!canonicalPlan.rightJoinSql.isEmpty()&&recovered->state.value("joins").toArray()[0].toObject().value("kind").toString()=="RIGHT");
+    const auto original=executeAccessQueryPlan(db,originalPlan,{}),canonical=executeAccessQueryPlan(db,canonicalPlan,{});
+    assert(original.columns==canonical.columns&&original.columnTypes==canonical.columnTypes&&original.rows==canonical.rows&&canonical.rows.size()==2000);
+    for(int row=0;row<2000;++row)assert(canonical.rows[row][0].toInt()==row+1&&canonical.rows[row][1].toInt()==((row+1)%2==0?1:0));
+    QTimer::singleShot(0,&window,[&]{
+        auto* editor=qobject_cast<QDialog*>(QApplication::activeModalWidget());assert(editor&&editor->objectName()=="native-query-designer");
+        editor->findChild<QLineEdit*>("native-query-name")->setText(name);auto* source=editor->findChild<QPlainTextEdit*>("native-query-sql");source->setPlainText(sourceSql);
+        QTimer::singleShot(0,editor,[&]{
+            auto* dialog=qobject_cast<QDialog*>(QApplication::activeModalWidget());assert(dialog&&dialog->objectName()=="native-query-builder");
+            auto* grid=dialog->findChild<QTableWidget*>("native-query-builder-fields");assert(grid&&grid->rowCount()==3&&grid->item(1,1)->data(Qt::UserRole).toBool());
+            QTimer::singleShot(0,dialog,[&]{
+                auto* joins=qobject_cast<QDialog*>(QApplication::activeModalWidget());assert(joins&&joins->objectName()=="native-query-joins");
+                assert(joins->findChild<QPlainTextEdit*>("native-query-join-sql")->toPlainText().contains("RIGHT JOIN"));joins->reject();
+            });dialog->findChild<QPushButton*>("native-query-builder-joins")->click();
+            grid->item(1,1)->setText("IIf(reverse_budget_l.id=reverse_budget_r.id,2,0)");
+            auto* apply=dialog->findChild<QPushButton*>("native-query-builder-apply");assert(apply&&apply->isEnabled());apply->click();
+        });editor->findChild<QPushButton*>("native-query-design")->click();
+        assert(source->toPlainText()!=sourceSql&&!compileAccessQuery(source->toPlainText()).rightJoinSql.isEmpty());
+        editor->findChild<QPushButton*>("native-query-run")->click();auto* result=editor->findChild<QTableView*>();assert(result&&result->model()->rowCount()==2000&&result->model()->index(1,1).data().toInt()==2&&result->model()->index(1998,1).data().toInt()==0);
+        editor->findChild<QPushButton*>("native-query-save")->click();
+    });action(window,"+ Abfrage")->trigger();
+    const auto revision=findNativeDocument(db,"query",name);assert(revision&&QJsonDocument::fromJson(revision->definition.toUtf8()).object().value("visual_query").toObject().value("design").toObject().value("joins").toArray()[0].toObject().value("kind").toString()=="RIGHT");
+    assert(window.deleteDatabaseObject(1,name).value("error").toInt()==0);assert(sql.exec("DROP TABLE reverse_budget_l"));assert(sql.exec("DROP TABLE reverse_budget_r"));
+}
+
 void testNativeProjectGuiExtensions(MainWindow& window,QSqlDatabase db,const std::function<void(const char*)>& phase) {
     testNativeFocusedRequery(window,db);
     testNativeDataFieldFocus(window,db);
@@ -3702,6 +3737,7 @@ void testNativeProjectGuiExtensions(MainWindow& window,QSqlDatabase db,const std
     testNativeQueryTotalsReverse(window,db);phase("native totals and saved-query source reverse");
     testNativeQueryCriteriaReverse(window,db);phase("native alternative criteria reverse");
     testNativeQueryCalculatedReverse(window,db);phase("native calculated projection reverse");
+    testNativeQueryRightJoinBudget(window,db);phase("native optimized right join reverse");
     testNativePhysicalDefaultKeys(window,db);
     testNativeActivePhysicalDefaultKeys(window,db);
     testNativeJoinedQueryDatasheet(window,db);phase("native joined query editable datasheet");

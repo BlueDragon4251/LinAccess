@@ -406,11 +406,7 @@ std::optional<NativeQueryDesign> reverseSelection(QSqlDatabase database,const QS
             if(!item.calculated.isEmpty()){
                 // Grouped expression ordering/identity is not inferred.
                 if(totals||item.alias.isEmpty())throw ReverseReject{};
-                // Original qryArtNrOPfrei proves that the reconstructed
-                // RIGHT JOIN plus calculated projection can exceed the
-                // current execution budget while the original succeeds.
-                // Keep this combination in SQL view pending runtime proof.
-                for(const auto& join:parsed.joins)if(join.kind=="RIGHT")throw ReverseReject{};
+
                 aliases.insert(item.alias.toCaseFolded());
                 auto row=fieldRow({table,{}},true,item.alias);row.insert("expression",item.calculated);output.append(row);continue;
             }
@@ -482,6 +478,23 @@ std::optional<NativeQueryDesign> reverseSelection(QSqlDatabase database,const QS
         QJsonArray grid;for(const auto& row:rows)grid.append(row);
         const QJsonObject state{{"version",4},{"table",table},{"distinct",parsed.distinct},{"distinctRow",parsed.distinctRow},{"top",parsed.top},{"topPercent",parsed.topPercent},{"totals",totals},{"joins",joins},{"action",QJsonObject{}},{"groups",groupCount},{"parameters",QJsonArray{}},{"fields",grid}};
         const auto generated=designSql(database,state);const auto originalPlan=compileAccessQuery(sql),canonicalPlan=compileAccessQuery(generated);
+        const bool calculatedRight=std::any_of(parsed.projection.cbegin(),parsed.projection.cend(),[](const auto& item){return !item.calculated.isEmpty();})&&
+            std::any_of(parsed.joins.cbegin(),parsed.joins.cend(),[](const auto& item){return item.kind=="RIGHT";});
+        if(calculatedRight){
+            // Both the original and regenerated selection must reach the
+            // existing bounded simple RIGHT-to-LEFT execution path. It
+            // applies only to actual ordinary physical tables, not views.
+            if(originalPlan.rightJoinSql.isEmpty()||canonicalPlan.rightJoinSql.isEmpty()||originalPlan.rightJoinSources.size()!=2||canonicalPlan.rightJoinSources.size()!=2)return {};
+            const auto stablePhysical=[&](const QStringList& names){
+                for(const auto& name:names){
+                    if(!database.tables(QSql::Tables).contains(name,Qt::CaseInsensitive))return false;
+                    QSqlQuery schema(database);schema.prepare("SELECT type,sql FROM temp.sqlite_master WHERE name=? COLLATE NOCASE UNION ALL SELECT type,sql FROM main.sqlite_master WHERE name=? COLLATE NOCASE LIMIT 1");
+                    schema.addBindValue(name);schema.addBindValue(name);
+                    if(!schema.exec()||!schema.next()||schema.value(0).toString()!="table"||schema.value(1).toString().trimmed().startsWith("CREATE VIRTUAL",Qt::CaseInsensitive))return false;
+                }return true;
+            };
+            if(!stablePhysical(originalPlan.rightJoinSources)||!stablePhysical(canonicalPlan.rightJoinSources))return {};
+        }
         if(originalPlan.daoQueryType!=0||!originalPlan.makeTable.isEmpty()||!originalPlan.parameters.isEmpty()||canonicalPlan.daoQueryType!=0||!canonicalPlan.parameters.isEmpty())return {};
         QVector<QString> originalTypes,canonicalTypes;
         const auto originalColumns=accessQueryColumns(database,originalPlan,&originalTypes),canonicalColumns=accessQueryColumns(database,canonicalPlan,&canonicalTypes);

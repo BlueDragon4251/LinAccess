@@ -46,7 +46,12 @@ NativeQuerySources nativeQuerySources(QSqlDatabase database,const QString& main,
             const auto left=condition.value("left_table").toString(),leftField=condition.value("left_field").toString(),rightField=condition.value("right_field").toString(),operation=condition.value("operator").toString();
             if(!previous.contains(left) || !result.fields.value(left).contains(leftField) || !result.fields.value(identity).contains(rightField) || !operations.contains(operation))throw VbaRuntimeError(5,"Ungültige Quelle, Feld oder Vergleichsoperator.");
             predicates.append('('+quote(left)+'.'+quote(leftField)+' '+operation+' '+quote(identity)+'.'+quote(rightField)+')');}
-        result.sql='('+result.sql+' '+kind+" JOIN "+quote(table)+(alias.isEmpty() ? QString{} : " AS "+quote(alias))+" ON "+predicates.join(" AND ")+')';
+        const auto joined=result.sql+' '+kind+" JOIN "+quote(table)+(alias.isEmpty() ? QString{} : " AS "+quote(alias))+" ON "+predicates.join(" AND ");
+        // A single RIGHT equijoin has no surrounding join tree to group.
+        // Leave its root visible to the existing simpleRightJoin optimizer;
+        // every nested or compound source retains the original grouping.
+        const bool simpleRight=joins.size()==1&&kind=="RIGHT"&&conditions.size()==1&&conditions.first().toObject().value("operator").toString()=="=";
+        result.sql=simpleRight?joined:'('+joined+')';
     }
     return result;
 }

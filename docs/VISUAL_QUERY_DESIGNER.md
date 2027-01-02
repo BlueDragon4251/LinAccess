@@ -472,8 +472,29 @@ checks verify null handling, the Unicode table/alias and a LEFT JOIN case.
 During the pinned Kassa differential comparison, the original
 qryArtNrOPfrei completed while the reconstructed RIGHT JOIN with calculated
 output exceeded the existing SQL execution budget (DAO 3035). This combination
-remains in SQL view pending runtime proof; the budget is not weakened and the
-original query is not rewritten. In the corrected bounded scope, 40 of 98
+initially remained in SQL view pending runtime proof; the budget was not
+weakened and the original query was not rewritten. In that bounded stage, 40 of 98
 original query artifacts are recoverable. Of those, 37 return identical
 typed row multisets (176,385 rows), and three return matching missing-parameter
 errors (3061). There are no mismatched accepted results.
+
+
+### Right equijoin with calculated output: existing optimized execution restored
+
+The failure above was reproduced on the unchanged original query and explained
+by the visual generator wrapping every join source in outer parentheses.
+The runtime's existing simple RIGHT-to-LEFT optimization only recognizes a
+top-level single equijoin. The visual generator now leaves that one root
+unwrapped; nested and compound source grouping is unchanged. For calculated
+RIGHT queries, both original and reconstructed SQL must qualify for the
+existing optimization on two ordinary physical tables. The grid retains RIGHT
+as the actual join type; execution uses the established equivalent LEFT
+strategy. No execution limit, original data or original SQL is changed.
+
+The actual query editor recovers the RIGHT join with a calculated IIf field,
+compares all 2,000 typed original and generated rows under the normal execution
+budget, changes the calculation in the grid, runs and saves it. The exact Kassa
+read-only comparison now includes qryArtNrOPfrei: 41 of 98 queries recover,
+38 original/generated typed row multisets match (177,385 total rows, including
+the 1,000 previously failing rows). Three still fail with matching missing
+parameter error 3061; no accepted query differs in result or availability.
