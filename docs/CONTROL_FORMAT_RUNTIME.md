@@ -266,3 +266,14 @@ The synthetic report verifies numeric cross-control precedence followed
 by text equality and inequality, distinct actual PDF colors and an
 uncolored Null band. Calculated text operands, text group footers and
 unknown original rule metadata remain unsupported.
+
+### Conditional-reference archive preflight
+
+The read-only bridge uses a separate manifest-entry variable (PowerShell's
+automatic `$Matches` changes after a successful regex comparison). Its
+preflight hashes the existing exact handoff, the extracted disposable MDB,
+and the twelve matching source-file entries before Access COM is started.
+`-SelfTest -HandoffZip ...` exercises that same preflight without opening
+Access, in addition to the pure metadata reader tests. CI runs the pinned
+synthetic handoff check in Windows PowerShell 5.1. This is separate from
+actual Access 11 COM property observation.

@@ -28,6 +28,17 @@ jobs:
       - name: Exercise the read-only conditional-format metadata reader
         shell: pwsh
         run: ./bridge/Export-LinAccessConditionalReference.ps1 -SelfTest
+      - name: Verify the exact conditional-reference archive in Windows PowerShell 5.1
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $archive = Join-Path $env:RUNNER_TEMP ('linaccess-reference-' + [guid]::NewGuid().ToString('N') + '.zip')
+          try {
+            Invoke-WebRequest -UseBasicParsing -Uri 'https://raw.githubusercontent.com/BlueDragon4251/LinAccess/8db1a778b5c7a17d1440e3681750057f4daae2f5/handoffs/20261229T134322Z-a7479729/LinAccess-Handoff-20261229T134322Z-a7479729.zip' -OutFile $archive
+            & ./bridge/Export-LinAccessConditionalReference.ps1 -SelfTest -HandoffZip $archive
+          } finally {
+            Remove-Item -LiteralPath $archive -Force -ErrorAction SilentlyContinue
+          }
       - name: Exercise handoff ZIP and local Git upload
         shell: pwsh
         run: ./bridge/Export-LinAccessHandoff.ps1 -SelfTest

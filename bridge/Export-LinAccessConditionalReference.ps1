@@ -117,6 +117,59 @@ function Read-ConditionalControl($Control,[string]$Name) {
         return [ordered]@{control=$Name;status='unavailable';stage=$stage;hresult=('0x{0:X8}' -f $_.Exception.HResult)}
     } finally { Release-Reference $conditions }
 }
+# Do not call this variable $matches: PowerShell's automatic $Matches
+# is overwritten by a successful regular expression match, regardless
+# of the variable's capitalization. Keep the manifest object separate.
+function Set-TargetSourceHashes($Manifest,[object[]]$TargetList) {
+    foreach ($target in $TargetList) {
+        $manifestEntries=@($Manifest.objects | Where-Object {$_.kind -eq $target.kind -and $_.name -ceq $target.name -and $_.status -eq 'source_only'})
+        if ($manifestEntries.Count -ne 1) { throw 'Pinned source identity missing or ambiguous.' }
+        $entry=$manifestEntries[0]
+        if ($null -eq $entry.PSObject.Properties['sha256'] -or $null -eq $entry.PSObject.Properties['file']) { throw 'Pinned source hash or path missing.' }
+        $digest=[string]$entry.sha256
+        $file=([string]$entry.file).Replace('\','/')
+        if ($digest -cnotmatch '^[a-f0-9]{64}$' -or $file -cnotmatch '^objects/[0-9]+_(form|report)\.txt$') { throw 'Pinned source hash or path invalid.' }
+        $target['source_hash']=$digest
+        $target['source_file']=$file
+    }
+}
+function Get-ArchiveEntry($Archive,[string]$Name) {
+    $entries=@($Archive.Entries | Where-Object {$_.FullName.Replace('\','/') -ceq $Name})
+    if ($entries.Count -ne 1) { throw 'Missing or ambiguous pinned archive entry.' }
+    return $entries[0]
+}
+function Get-ArchiveEntryHash($Entry) {
+    $stream=$Entry.Open();$sha=[Security.Cryptography.SHA256]::Create()
+    try { return ([BitConverter]::ToString($sha.ComputeHash($stream))).Replace('-','').ToLowerInvariant() }
+    finally { $sha.Dispose();$stream.Dispose() }
+}
+function Read-PinnedHandoff([string]$ArchivePath,[string]$Work,[object[]]$TargetList) {
+    if ((HashFile $ArchivePath) -ne $expectedArchiveHash) { throw 'Handoff ZIP fingerprint mismatch.' }
+    Add-Type -AssemblyName System.IO.Compression
+    Add-Type -AssemblyName System.IO.Compression.FileSystem
+    $zip=[IO.Compression.ZipFile]::OpenRead($ArchivePath)
+    try {
+        $entry=Get-ArchiveEntry $zip 'database-002/bridge/manifest.json'
+        if ($entry.Length -gt 2097152) { throw 'Manifest exceeds bound.' }
+        $stream=$entry.Open()
+        try {
+            $reader=New-Object IO.StreamReader($stream)
+            try { $manifest=ConvertFrom-Json -InputObject $reader.ReadToEnd() } finally { $reader.Dispose() }
+        } finally { $stream.Dispose() }
+        if ($manifest.format -ne 'linaccess-bridge-v1' -or $manifest.access.version -notmatch '^11([.,]|$)' -or $manifest.source.sha256 -ne $expectedDatabaseHash) { throw 'Pinned Access 11 manifest mismatch.' }
+        Set-TargetSourceHashes $manifest $TargetList
+        foreach ($target in $TargetList) {
+            $entry=Get-ArchiveEntry $zip ('database-002/bridge/'+$target.source_file)
+            if ($entry.Length -gt 16777216 -or (Get-ArchiveEntryHash $entry) -ne $target.source_hash) { throw 'Pinned source file fingerprint mismatch.' }
+        }
+        $source=Join-Path $Work 'reference.mdb'
+        $entry=Get-ArchiveEntry $zip ('database-002/'+$manifest.source.filename)
+        if ($entry.Length -ne 31227904) { throw 'Pinned MDB size mismatch.' }
+        [IO.Compression.ZipFileExtensions]::ExtractToFile($entry,$source,$false)
+        if ((HashFile $source) -ne $expectedDatabaseHash) { throw 'Pinned MDB fingerprint mismatch.' }
+        return $source
+    } finally { $zip.Dispose() }
+}
 function Assert-Test([bool]$Condition,[string]$Message) { if (!$Condition) { throw $Message } }
 if ($SelfTest) {
     Assert-Test ($targets.Count -eq 12 -and @($targets | ForEach-Object {$_.controls}).Count -eq 32) 'Target inventory mismatch.'
@@ -142,6 +195,20 @@ if ($SelfTest) {
     Assert-Test ($x.status -eq 'read_empty' -and $x.rules.Count -eq 0) 'Empty collection was misreported.'
     $list.Count=4;$x=Read-ConditionalControl $ctrl 'Amount'
     Assert-Test ($x.status -eq 'unavailable' -and $x.stage -eq 'Count') 'Non-Access-2003 rule count accepted.'
+    $testTargets=@(@{kind='form';name='Example';controls=@('A')})
+    $expected='a'*64
+    $testManifest=[pscustomobject]@{objects=@([pscustomobject]@{kind='form';name='Example';status='source_only';sha256=$expected;file='objects/000001_form.txt'})}
+    Set-TargetSourceHashes $testManifest $testTargets
+    Assert-Test ($testTargets[0].source_hash -ceq $expected -and $testTargets[0].source_file -ceq 'objects/000001_form.txt') 'Manifest source identity was overwritten.'
+    if (![string]::IsNullOrWhiteSpace($HandoffZip)) {
+        $testWork=Join-Path ([IO.Path]::GetTempPath()) ('linaccess-conditional-preflight-'+[guid]::NewGuid().ToString('N'))
+        $null=New-Item -ItemType Directory -Path $testWork
+        try {
+            $testSource=Read-PinnedHandoff (Resolve-Path -LiteralPath $HandoffZip).ProviderPath $testWork $targets
+            Assert-Test ((HashFile $testSource) -eq $expectedDatabaseHash -and @($targets | Where-Object {$_.source_hash -cmatch '^[a-f0-9]{64}$'}).Count -eq 12) 'Actual pinned archive preflight failed.'
+            Write-Host 'Exact handoff preflight passed: MDB and all 12 target source files verified, no Access COM.'
+        } finally { Remove-Item -LiteralPath $testWork -Recurse -Force -ErrorAction SilentlyContinue }
+    }
     Write-Host 'Conditional-format reader checks passed without Access COM or a database.'
     return
 }
@@ -153,40 +220,13 @@ if ([string]::IsNullOrWhiteSpace($OutputDirectory)) {
     $OutputDirectory=Join-Path ([Environment]::GetFolderPath('Desktop')) 'LinAccess-ConditionalReference'
 }
 if (Get-Process -Name MSACCESS -ErrorAction SilentlyContinue) { throw 'Close your open Access windows before this read-only reference.' }
-Add-Type -AssemblyName System.IO.Compression
-Add-Type -AssemblyName System.IO.Compression.FileSystem
-function Get-ArchiveEntry($Archive,[string]$Name) {
-    $entries=@($Archive.Entries | Where-Object {$_.FullName.Replace('\','/') -ceq $Name})
-    if ($entries.Count -ne 1) { throw 'Missing or ambiguous pinned archive entry.' }
-    return $entries[0]
-}
 $archivePath=(Resolve-Path -LiteralPath $HandoffZip).ProviderPath
 if ((HashFile $archivePath) -ne $expectedArchiveHash) { throw 'Handoff ZIP fingerprint mismatch.' }
 $work=Join-Path ([IO.Path]::GetTempPath()) ('linaccess-conditional-reference-'+[guid]::NewGuid().ToString('N'))
 $null=New-Item -ItemType Directory -Path $work
 $access=$null;$databaseOpened=$false;$observations=New-Object 'System.Collections.Generic.List[object]'
 try {
-    $zip=[IO.Compression.ZipFile]::OpenRead($archivePath)
-    try {
-        $entry=Get-ArchiveEntry $zip 'database-002/bridge/manifest.json'
-        if ($entry.Length -gt 2097152) { throw 'Manifest exceeds bound.' }
-        $stream=$entry.Open()
-        try {
-            $reader=New-Object IO.StreamReader($stream)
-            try { $manifest=ConvertFrom-Json -InputObject $reader.ReadToEnd() } finally { $reader.Dispose() }
-        } finally { $stream.Dispose() }
-        if ($manifest.format -ne 'linaccess-bridge-v1' -or $manifest.access.version -notmatch '^11([.,]|$)' -or $manifest.source.sha256 -ne $expectedDatabaseHash) { throw 'Pinned Access 11 manifest mismatch.' }
-        $source=Join-Path $work 'reference.mdb'
-        $entry=Get-ArchiveEntry $zip ('database-002/'+$manifest.source.filename)
-        if ($entry.Length -ne 31227904) { throw 'Pinned MDB size mismatch.' }
-        [IO.Compression.ZipFileExtensions]::ExtractToFile($entry,$source,$false)
-        if ((HashFile $source) -ne $expectedDatabaseHash) { throw 'Pinned MDB fingerprint mismatch.' }
-        foreach ($target in $targets) {
-            $matches=@($manifest.objects | Where-Object {$_.kind -eq $target.kind -and $_.name -ceq $target.name -and $_.status -eq 'source_only'})
-            if ($matches.Count -ne 1 -or $matches[0].sha256 -notmatch '^[a-f0-9]{64}$') { throw 'Pinned source identity missing.' }
-            $target.source_hash=[string]$matches[0].sha256
-        }
-    } finally { $zip.Dispose() }
+    $source=Read-PinnedHandoff $archivePath $work $targets
     $access=New-Object -ComObject Access.Application.11
     $version=[string]$access.Version
     if ($version -notmatch '^11([.,]|$)') { throw 'Access 11.0 required.' }
