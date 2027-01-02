@@ -1526,7 +1526,6 @@ bool AccessFormPreview::renderReport(QPrinter& printer) {
                     if(verified.groupLevel<0)return failure();
                 }
                 for(const auto& rule:*rules){
-                    if(rule.textComparison()&&verified.groupLevel>=0)return failure();
                     const auto name=rule.type==1?QString::fromUtf8(rule.expressionControl).toCaseFolded():key;
                     const auto reference=std::find_if(layout_.controls.cbegin(),layout_.controls.cend(),[&](const auto& c){return c.name.toCaseFolded()==name;});
                     if(reference==layout_.controls.cend()||reference->type!="TextBox"||reference->runningSum)return failure();
@@ -1539,6 +1538,7 @@ bool AccessFormPreview::renderReport(QPrinter& printer) {
                     const bool groupHeader=verified.header||footerHeader;
                     auto field=reference->controlSource.trimmed();QString aggregateControl;
                     if(verified.groupLevel>=0&&!groupHeader){
+                        if(rule.textComparison())return failure();
                         static const QRegularExpression sum(R"SUM(^=\s*Sum\s*\(\s*\[([^\[\]]+)\]\s*\)\s*$)SUM",QRegularExpression::CaseInsensitiveOption);
                         const auto match=sum.match(field);
                         if(!match.hasMatch())return failure();
@@ -2215,11 +2215,20 @@ bool AccessFormPreview::renderReport(QPrinter& printer) {
                             const auto type=runningColumnTypes[rule.column];
                             operand=linaccess::qtFieldValue(recordRows_[band.group->first].value(rule.column),type);
                             const bool isNull=operand.kind==linaccess::VbaValue::Kind::Null;
-                            const auto exact=isNull?linaccess::VbaValue{}:linaccess::nativeConditionalNumber(operand,false);
+                            const bool textOperand=rule.condition.textComparison();
+                            if(!isNull&&textOperand)(void)linaccess::nativeConditionalFoldText(operand);
+                            const auto exact=isNull||textOperand?linaccess::VbaValue{}:linaccess::nativeConditionalNumber(operand,false);
                             for(int row=band.group->first+1;row<band.group->second;++row){
                                 const auto value=linaccess::qtFieldValue(recordRows_[row].value(rule.column),type);
-                                if((value.kind==linaccess::VbaValue::Kind::Null)!=isNull||(!isNull&&linaccess::decimalCompare(linaccess::nativeConditionalNumber(value,false),exact)!=0))
+                                if((value.kind==linaccess::VbaValue::Kind::Null)!=isNull)
                                     return controlFailure("ReportConditionalFormat: Gruppen-Kopfwert ist nicht konstant.");
+                                if(isNull)continue;
+                                // The comparison itself follows the bounded text lane. Proving
+                                // one actual header value is stricter: case or value variation
+                                // across the group cannot establish which row Access would use.
+                                const bool same=textOperand?(value.kind==operand.kind&&value.text==operand.text):
+                                    linaccess::decimalCompare(linaccess::nativeConditionalNumber(value,false),exact)==0;
+                                if(!same)return controlFailure("ReportConditionalFormat: Gruppen-Kopfwert ist nicht konstant.");
                             }
                         }else operand=linaccess::qtFieldValue(recordRows_[band.record-1].value(rule.column),runningColumnTypes[rule.column]);
                         if(!rule.condition.matches(operand))continue;

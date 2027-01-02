@@ -106,7 +106,11 @@ inline NativeConditionalDesign nativeConditionalDesign(const QJsonValue& value,c
                 if(two!=rule.contains("expression2"))throw VbaRuntimeError(450,"Conditional design comparison argument count");
                 parsed=nativeConditionalRule(op,first,two?std::optional<VbaValue>(expression(rule.value("expression2"))):std::nullopt,style);
             }
-            if(report&&target->section!="Section"&&parsed.textComparison())throw VbaRuntimeError(3251,"Group band conditions require numeric operands");
+            if(report&&target->section!="Section"&&parsed.textComparison()){
+                const auto* operand=type==1?control(QString::fromUtf8(parsed.expressionControl)):target;
+                const auto* band=nativeConditionalGroupBand(layout,*operand);
+                if(!band||!band->header)throw VbaRuntimeError(3251,"Text group conditions require a proved header field");
+            }
             rules.push_back(std::move(parsed));
         }
         result.insert(key,std::move(rules));

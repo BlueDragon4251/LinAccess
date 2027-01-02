@@ -622,6 +622,40 @@ void testNativeSavedGroupConditionalDesign() {
     assert(q.exec("SELECT amount FROM GroupRuleRows ORDER BY ID"));for(const auto v:{60001,40000,-80000,179999,20000,10000})assert(q.next()&&q.value(0).toLongLong()==v);assert(q.next()&&q.value(0).isNull()&&!q.next());q.finish();std::cout<<"Native saved group conditional report: exact Currency sum, fixed header colors, constant header precedence, real PDF colors and cross-band refusal verified\n";
 }
 
+void testNativeSavedTextGroupConditionalDesign() {
+    using namespace linaccess;
+    QTemporaryDir output;assert(output.isValid());auto db=QSqlDatabase::addDatabase("QSQLITE","native-saved-text-group-conditional");db.setDatabaseName(":memory:");assert(db.open());
+    QSqlQuery q(db);assert(q.exec("CREATE TABLE TextGroupRuleRows(id INTEGER4 PRIMARY KEY, grp TEXT, amount INTEGER4)"));
+    assert(q.exec("INSERT INTO TextGroupRuleRows VALUES(1,'ALPHA',6),(2,'ALPHA',7),(3,'ALPHA',8),(4,'BETA',9),(5,'BETA',10),(6,NULL,3)"));
+    assert(q.exec("CREATE TABLE _la_objects(kind TEXT NOT NULL,name TEXT NOT NULL,definition TEXT NOT NULL,PRIMARY KEY(kind,name))"));
+    assert(q.exec("CREATE TABLE _la_access_artifacts(id INTEGER PRIMARY KEY,kind TEXT,name TEXT,source_bytes BLOB,source_sha256 TEXT,status TEXT,format TEXT)"));q.finish();
+    const QJsonObject magenta{{"type",0},{"operator",2},{"expression1","\"alpha\""},{"font_bold",true},{"font_italic",false},{"font_underline",false},{"fore_color",0},{"back_color",16711935}};
+    auto cyan=magenta;cyan["operator"]=3;cyan["back_color"]=16776960;
+    auto yellow=magenta;yellow["type"]=1;yellow.remove("operator");yellow["expression1"]="[native_group_header_0] = \"beta\"";yellow["back_color"]=65535;
+    const QString name="Saved text group conditions";
+    const QJsonObject def{{"sql","SELECT grp,amount FROM TextGroupRuleRows ORDER BY id"},{"groups",QJsonArray{QJsonObject{{"field","grp"},{"header",true},{"footer_expression","=Sum([amount])"}}}},{"conditional_formats",QJsonObject{{"native_group_header_0",QJsonArray{magenta,cyan}},{"native_group_footer_0",QJsonArray{yellow}}}}};
+    (void)storeNativeDesign(db,"report",name,def,{});const auto stored=loadNativeStoredReport(db,name);assert(stored);
+    AccessFormPreview preview(name,stored->layout,stored->code,db,nullptr,false,{},std::nullopt,0,-1,stored->recordSource);const auto file=output.filePath("text-group.pdf");assert(preview.exportReportPdf(file)&&preview.close());
+    const auto rasterTool=QStandardPaths::findExecutable("pdftoppm");
+    const auto raster=[&](const QString& pdf,const QString& prefix){QProcess process;process.start(rasterTool,{"-r","96","-png",pdf,prefix});assert(process.waitForFinished(20000)&&process.exitCode()==0);};
+    const auto rows=[](const QString& path,QColor color){const QImage page(path);assert(!page.isNull());QList<int> ys;for(int y=0;y<page.height();++y){int pixels=0;for(int x=0;x<page.width();++x)if(page.pixelColor(x,y)==color)++pixels;if(pixels>=40)ys.append(y);}return ys;};
+    if(!rasterTool.isEmpty()){
+        const auto prefix=output.filePath("text-group-colors");raster(file,prefix);const auto path=prefix+"-1.png";const auto m=rows(path,Qt::magenta),c=rows(path,Qt::cyan),y=rows(path,Qt::yellow);assert(m.size()>=10&&c.size()>=10&&y.size()>=10&&m.last()<c.first()&&c.last()<y.first());
+        for(const auto& band:{m,c,y})assert(band.last()-band.first()+1<=25);
+    }
+    auto invalid=def;invalid["conditional_formats"]=QJsonObject{{"native_group_footer_0",QJsonArray{magenta}}};int error=0;try{(void)nativeStoredReport(name,invalid,db);}catch(const VbaRuntimeError& e){error=e.number;}assert(error==3251);
+    const QJsonObject repeatDef{{"sql","SELECT grp,amount FROM TextGroupRuleRows WHERE grp='ALPHA' ORDER BY id"},{"groups",QJsonArray{QJsonObject{{"field","grp"},{"header",true},{"repeat_header",true}}}},{"detail_force_new_page",2},{"conditional_formats",QJsonObject{{"native_group_header_0",QJsonArray{magenta}}}}};
+    const QString repeatName="Saved repeated text group conditions";(void)storeNativeDesign(db,"report",repeatName,repeatDef,{});const auto repeat=loadNativeStoredReport(db,repeatName);assert(repeat);
+    AccessFormPreview repeated(repeatName,repeat->layout,repeat->code,db,nullptr,false,{},std::nullopt,0,-1,repeat->recordSource);assert(repeated.findChild<QPrintPreviewWidget*>("access-report-pages")->pageCount()==3);
+    const auto repeatFile=output.filePath("repeat-text-group.pdf");assert(repeated.exportReportPdf(repeatFile)&&repeated.close());
+    if(!rasterTool.isEmpty()){
+        const auto prefix=output.filePath("repeat-text-colors");raster(repeatFile,prefix);
+        for(int page=1;page<=3;++page){const auto m=rows(prefix+"-"+QString::number(page)+".png",Qt::magenta);assert(m.size()>=10&&m.last()-m.first()+1<=25);}
+    }
+    assert(q.exec("SELECT grp,amount FROM TextGroupRuleRows ORDER BY id"));for(int i=0;i<6;++i){assert(q.next()&&q.value(1).toInt()==(i<5?i+6:3));if(i<5)assert(q.value(0).toString()==(i<3?"ALPHA":"BETA"));else assert(q.value(0).isNull());}assert(!q.next());q.finish();
+    std::cout<<"Native saved text group conditional report: equality, inequality, constant header expression, Null, repeated header PDF and unchanged source verified\n";
+}
+
 void testReportConditionalReferenceDetail() {
     using namespace linaccess;
     QTemporaryDir output;assert(output.isValid());auto db=QSqlDatabase::addDatabase("QSQLITE","native-report-conditional-reference");db.setDatabaseName(":memory:");assert(db.open());
@@ -772,12 +806,12 @@ void testReportConditionalReferenceGroupSum(bool currency) {
 }
 
 
-void testReportConditionalHeaderInvariant() {
+void testReportConditionalHeaderInvariant(bool text=false) {
     using namespace linaccess;
-    QTemporaryDir output;assert(output.isValid());auto db=QSqlDatabase::addDatabase("QSQLITE","native-group-conditional-invariant");db.setDatabaseName(":memory:");assert(db.open());
+    QTemporaryDir output;assert(output.isValid());auto db=QSqlDatabase::addDatabase("QSQLITE",text?"native-group-conditional-text-invariant":"native-group-conditional-invariant");db.setDatabaseName(":memory:");assert(db.open());
     QSqlQuery query(db);
-    assert(query.exec("CREATE TABLE native_header_conditional(id INTEGER4 PRIMARY KEY,grp TEXT,kind INTEGER4,amount INTEGER4)"));
-    assert(query.exec("INSERT INTO native_header_conditional VALUES(1,'A',3,6),(2,'A',3,7),(3,'B',4,8),(4,'B',4,9),(5,'C',NULL,1),(6,'C',NULL,2)"));
+    assert(query.exec(text?"CREATE TABLE native_header_conditional(id INTEGER4 PRIMARY KEY,grp TEXT,kind TEXT,amount INTEGER4)":"CREATE TABLE native_header_conditional(id INTEGER4 PRIMARY KEY,grp TEXT,kind INTEGER4,amount INTEGER4)"));
+    assert(query.exec(text?"INSERT INTO native_header_conditional VALUES(1,'A','ALPHA',6),(2,'A','ALPHA',7),(3,'B','BETA',8),(4,'B','BETA',9),(5,'C',NULL,1),(6,'C',NULL,2)":"INSERT INTO native_header_conditional VALUES(1,'A',3,6),(2,'A',3,7),(3,'B',4,8),(4,'B',4,9),(5,'C',NULL,1),(6,'C',NULL,2)"));
     assert(query.exec("CREATE TABLE _la_access_artifacts(id INTEGER PRIMARY KEY,source_sha256 TEXT,source_filename TEXT,kind TEXT,name TEXT,status TEXT,format TEXT,detail TEXT,source_bytes BLOB)"));query.finish();
     const QString sql="SELECT id,grp,kind,amount FROM native_header_conditional ORDER BY id";
     const auto stored=nativeStoredReport("GroupHeaderRule",QJsonObject{{"sql",sql},{"title","GROUP_HEADER_RULE"},{"groups",QJsonArray{QJsonObject{{"field","grp"},{"header",true},{"footer_expression","=Sum([amount])"}}}}},db);
@@ -788,7 +822,7 @@ void testReportConditionalHeaderInvariant() {
     const QByteArray footer="Name =\"native_group_footer_0\"\nControlSource =\"=Sum([amount])\"";
     assert(source.contains(footer));source.replace(footer,footer+"\nBackStyle =1\nBackColor =16777215\nForeColor =0\nConditionalFormat = Begin\n0x0102\nEnd");
     const QString origin(64,'a'),archive(64,'b'),hash=QString::fromLatin1(QCryptographicHash::hash(source,QCryptographicHash::Sha256).toHex());
-    const QJsonObject condition{{"index",0},{"type",1},{"operator",QJsonValue::Null},{"expression1",QJsonObject{{"managed_type","String"},{"value","[KindCode]<>4"}}},{"expression2",QJsonValue::Null},{"fore_color",0},{"back_color",65535},{"font_bold",true},{"font_italic",false},{"font_underline",false},{"enabled",true}};
+    const QJsonObject condition{{"index",0},{"type",1},{"operator",QJsonValue::Null},{"expression1",QJsonObject{{"managed_type","String"},{"value",text?"[KindCode]<>\"beta\"":"[KindCode]<>4"}}},{"expression2",QJsonValue::Null},{"fore_color",0},{"back_color",65535},{"font_bold",true},{"font_italic",false},{"font_underline",false},{"enabled",true}};
     const QJsonObject obj{{"kind","report"},{"name","GroupHeaderRule"},{"source_sha256",hash},{"status","inspected"},{"controls",QJsonArray{
         QJsonObject{{"control","native_group_footer_0"},{"status","read"},{"count",1},{"rules",QJsonArray{condition}}}}}};
     const auto packet=QJsonDocument(QJsonObject{{"format","linaccess-access11-conditional-reference-v1"},{"source_sha256",origin},{"handoff_sha256",archive},{"access_version","11.0"},{"view","design"},{"records_read",false},{"vba_requested",false},{"objects",QJsonArray{obj}}}).toJson();
@@ -813,7 +847,7 @@ void testReportConditionalHeaderInvariant() {
         for(int y=0;y<page.height();++y){int pixels=0;for(int x=0;x<page.width();++x)if(page.pixelColor(x,y)==QColor(Qt::yellow))++pixels;if(pixels>=40)ys.append(y);}
         assert(ys.size()>=10&&ys.last()-ys.first()+1<=25);
     }
-    assert(query.exec("UPDATE native_header_conditional SET kind=4 WHERE id=2"));query.finish();
+    assert(query.exec(text?"UPDATE native_header_conditional SET kind='alpha' WHERE id=2":"UPDATE native_header_conditional SET kind=4 WHERE id=2"));query.finish();
     {
         AccessFormPreview rejected("GroupHeaderRule",source,{},db);
         assert(rejected.hasDataSource()&&!rejected.exportReportPdf(target));
@@ -821,7 +855,7 @@ void testReportConditionalHeaderInvariant() {
     }
     assert(previous.open(QIODevice::ReadOnly)&&previous.readAll()==pdf);previous.close();
     assert(query.exec("SELECT amount FROM native_header_conditional ORDER BY id"));for(int value:{6,7,8,9,1,2})assert(query.next()&&query.value(0).toInt()==value);assert(!query.next());query.finish();db.close();
-    std::cout<<"Matched header reference in group footer: constant typed group value, Null exclusion, mixed-group refusal and protected PDF verified\n";
+    std::cout<<"Matched header reference in group footer ("<<(text?"Text":"Long")<<"): constant typed group value, Null exclusion, mixed-group refusal and protected PDF verified\n";
 }
 
 void testReportEvents() {
@@ -829,11 +863,13 @@ void testReportEvents() {
     testSortOnlyReportSource();
     testZeroHeightReportFooterControls();
     testNativeSavedGroupConditionalDesign();
+    testNativeSavedTextGroupConditionalDesign();
     testNativeSavedReportConditionalDesign();
     testReportConditionalReferenceDetail();
     testReportConditionalReferenceGroupSum(false);
     testReportConditionalReferenceGroupSum(true);
     testReportConditionalHeaderInvariant();
+    testReportConditionalHeaderInvariant(true);
     testFooterBreakAfterSortOnlyLevels();
     testDirectPrintOutTarget();
     testOpenReport();
