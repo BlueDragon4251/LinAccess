@@ -187,6 +187,9 @@ inline NativeConditionalRule nativeConditionalExpression(const VbaValue& input,N
 struct NativeConditionalCollection {
     std::vector<std::shared_ptr<NativeConditionalRule>> rules;
     NativeConditionalStyle original;
+    // Last effective matching appearance, not an operand/result cache.
+    // State-only repaints must retain this until ordinary recalculation.
+    std::optional<NativeConditionalStyle> matchedAppearance;
     bool applied{};
     std::weak_ptr<VbaObject> object;
     const NativeConditionalRule* firstMatch(const std::function<VbaValue(const NativeConditionalRule&)>& resolver) const {

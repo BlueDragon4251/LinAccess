@@ -3802,6 +3802,11 @@ End
     display->assign("Locked",VbaValue::logical(true));colors(Qt::red,Qt::yellow);
     auto rule=display->objectMember("FormatConditions",{}).object->objectMember("Add",{VbaValue::integer(0),VbaValue::integer(4),VbaValue::integer(20)}).object;
     rule->assign("ForeColor",VbaValue::longInteger(32768));rule->assign("BackColor",VbaValue::longInteger(16777215));colors(QColor(0,128,0),Qt::white);assert(!widget->isEnabled()&&!widget->hasFocus());
+    // Changing ordinary disabled/locked state after a completed calculation
+    // must not replace its matched appearance with the base colors.
+    display->assign("Locked",VbaValue::logical(false));colors(QApplication::palette().color(QPalette::Disabled,QPalette::Text),QApplication::palette().color(QPalette::Disabled,QPalette::Base));
+    assert(widget->palette().color(QPalette::Active,QPalette::Text)==QColor(0,128,0)&&widget->palette().color(QPalette::Active,QPalette::Base)==QColor(Qt::white));
+    display->assign("Locked",VbaValue::logical(true));colors(QColor(0,128,0),Qt::white);
     display->objectMember("FormatConditions",{}).object->member("Delete",{});colors(Qt::red,Qt::yellow);
     assert(!preview.hasUnsavedChanges()&&preview.close());std::cout<<"Disabled locked Access-style textbox: normal colors, no input/focus, conditional colors and palette reset verified\n";
 }

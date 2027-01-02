@@ -377,3 +377,14 @@ design-only rule metadata, macro-disabled temporary copy, and no automatic
 upload remain unchanged. The non-COM self-test covers all fallback
 boundaries and the actual pinned handoff preflight. This is not a claim
 that Access 11 will return any of the previously unavailable report rules.
+
+### Preserve matched style across state-only repaints
+
+A form can refresh its ordinary control state after conditional calculation
+has finished. The native document-local collection retains the last
+actually matched appearance until the ordinary calculation/condition pass
+runs again. State-only palette updates use this appearance with the
+current Enabled/Locked state instead of accidentally restoring the base
+background or disabled text color. A nonmatch, condition error or rule
+deletion clears the matched appearance. No expression is evaluated by the
+state-only repaint and no data or VBA behavior changes.

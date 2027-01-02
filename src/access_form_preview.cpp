@@ -4232,6 +4232,7 @@ void AccessFormPreview::refreshConditionalFormats(bool allowCalculated) {
         auto effective=*found;
         if(matched){effective.font.weight=style.bold?700:400;effective.font.italic=style.italic;effective.font.underline=style.underline;}
         effective.foreColor=style.foreColor;effective.backColor=style.backColor;
+        at.value()->matchedAppearance=matched?std::optional<NativeConditionalStyle>(style):std::nullopt;
         applyControlFont(widget,effective);applyForeColor(widget,effective);applyControlBackground(widget,effective);
         at.value()->applied=!at.value()->rules.empty();
     }
@@ -4983,6 +4984,7 @@ void AccessFormPreview::applyControlStates() {
         try {generators=protectedFormFields();}
         catch(const linaccess::VbaRuntimeError&) {generatorMetadataFailed=true;}
     }
+    const auto* store=conditionalStore(false);
     QVector<int> tabOrder;
     for (int index=0;index<layout_.controls.size();++index) {
         const auto& control=layout_.controls[index]; auto* widget=controls_.value(control.name.toCaseFolded()).data();
@@ -5056,8 +5058,18 @@ void AccessFormPreview::applyControlStates() {
             for (auto* button:group->findChildren<QAbstractButton*>()) button->setProperty("la_access_input_readonly",readOnly);
         else if (auto* calendar=qobject_cast<QCalendarWidget*>(widget)) calendar->setEnabled(control.enabled && !calendar->property("la_calendar_bound").toBool());
         if(const auto owned=formattedControlValues_.value(control.name.toCaseFolded());owned && qobject_cast<QLineEdit*>(widget)) displayFormattedControl(widget,control.name,*owned,widget->property("la_format_raw_text").toString());
-        applyForeColor(widget,control);
-        applyControlBackground(widget,control);
+        // State-only refreshes may follow a completed calculation (e.g.
+        // an original unbound register navigating its embedded basket).
+        // Keep the last actually matched appearance, with the current
+        // Enabled/Locked palette state. No expression is reevaluated here.
+        const auto conditional=store?store->collections.value(control.name.toCaseFolded()):nullptr;
+        if(conditional&&conditional->matchedAppearance){
+            auto effective=control;const auto& style=*conditional->matchedAppearance;
+            effective.foreColor=style.foreColor;effective.backColor=style.backColor;
+            applyForeColor(widget,effective);applyControlBackground(widget,effective);
+        }else{
+            applyForeColor(widget,control);applyControlBackground(widget,control);
+        }
         const bool focusable=!qobject_cast<QLabel*>(widget) && control.type!="Image" && control.type!="Rectangle" && control.type!="Line";
         if (focusable) {
             widget->setFocusPolicy(control.tabStop ? Qt::StrongFocus : Qt::ClickFocus);
