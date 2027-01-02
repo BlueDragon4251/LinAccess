@@ -36,6 +36,7 @@ jobs:
           try {
             Invoke-WebRequest -UseBasicParsing -Uri 'https://raw.githubusercontent.com/BlueDragon4251/LinAccess/8db1a778b5c7a17d1440e3681750057f4daae2f5/handoffs/20261229T134322Z-a7479729/LinAccess-Handoff-20261229T134322Z-a7479729.zip' -OutFile $archive
             & ./bridge/Export-LinAccessConditionalReference.ps1 -SelfTest -HandoffZip $archive
+            & ./bridge/Export-LinAccessReportPresentationReference.ps1 -SelfTest -HandoffZip $archive
           } finally {
             Remove-Item -LiteralPath $archive -Force -ErrorAction SilentlyContinue
           }

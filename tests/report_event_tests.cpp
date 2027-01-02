@@ -961,6 +961,34 @@ End
     std::cout<<"Matched transparent conditional report detail: calculated text, first/last row foreground, no conditional background fill, original palette and rows preserved\n";
 }
 
+void testReportFormatRefusalDiagnostic() {
+    QTemporaryDir output;assert(output.isValid());auto db=QSqlDatabase::addDatabase("QSQLITE","native-report-format-diagnostic");db.setDatabaseName(":memory:");assert(db.open());
+    QSqlQuery query(db);assert(query.exec("CREATE TABLE incompatible_report_text(id INTEGER4 PRIMARY KEY,marker TEXT)"));assert(query.exec("INSERT INTO incompatible_report_text VALUES(1,'NOT_A_NUMBER')"));query.finish();
+    const QByteArray source=R"REPORT(Begin Report
+RecordSource ="SELECT marker FROM incompatible_report_text"
+Width =4000
+Begin Section
+Name ="DetailSection"
+Height =600
+Begin TextBox
+Name ="FormatTarget"
+ControlSource ="marker"
+Format ="0.00"
+Width =3000
+Height =450
+End
+End
+End
+)REPORT";
+    const auto target=output.filePath("existing.pdf");QFile f(target);assert(f.open(QIODevice::WriteOnly)&&f.write("prior verified bytes")==20);f.close();
+    AccessFormPreview preview("Incompatible text format",source,{},db);assert(preview.hasDataSource());
+    assert(!preview.exportReportPdf(target));const auto error=preview.property("la_report_output_error").toString();
+    assert(error.startsWith("ReportControlFormat:")&&error.contains("FormatTarget")&&error.contains("(13)"));
+    assert(f.open(QIODevice::ReadOnly)&&f.readAll()=="prior verified bytes");f.close();assert(preview.close());
+    assert(query.exec("SELECT marker FROM incompatible_report_text")&&query.next()&&query.value(0).toString()=="NOT_A_NUMBER"&&!query.next());query.finish();
+    std::cout<<"Report format refusal: exact control and error number, existing PDF and source data preserved\n";
+}
+
 void testReportEvents() {
     testImportedReportPageGeometry();
     testSortOnlyReportSource();
@@ -970,6 +998,7 @@ void testReportEvents() {
     testNativeSavedReportConditionalDesign();
     testReportConditionalReferenceDetail();
     testReportTransparentConditionalReference();
+    testReportFormatRefusalDiagnostic();
     testReportConditionalReferenceGroupSum(false);
     testReportConditionalReferenceGroupSum(true);
     testReportConditionalHeaderInvariant();

@@ -2146,9 +2146,16 @@ bool AccessFormPreview::renderReport(QPrinter& printer) {
         currentRecordIndex_=band.record; reportPrintPage_=band.page; loadRecord();
         for (const auto& name:calculated.value(band.section)) {
             const auto* widget=controls_.value(name.toCaseFolded()).data();
-            if (!widget || widget->property("la_calculation_error").toInt()!=0) return false;
+            const auto error=widget?widget->property("la_calculation_error").toInt():438;
+            if(error){setProperty("la_report_output_error",QString("ReportControlCalculation: Berechnung für %1 nicht verfügbar (%2).").arg(name).arg(error));return false;}
         }
-        for(const auto& control:layout_.controls) if(control.section==band.section) {const auto widget=controls_.value(control.name.toCaseFolded());if(widget && widget->property("la_format_error").toInt()) return false;}
+        for(const auto& control:layout_.controls) if(control.section==band.section) {
+            const auto widget=controls_.value(control.name.toCaseFolded());
+            if(widget && widget->property("la_format_error").toInt()){
+                setProperty("la_report_output_error",QString("ReportControlFormat: Anzeigeformat für %1 nicht verfügbar (%2).").arg(control.name).arg(widget->property("la_format_error").toInt()));
+                return false;
+            }
+        }
         if(band.record>0) {
             const auto geometry=band.section=="Section"?formattedGeometry[band.record-1]:formattedGroupGeometry.value(band.section).value(band.record-1);
             for(auto it=geometry.cbegin();it!=geometry.cend();++it) {
