@@ -21,9 +21,9 @@ has been selected.
 
 Saving an owned query records optional visual_query metadata with a SHA256 of
 its exact SQL text and the design. It is reused only for matching text; manual SQL
-changes remove stale visual metadata on save. Existing unknown/advanced SQL is
-kept in the SQL editor; the visual dialog does not guess its structure. Applying a
-new design is an explicit replacement. Project/generation entry guards reject design,
+changes remove stale visual metadata on save. Existing SQL in the bounded single-table subset can now be recovered into the
+grid. Unknown/advanced SQL remains in the SQL editor, with an explicit notice
+that applying a new design replaces it; the visual dialog does not guess its structure. Project/generation entry guards reject design,
 run and save for a closed/replaced project; full callback/window scheduling remains
 outside this scope. Imported sources remain outside this
 native-owned authoring path.
@@ -343,3 +343,40 @@ with independent SQL using the nth sort-value boundary. Saving/reopening, cleari
 the limit to return all rows, helper-view exclusion, invalid metadata and callback
 non-execution are covered. No new CTest ID or additional core/original/Windows/
 full-suite/package proof.
+
+## Bounded SQL-to-design recovery (Access 2003)
+
+The actual query editor and the form/report source design dialogs can recover
+the supported single physical table selection query when matching saved visual
+metadata is absent. This follows the original Access 2003
+[SQL/Design view workflow](https://documentation.help/MS-Office-Access-2003/acdecGetStartedWithAccess97.htm)
+without pretending that arbitrary SQL can be represented by the native grid.
+
+Recovery recognizes explicit fields with optional qualified names and aliases,
+DISTINCT/DISTINCTROW, TOP including percentages, simple conjunctions of literal
+comparisons, LIKE/NOT LIKE and IS [NOT] NULL, and representable ascending/
+descending field sort priorities (including hidden criteria or sort fields).
+Parentheses in simple conjunctions and around field/literal operands are
+handled. Exact table/field identities come from real schema metadata.
+The original and generated selections are prepared using the existing Access
+compiler; their column names and types must agree. Neither preparation steps
+through source rows.
+
+Unsupported stars, table aliases, joins, aggregates, OR, repeated field
+criteria, action queries, unrepresentable sorting and ambiguous alias references
+are not silently approximated. Accepting an unchanged recovered design retains
+the original SQL text, including formatting. An actual changed grid emits the
+normal native visual selection SQL, and its visual metadata is tied to that
+exact text by the existing hash.
+
+The actual GUI tests open manually typed SQL, verify fields/criteria/sort,
+preserve original text on unchanged Apply and Save, edit a condition, compare
+actual Run results with independent SQL, and use that recovery in saved form
+and report source dialogs. Negative cases preserve unsupported SQL on Cancel.
+
+An additional read-only local audit on the pinned original Access 11 Kassa
+handoff checked all 98 recovered query artifacts. The bounded reverse path
+accepted 12; original versus generated execution on the isolated prepared
+copy matched all 12 typed row multisets (161,915 rows total), with zero
+unavailable or mismatched results. This does not resolve the other original
+query definitions or claim general Access 2003 design-view parity.

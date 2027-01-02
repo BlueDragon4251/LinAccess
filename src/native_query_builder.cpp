@@ -130,9 +130,179 @@ QString designSql(QSqlDatabase db,const QJsonObject& design) {
     const auto physicalSource=design.value("joins").toArray().isEmpty() && !totals && !distinct && !distinctRow && top==0 && sort.isEmpty() && db.tables(QSql::Tables).contains(table) ? table : QString{};const auto result=nativeQueryActionSql(db,action,header,sql,into,physicalSource,predicate);if(type!="select"){const auto plan=compileAccessQuery(result);if((type=="make_table" && plan.daoQueryType!=80) || (type=="append" && plan.daoQueryType!=64) || (type=="update" && plan.daoQueryType!=48) || (type=="delete" && plan.daoQueryType!=32))throw VbaRuntimeError(3251,"Aktionsabfrage konnte nicht als gewünschter Typ übersetzt werden.");QSqlQuery metadata(db);if(!metadata.prepare(plan.sql))throw VbaRuntimeError(3251,("Aktionsabfrage konnte nicht vorbereitet werden: "+metadata.lastError().databaseText()).toUtf8().toStdString());}
     return result;
 }
+// Closed reverse path for the single-source selection grid. Citations:
+// Access 2003 Help "View or edit the SQL statement of a query"; switching
+// views need not preserve the historic arrangement, but must keep SQL meaning.
+struct ReverseReject {};
+struct ReverseToken { enum Kind{Word,Identifier,Literal,Number,Symbol} kind;QString text,raw; };
+struct ReverseRef { QString table,field; };
+struct ReverseProjection { ReverseRef ref;QString alias; };
+struct ReverseCriterion { ReverseRef ref;QString tail; };
+struct ReverseOrder { ReverseRef ref;int direction{1}; };
+class SimpleQueryReverse {
+public:
+    explicit SimpleQueryReverse(const QString& sql){
+        if(sql.isEmpty()||sql.size()>16384||sql.contains(QChar(0)))throw ReverseReject{};
+        static const QRegularExpression lex(R"lex(\G(?:\s+|(\[(?:[^\]]|\]\])+\])|('(?:[^']|'')*'|"(?:[^"]|"")*"|#[^#\r\n]+#)|([A-Za-z_][A-Za-z0-9_]*)|([+-]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][+-]?[0-9]+)?)|(<>|<=|>=|[=<>.,;()])))lex");
+        qsizetype at=0;
+        while(at<sql.size()){
+            const auto part=lex.match(sql,at);if(!part.hasMatch()||part.capturedStart()!=at||part.capturedEnd()<=at)throw ReverseReject{};
+            at=part.capturedEnd();if(part.captured(0).trimmed().isEmpty())continue;
+            if(tokens_.size()>=2048)throw ReverseReject{};
+            if(!part.captured(1).isEmpty()){
+                const auto raw=part.captured(1);const auto name=raw.mid(1,raw.size()-2).replace("]]","]");tokens_.append({ReverseToken::Identifier,name,raw});
+            }else if(!part.captured(2).isEmpty())tokens_.append({ReverseToken::Literal,part.captured(2),part.captured(2)});
+            else if(!part.captured(3).isEmpty())tokens_.append({ReverseToken::Word,part.captured(3),part.captured(3)});
+            else if(!part.captured(4).isEmpty())tokens_.append({ReverseToken::Number,part.captured(4),part.captured(4)});
+            else tokens_.append({ReverseToken::Symbol,part.captured(5),part.captured(5)});
+        }
+    }
+    void parse(){
+        requireWord("SELECT");distinct=word("DISTINCT");if(!distinct)distinctRow=word("DISTINCTROW");
+        if(word("TOP")){
+            const auto t=take();static const QRegularExpression integer("^[0-9]+$");bool ok=false;
+            top=t.raw.toInt(&ok);if(t.kind!=ReverseToken::Number||!integer.match(t.raw).hasMatch()||!ok||top<1)throw ReverseReject{};
+            topPercent=word("PERCENT");if(topPercent&&top>100)throw ReverseReject{};
+        }
+        do{
+            ReverseProjection item{reference(false),{}};
+            if(word("AS"))item.alias=identifier();
+            projection.append(item);if(projection.size()>255)throw ReverseReject{};
+        }while(symbol(","));
+        requireWord("FROM");table=identifier();
+        if(word("WHERE"))criteria=conjunction(0);
+        if(word("ORDER")){
+            requireWord("BY");
+            do{
+                ReverseOrder item{reference(true),1};
+                if(word("DESC"))item.direction=2;else (void)word("ASC");
+                order.append(item);if(order.size()>255)throw ReverseReject{};
+            }while(symbol(","));
+        }
+        (void)symbol(";");if(pos_!=tokens_.size())throw ReverseReject{};
+    }
+    QString table;QList<ReverseProjection> projection;QList<ReverseCriterion> criteria;QList<ReverseOrder> order;
+    bool distinct{},distinctRow{},topPercent{};int top{};
+private:
+    bool word(const QString& name){if(pos_>=tokens_.size()||tokens_[pos_].kind!=ReverseToken::Word||tokens_[pos_].text.compare(name,Qt::CaseInsensitive)!=0)return false;++pos_;return true;}
+    bool symbol(const QString& value){if(pos_>=tokens_.size()||tokens_[pos_].kind!=ReverseToken::Symbol||tokens_[pos_].text!=value)return false;++pos_;return true;}
+    void requireWord(const QString& name){if(!word(name))throw ReverseReject{};}
+    void requireSymbol(const QString& value){if(!symbol(value))throw ReverseReject{};}
+    ReverseToken take(){if(pos_>=tokens_.size())throw ReverseReject{};return tokens_[pos_++];}
+    QString identifier(){
+        const auto token=take();
+        static const QSet<QString> reserved{"select","from","as","where","and","or","not","like","is","null","true","false","order","by","asc","desc","top","percent","distinct","distinctrow","group","having","union","into","join","inner","left","right","outer","on","between","in","parameters","update","delete","insert"};
+        if(token.kind!=ReverseToken::Identifier&&(token.kind!=ReverseToken::Word||reserved.contains(token.text.toCaseFolded())))throw ReverseReject{};
+        if(token.text.isEmpty()||token.text.size()>64||!token.text.isValidUtf16())throw ReverseReject{};
+        return token.text;
+    }
+    ReverseRef reference(bool wrapped){
+        int depth=0;if(wrapped)while(symbol("("))if(++depth>8)throw ReverseReject{};
+        ReverseRef result{{},identifier()};if(symbol(".")){result.table=result.field;result.field=identifier();}
+        while(depth--)requireSymbol(")");return result;
+    }
+    QString literal(){
+        int depth=0;while(symbol("("))if(++depth>8)throw ReverseReject{};
+        const auto token=take();
+        if(token.kind!=ReverseToken::Number&&token.kind!=ReverseToken::Literal&&(token.kind!=ReverseToken::Word||(token.text.compare("True",Qt::CaseInsensitive)!=0&&token.text.compare("False",Qt::CaseInsensitive)!=0)))throw ReverseReject{};
+        while(depth--)requireSymbol(")");return token.raw;
+    }
+    ReverseCriterion predicate(){
+        ReverseCriterion criterion{reference(true),{}};
+        if(word("IS")){const bool negated=word("NOT");requireWord("NULL");criterion.tail=negated?"IS NOT NULL":"IS NULL";return criterion;}
+        if(word("NOT")){requireWord("LIKE");criterion.tail="NOT LIKE ";}
+        else if(word("LIKE"))criterion.tail="LIKE ";
+        else{const auto op=take();if(op.kind!=ReverseToken::Symbol||!QSet<QString>{"=","<>","<",">","<=",">="}.contains(op.text))throw ReverseReject{};criterion.tail=op.text+' ';}
+        criterion.tail+=literal();return criterion;
+    }
+    QList<ReverseCriterion> term(int depth){
+        if(depth>8)throw ReverseReject{};
+        const auto before=pos_;
+        if(symbol("(")){
+            try{auto list=conjunction(depth+1);requireSymbol(")");return list;}
+            catch(const ReverseReject&){pos_=before;}
+        }
+        return {predicate()};
+    }
+    QList<ReverseCriterion> conjunction(int depth){
+        auto result=term(depth);while(word("AND")){result.append(term(depth));if(result.size()>255)throw ReverseReject{};}return result;
+    }
+    QList<ReverseToken> tokens_;qsizetype pos_{};
+};
+
+std::optional<NativeQueryDesign> reverseSelection(QSqlDatabase database,const QString& sql){
+    try{
+        SimpleQueryReverse parsed(sql);parsed.parse();
+        if(!database.isOpen()||parsed.table.startsWith("_la_",Qt::CaseInsensitive)||parsed.table.startsWith("__la_top_",Qt::CaseInsensitive)||parsed.table.startsWith("sqlite_",Qt::CaseInsensitive))return {};
+        const auto match=[](const QStringList& names,const QString& wanted){
+            QString found;for(const auto& name:names)if(name.compare(wanted,Qt::CaseInsensitive)==0){if(!found.isEmpty())throw ReverseReject{};found=name;}
+            if(found.isEmpty())throw ReverseReject{};return found;
+        };
+        // A single actual table, not a joined/aliased source or a SELECT *.
+        const auto table=match(database.tables(QSql::Tables),parsed.table);
+        const auto sources=nativeQuerySources(database,table,{});const auto fields=sources.fields.value(table);
+        const auto resolve=[&](const ReverseRef& ref){
+            if(!ref.table.isEmpty()&&ref.table.compare(table,Qt::CaseInsensitive)!=0)throw ReverseReject{};
+            return match(fields,ref.field);
+        };
+        const auto fieldRow=[&](const QString& name,bool visible,const QString& alias={}){
+            return QJsonObject{{"name",name},{"table",table},{"visible",visible},{"alias",alias},{"sort",0},{"criteria",""},{"or_criteria",QJsonArray{}},{"total","Group By"}};
+        };
+        QList<QJsonObject> output;QMap<QString,int> indices;QMap<QString,QString> aliases;
+        for(const auto& item:parsed.projection){
+            const auto field=resolve(item.ref),key=field.toCaseFolded();
+            if(indices.contains(key))throw ReverseReject{};
+            indices.insert(key,output.size());
+            if(!item.alias.isEmpty()&&item.alias.compare(field,Qt::CaseInsensitive)!=0)aliases.insert(item.alias.toCaseFolded(),key);
+            output.append(fieldRow(field,true,item.alias));
+        }
+        const auto resolveExpression=[&](const ReverseRef& ref){
+            // Do not guess whether an unqualified reference means an alias
+            // or an actual field when those names can conflict.
+            if(ref.table.isEmpty()&&aliases.contains(ref.field.toCaseFolded()))throw ReverseReject{};
+            return resolve(ref);
+        };
+        QList<QJsonObject> rows;QSet<QString> sortKeys;
+        int nextVisible=0;
+        for(const auto& item:parsed.order){
+            const auto field=resolveExpression(item.ref),key=field.toCaseFolded();
+            if(sortKeys.contains(key))throw ReverseReject{};sortKeys.insert(key);
+            if(indices.contains(key)){
+                const auto at=indices.value(key);if(at<nextVisible)throw ReverseReject{}; // QBE visible order is fixed.
+                while(nextVisible<at)rows.append(output[nextVisible++]);
+                auto row=output[nextVisible++];row.insert("sort",item.direction);rows.append(row);
+            }else{
+                auto row=fieldRow(field,false);row.insert("sort",item.direction);rows.append(row);
+            }
+        }
+        while(nextVisible<output.size())rows.append(output[nextVisible++]);
+        QSet<QString> criterionKeys;
+        for(const auto& item:parsed.criteria){
+            const auto field=resolveExpression(item.ref),key=field.toCaseFolded();
+            if(criterionKeys.contains(key))throw ReverseReject{};criterionKeys.insert(key);
+            int at=-1;for(int i=0;i<rows.size();++i)if(rows[i].value("name").toString().compare(field,Qt::CaseInsensitive)==0){at=i;break;}
+            if(at<0){rows.append(fieldRow(field,false));at=rows.size()-1;}
+            rows[at].insert("criteria",item.tail);
+        }
+        QJsonArray grid;for(const auto& row:rows)grid.append(row);
+        const QJsonObject state{{"version",4},{"table",table},{"distinct",parsed.distinct},{"distinctRow",parsed.distinctRow},{"top",parsed.top},{"topPercent",parsed.topPercent},{"totals",false},{"joins",QJsonArray{}},{"action",QJsonObject{}},{"groups",1},{"parameters",QJsonArray{}},{"fields",grid}};
+        const auto generated=designSql(database,state);const auto originalPlan=compileAccessQuery(sql),canonicalPlan=compileAccessQuery(generated);
+        if(originalPlan.daoQueryType!=0||!originalPlan.makeTable.isEmpty()||!originalPlan.parameters.isEmpty()||canonicalPlan.daoQueryType!=0||!canonicalPlan.parameters.isEmpty())return {};
+        QVector<QString> originalTypes,canonicalTypes;
+        const auto originalColumns=accessQueryColumns(database,originalPlan,&originalTypes),canonicalColumns=accessQueryColumns(database,canonicalPlan,&canonicalTypes);
+        if(originalColumns!=canonicalColumns||originalTypes!=canonicalTypes)return {};
+        return NativeQueryDesign{generated,state};
+    }catch(const ReverseReject&){return {};}
+    catch(const std::exception&){return {};}
 }
-std::optional<NativeQueryDesign> editNativeQueryDesign(QWidget* parent,QSqlDatabase database,const QJsonObject& initial,const std::function<void()>& checkProject,bool allowParameters,bool allowActions) {
+ }
+std::optional<NativeQueryDesign> nativeQueryDesignFromSql(QSqlDatabase database,const QString& sql){return reverseSelection(database,sql);}
+std::optional<NativeQueryDesign> editNativeQueryDesign(QWidget* parent,QSqlDatabase database,const QJsonObject& initial,const std::function<void()>& checkProject,bool allowParameters,bool allowActions,const QString& originalSql) {
     checkProject();if(installAccessQueryViews(database)<0)throw VbaRuntimeError(3251,"Gespeicherte Abfragequellen sind momentan nicht verfügbar.");if(initial.contains("action") && !initial.value("action").isObject())throw VbaRuntimeError(5,"Ungültige Aktionsmetadaten.");const auto initialAction=initial.value("action").toObject();if(!allowActions && initialAction.value("type").toString("select")!="select")throw VbaRuntimeError(3251,"Formular-/Berichtsquellen müssen Auswahlabfragen bleiben.");const auto initialParameters=initial.value("parameters").toArray();(void)parameterHeader(initialParameters);if(!allowParameters && !initialParameters.isEmpty())throw VbaRuntimeError(3251,"Diese Datenquelle unterstützt keine Abfrageparameter.");QDialog dialog(parent);dialog.setObjectName("native-query-builder");dialog.setWindowTitle("Abfrageentwurf");dialog.resize(900,650);auto* layout=new QVBoxLayout(&dialog);
+    if(!originalSql.trimmed().isEmpty()&&initial.isEmpty()){
+        auto* notice=new QLabel("Die vorhandene SQL-Abfrage liegt außerhalb des unterstützten visuellen Entwurfs. Übernehmen ersetzt sie durch einen neuen Entwurf.",&dialog);
+        notice->setObjectName("native-query-builder-source-notice");notice->setWordWrap(true);layout->addWidget(notice);
+    }
     auto* source=new QComboBox(&dialog);source->setObjectName("native-query-builder-source");source->setPlaceholderText("Tabelle oder gespeicherte Abfrage auswählen");source->setAccessibleName("Tabelle oder gespeicherte Abfrage");
     auto tables=database.tables(static_cast<QSql::TableType>(QSql::Tables|QSql::Views));tables.removeDuplicates();std::sort(tables.begin(),tables.end(),[](const auto& a,const auto& b){return a.compare(b,Qt::CaseInsensitive)<0;});
     for(const auto& table:tables) if(!table.startsWith("_la_",Qt::CaseInsensitive) && !table.startsWith("__la_top_",Qt::CaseInsensitive) && !table.startsWith("sqlite_",Qt::CaseInsensitive)) source->addItem(table);
@@ -146,7 +316,7 @@ std::optional<NativeQueryDesign> editNativeQueryDesign(QWidget* parent,QSqlDatab
     auto* preview=new QPlainTextEdit(&dialog);preview->setObjectName("native-query-builder-sql");preview->setReadOnly(true);preview->setMaximumHeight(130);layout->addWidget(preview);
     auto* status=new QLabel(&dialog);status->setObjectName("native-query-builder-status");status->setTextFormat(Qt::PlainText);status->setWordWrap(true);layout->addWidget(status);
     auto* buttons=new QDialogButtonBox(QDialogButtonBox::Ok|QDialogButtonBox::Cancel,&dialog);auto* apply=buttons->button(QDialogButtonBox::Ok);apply->setText("Übernehmen");apply->setObjectName("native-query-builder-apply");layout->addWidget(buttons);
-    bool loading=false,totals=initial.value("totals").toBool();QJsonArray parameters=initialParameters,joins;QJsonObject action=initialAction;std::optional<NativeQueryDesign> result;QObject connections;
+    bool loading=false,totals=initial.value("totals").toBool();QJsonArray parameters=initialParameters,joins;QJsonObject action=initialAction;std::optional<NativeQueryDesign> result;QString initialCanonical;QObject connections;
     const auto capture=[&] {QJsonArray fields;for(int row=0;row<grid->rowCount();++row){QJsonArray alternatives;for(int column=5;column<grid->columnCount();++column)alternatives.append(grid->item(row,column)->text());const bool calculated=grid->item(row,1)->data(Qt::UserRole).toBool();QJsonObject field{{"name",calculated ? QString{} : grid->item(row,1)->data(Qt::UserRole+3).toString()},{"table",grid->item(row,1)->data(Qt::UserRole+2).toString()},{"visible",grid->item(row,0)->checkState()==Qt::Checked},{"alias",grid->item(row,2)->text()},{"sort",qobject_cast<QComboBox*>(grid->cellWidget(row,3))->currentIndex()},{"criteria",grid->item(row,4)->text()},{"or_criteria",alternatives}};field.insert("total",grid->item(row,1)->data(Qt::UserRole+1).toString());if(calculated)field.insert("expression",grid->item(row,1)->text());fields.append(field);}return QJsonObject{{"version",4},{"table",source->currentText()},{"distinct",distinct->isChecked()},{"distinctRow",distinctRow->isChecked()},{"top",topRows->value()},{"topPercent",topPercent->isChecked()},{"totals",totals},{"joins",joins},{"action",action},{"groups",grid->columnCount()-4},{"parameters",parameters},{"fields",fields}};};
     const auto refresh=[&] {if(loading)return;totalsButton->setText(totals ? "Gruppierung aktiv…" : "Gruppierung…");joinsButton->setEnabled(source->currentIndex()>=0);actionButton->setEnabled(source->currentIndex()>=0 && topRows->value()==0 && !topPercent->isChecked() && !distinctRow->isChecked());actionButton->setToolTip(topRows->value()>0 ? "Aktionsentwürfe benötigen hier TOP: Alle Datensätze." : QString{});const auto actionType=action.value("type").toString("select");topRows->setEnabled(actionType=="select");topPercent->setEnabled(actionType=="select");actionButton->setText(actionType=="select" ? "Abfrageart: Auswahl…" : actionType=="make_table" ? "Abfrageart: Tabellenerstellung…" : actionType=="append" ? "Abfrageart: Anfügen…" : actionType=="update" ? "Abfrageart: Aktualisieren…" : "Abfrageart: Löschen…");addExpression->setEnabled(source->currentIndex()>=0 && grid->rowCount()<255);removeField->setEnabled(grid->rowCount()>0);addOr->setEnabled(grid->columnCount()<12);removeOr->setEnabled(grid->columnCount()>5);if(source->currentIndex()<0){preview->clear();status->setText("Bitte eine Tabelle oder gespeicherte Abfrage auswählen.");apply->setEnabled(false);return;}try{checkProject();const auto sql=designSql(database,capture());checkProject();preview->setPlainText(sql);status->setText(actionType=="select" ? "Entwurf gültig. Übernehmen aktualisiert den SQL-Editor." : "Aktionsentwurf gültig. Übernehmen ändert nur den SQL-Text; erst Ausführen verändert Datensätze oder erstellt die Tabelle.");apply->setEnabled(true);}catch(const std::exception& error){preview->clear();status->setText(QString::fromUtf8(error.what()));apply->setEnabled(false);}};
     const auto append=[&](const QJsonObject& field) {const int row=grid->rowCount();if(row>=255)throw VbaRuntimeError(3251,"Abfrageentwurf unterstützt höchstens255 Feldzeilen.");grid->insertRow(row);auto* output=new QTableWidgetItem;output->setFlags(Qt::ItemIsEnabled|Qt::ItemIsSelectable|Qt::ItemIsUserCheckable);output->setCheckState(field.value("visible").toBool(true) ? Qt::Checked : Qt::Unchecked);grid->setItem(row,0,output);const bool calculated=field.contains("expression");auto* name=new QTableWidgetItem(field.value(calculated ? "expression" : "name").toString());name->setData(Qt::UserRole,calculated);const auto fieldSource=field.value("table").toString(source->currentText());name->setData(Qt::UserRole+2,fieldSource);name->setData(Qt::UserRole+3,field.value("name").toString());if(!calculated && !joins.isEmpty())name->setText(fieldSource+"."+field.value("name").toString());const auto total=field.value("total").toString("Group By");if((field.contains("total") && !field.value("total").isString()) || !totalModes.contains(total))throw VbaRuntimeError(5,"Ungültige gespeicherte Aggregatfunktion.");name->setData(Qt::UserRole+1,total);name->setToolTip(total);name->setFlags(calculated ? Qt::ItemFlags(Qt::ItemIsEnabled|Qt::ItemIsSelectable|Qt::ItemIsEditable) : Qt::ItemFlags(Qt::ItemIsEnabled|Qt::ItemIsSelectable));grid->setItem(row,1,name);grid->setItem(row,2,new QTableWidgetItem(field.value("alias").toString()));auto* order=new QComboBox(grid);order->addItems({"(keine)","Aufsteigend","Absteigend"});order->setCurrentIndex(field.value("sort").toInt());grid->setCellWidget(row,3,order);grid->setItem(row,4,new QTableWidgetItem(field.value("criteria").toString()));const auto alternatives=field.value("or_criteria").toArray();for(int column=5;column<grid->columnCount();++column)grid->setItem(row,column,new QTableWidgetItem((column-5<alternatives.size() ? alternatives.at(column-5).toString() : QString{})));QObject::connect(order,&QComboBox::currentIndexChanged,&connections,refresh);};
@@ -174,8 +344,8 @@ std::optional<NativeQueryDesign> editNativeQueryDesign(QWidget* parent,QSqlDatab
     QObject::connect(joinsButton,&QPushButton::clicked,&connections,[&]{try{checkProject();auto state=capture();const auto edited=editNativeQueryJoins(&dialog,database,source->currentText(),joins,checkProject);if(!edited)return;state.insert("joins",*edited);const auto resolved=nativeQuerySources(database,source->currentText(),*edited);QJsonArray retained;for(const auto& value:state.value("fields").toArray()){const auto field=value.toObject();if(field.contains("expression") || resolved.fields.contains(field.value("table").toString(source->currentText())))retained.append(field);}state.insert("fields",retained);populate(state,true);}catch(const std::exception& error){status->setText(QString::fromUtf8(error.what()));apply->setEnabled(false);}});
     QObject::connect(actionButton,&QPushButton::clicked,&connections,[&]{try{checkProject();auto selection=capture();selection.insert("action",QJsonObject{{"type","select"}});const auto sql=designSql(database,selection);const auto outputs=accessQueryColumns(database,compileAccessQuery(sql));bool eligible=joins.isEmpty() && topRows->value()==0 && !totals && !distinct->isChecked() && !distinctRow->isChecked() && database.tables(QSql::Tables).contains(source->currentText());for(const auto& value:selection.value("fields").toArray())if(value.toObject().value("sort").toInt()!=0)eligible=false;const auto edited=editNativeQueryAction(&dialog,database,outputs,eligible ? source->currentText() : QString{},action,checkProject);if(edited)action=*edited;refresh();}catch(const std::exception& error){status->setText(QString::fromUtf8(error.what()));apply->setEnabled(false);}});
     const auto move=[&](int delta){const int row=grid->currentRow(),target=row+delta;if(row<0 || target<0 || target>=grid->rowCount())return;auto fields=capture().value("fields").toArray();const QJsonValue first=fields[row];fields[row]=fields[target];fields[target]=first;loading=true;grid->setRowCount(0);for(const auto& field:fields)append(field.toObject());grid->setCurrentCell(target,2);loading=false;refresh();};QObject::connect(up,&QPushButton::clicked,&connections,[&]{move(-1);});QObject::connect(down,&QPushButton::clicked,&connections,[&]{move(1);});
-    QObject::connect(buttons,&QDialogButtonBox::rejected,&connections,[&]{dialog.reject();});QObject::connect(buttons,&QDialogButtonBox::accepted,&connections,[&]{apply->setFocus();try{checkProject();auto state=capture();auto sql=designSql(database,state);checkProject();result=NativeQueryDesign{sql,state};dialog.accept();}catch(const std::exception& error){status->setText(QString::fromUtf8(error.what()));apply->setEnabled(false);}});
-    if((initial.value("version").toInt()==1 || initial.value("version").toInt()==2 || initial.value("version").toInt()==3 || initial.value("version").toInt()==4) && source->findText(initial.value("table").toString())>=0) {const QSignalBlocker blocked(source);source->setCurrentIndex(source->findText(initial.value("table").toString()));populate(initial,true);}else refresh();
+    QObject::connect(buttons,&QDialogButtonBox::rejected,&connections,[&]{dialog.reject();});QObject::connect(buttons,&QDialogButtonBox::accepted,&connections,[&]{apply->setFocus();try{checkProject();auto state=capture();auto sql=designSql(database,state);checkProject();result=NativeQueryDesign{!originalSql.isEmpty()&&!initialCanonical.isEmpty()&&sql==initialCanonical?originalSql:sql,state};dialog.accept();}catch(const std::exception& error){status->setText(QString::fromUtf8(error.what()));apply->setEnabled(false);}});
+    if((initial.value("version").toInt()==1 || initial.value("version").toInt()==2 || initial.value("version").toInt()==3 || initial.value("version").toInt()==4) && source->findText(initial.value("table").toString())>=0) {const QSignalBlocker blocked(source);source->setCurrentIndex(source->findText(initial.value("table").toString()));populate(initial,true);if(apply->isEnabled())initialCanonical=preview->toPlainText();}else refresh();
     if(dialog.exec()!=QDialog::Accepted)return {};return result;
 }
 }

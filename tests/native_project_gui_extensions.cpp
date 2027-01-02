@@ -14,6 +14,7 @@
 #include "native_stored_form.hpp"
 #include "native_form_layout_designer.hpp"
 #include "native_stored_report.hpp"
+#include "native_query_builder.hpp"
 #include <QMouseEvent>
 #include "native_document_catalog.hpp"
 #include <QListWidget>
@@ -3354,6 +3355,107 @@ void testNativeFormDesignerRevert(MainWindow& window,QSqlDatabase db) {
     for(const auto* table:{"revert_form_a","revert_form_b"}){assert(query.exec(QString("SELECT count(*) FROM ")+table)&&query.next()&&query.value(0).toInt()==1);query.finish();assert(query.exec(QString("DROP TABLE ")+table));query.finish();}
 }
 
+void testNativeQueryReverse(MainWindow& window,QSqlDatabase db) {
+    using namespace linaccess;
+    QSqlQuery sql(db);assert(sql.exec("CREATE TABLE [manual source]([row id] INTEGER PRIMARY KEY,[Value] TEXT,[other] TEXT)"));
+    assert(sql.exec("INSERT INTO [manual source] VALUES(1,'A','x'),(2,'B','x'),(3,'A',NULL),(4,'B','y'),(5,'C','z')"));sql.finish();
+    const QString original="SELECT [Value] AS [Label], [row id] FROM [manual source] WHERE ((([manual source].[row id])>=2) AND ([other] Is Not Null)) ORDER BY [Value] DESC, [row id] ASC;";
+    const auto reversed=nativeQueryDesignFromSql(db,original);assert(reversed&&reversed->state.value("table").toString()=="manual source");
+    const auto rows=reversed->state.value("fields").toArray();assert(rows.size()==3&&rows[0].toObject().value("alias").toString()=="Label"&&rows[0].toObject().value("sort").toInt()==2);
+    assert(rows[1].toObject().value("criteria").toString()==">= 2"&&rows[1].toObject().value("sort").toInt()==1);
+    assert(!rows[2].toObject().value("visible").toBool()&&rows[2].toObject().value("criteria").toString()=="IS NOT NULL");
+    const auto compareSql=[&](const QString& candidate,const QString& reference){
+        QSqlQuery actual(db),expected(db);assert(actual.exec(compileAccessQuery(candidate).sql)&&expected.exec(reference));int count=0;
+        while(expected.next()){assert(actual.next());for(int i=0;i<expected.record().count();++i)assert(actual.value(i)==expected.value(i));++count;}
+        assert(!actual.next());return count;
+    };
+    assert(compareSql(reversed->sql,"SELECT [Value] AS [Label],[row id] FROM [manual source] WHERE [row id]>=2 AND other IS NOT NULL ORDER BY [Value] DESC,[row id] ASC")==3);
+    const auto hidden=nativeQueryDesignFromSql(db,"SELECT [Value],[row id] FROM [manual source] ORDER BY [other] ASC,[Value] DESC,[row id]");
+    assert(hidden&&compareSql(hidden->sql,"SELECT [Value],[row id] FROM [manual source] ORDER BY other ASC,[Value] DESC,[row id] ASC")==5);
+    const auto distinct=nativeQueryDesignFromSql(db,"SELECT DISTINCT [Value] FROM [manual source] ORDER BY [Value]");assert(distinct&&distinct->state.value("distinct").toBool());
+    const auto top=nativeQueryDesignFromSql(db,"SELECT TOP 2 [row id] FROM [manual source] ORDER BY [row id] DESC");assert(top&&top->state.value("top").toInt()==2);
+    for(const auto* unsupported:{
+        "SELECT * FROM [manual source]",
+        "SELECT [Value],[row id] FROM [manual source] ORDER BY [row id],[Value]",
+        "SELECT [Value] FROM [manual source] WHERE [row id]>1 OR [row id]<3",
+        "SELECT [Value] FROM [manual source] WHERE [row id]>1 AND [row id]<3",
+        "SELECT [Value] AS [other] FROM [manual source] ORDER BY [other]",
+        "SELECT [Value] FROM [manual source] AS m",
+        "SELECT [Value] FROM [manual source] GROUP BY [Value]",
+        "SELECT [Value] FROM [manual source] UNION SELECT [Value] FROM [manual source]",
+        "SELECT [Value] FROM [manual source] WHERE [row id] IN (SELECT [row id] FROM [manual source])",
+        "SELECT [missing] FROM [manual source]",
+        "SELECT [Value] FROM [manual source]; DELETE FROM [manual source]"
+    })assert(!nativeQueryDesignFromSql(db,unsupported));
+
+    const QString queryName="Manual reverse query";QString changed;
+    QTimer::singleShot(0,&window,[&]{
+        auto* editor=qobject_cast<QDialog*>(QApplication::activeModalWidget());assert(editor&&editor->objectName()=="native-query-designer");
+        editor->findChild<QLineEdit*>("native-query-name")->setText(queryName);auto* source=editor->findChild<QPlainTextEdit*>("native-query-sql");auto* design=editor->findChild<QPushButton*>("native-query-design");assert(source&&design);
+        const QString unsupported="SELECT * FROM [manual source]";source->setPlainText(unsupported);
+        QTimer::singleShot(0,editor,[&]{
+            auto* dialog=qobject_cast<QDialog*>(QApplication::activeModalWidget());assert(dialog&&dialog->objectName()=="native-query-builder");
+            assert(dialog->findChild<QLabel*>("native-query-builder-source-notice")&&dialog->findChild<QComboBox*>("native-query-builder-source")->currentIndex()<0);
+            assert(!dialog->findChild<QPushButton*>("native-query-builder-apply")->isEnabled());dialog->reject();
+        });design->click();assert(source->toPlainText()==unsupported);source->setPlainText(original);
+        const auto open=[&](bool modify){
+            QTimer::singleShot(0,editor,[&,modify]{
+                auto* dialog=qobject_cast<QDialog*>(QApplication::activeModalWidget());assert(dialog&&dialog->objectName()=="native-query-builder");
+                assert(!dialog->findChild<QLabel*>("native-query-builder-source-notice")&&dialog->findChild<QComboBox*>("native-query-builder-source")->currentText()=="manual source");
+                auto* grid=dialog->findChild<QTableWidget*>("native-query-builder-fields");assert(grid&&grid->rowCount()==3);
+                assert(grid->item(0,1)->text()=="Value"&&grid->item(0,2)->text()=="Label"&&grid->item(0,0)->checkState()==Qt::Checked);
+                assert(grid->item(1,1)->text()=="row id"&&grid->item(1,4)->text()==">= 2"&&qobject_cast<QComboBox*>(grid->cellWidget(1,3))->currentIndex()==1);
+                assert(grid->item(2,1)->text()=="other"&&grid->item(2,0)->checkState()==Qt::Unchecked&&grid->item(2,4)->text()=="IS NOT NULL");
+                if(modify)grid->item(1,4)->setText(">= 4");
+                auto* apply=dialog->findChild<QPushButton*>("native-query-builder-apply");assert(apply&&apply->isEnabled());apply->click();
+            });design->click();
+        };
+        const auto save=[&]{QApplication::setActiveWindow(editor);editor->activateWindow();source->setFocus();QTest::keyClick(source,Qt::Key_S,Qt::ControlModifier);QApplication::processEvents();assert(editor->isVisible()&&!editor->isWindowModified());};
+        const auto persisted=[&]{auto revision=findNativeDocument(db,"query",queryName);assert(revision);return QJsonDocument::fromJson(revision->definition.toUtf8()).object();};
+        open(false);assert(source->toPlainText()==original);save();const auto first=persisted();
+        assert(first.value("sql").toString()==original&&first.value("visual_query").toObject().value("design").toObject().value("table").toString()=="manual source");
+        open(true);changed=source->toPlainText();assert(changed!=original&&compareSql(changed,"SELECT [Value] AS [Label],[row id] FROM [manual source] WHERE [row id]>=4 AND other IS NOT NULL ORDER BY [Value] DESC,[row id] ASC")==2);
+        auto* grid=editor->findChild<QTableView*>();editor->findChild<QPushButton*>("native-query-run")->click();assert(grid&&grid->model()->rowCount()==2&&grid->model()->headerData(0,Qt::Horizontal).toString()=="Label"&&grid->model()->index(0,0).data().toString()=="C"&&grid->model()->index(1,1).data().toInt()==4);
+        save();assert(persisted().value("sql").toString()==changed);editor->reject();
+    });action(window,"+ Abfrage")->trigger();
+    const auto queryRevision=findNativeDocument(db,"query",queryName);assert(queryRevision&&QJsonDocument::fromJson(queryRevision->definition.toUtf8()).object().value("sql").toString()==changed);
+
+    // The form and report source editors use the same verified reverse path.
+    const auto sourceCheck=[&](QDialog* editor,QPushButton* design){
+        QTimer::singleShot(0,editor,[&]{
+            auto* dialog=qobject_cast<QDialog*>(QApplication::activeModalWidget());assert(dialog&&dialog->objectName()=="native-query-builder");
+            assert(dialog->findChild<QComboBox*>("native-query-builder-source")->currentText()=="manual source");
+            auto* fields=dialog->findChild<QTableWidget*>("native-query-builder-fields");assert(fields&&fields->item(0,1)->text()=="row id"&&fields->item(1,1)->text()=="Value");
+            assert(dialog->findChild<QPushButton*>("native-query-builder-apply")->isEnabled());dialog->findChild<QPushButton*>("native-query-builder-apply")->click();
+        });design->click();
+    };
+    const QString formSql="SELECT [row id],[Value] FROM [manual source] WHERE [row id]>=2 ORDER BY [row id]";
+    const QString formName="Reverse source form",reportName="Reverse source report";
+    QTimer::singleShot(0,&window,[&]{
+        auto* editor=qobject_cast<QDialog*>(QApplication::activeModalWidget());assert(editor&&editor->objectName()=="native-form-designer");
+        editor->findChild<QLineEdit*>("native-form-name")->setText(formName);auto* source=editor->findChild<QComboBox*>("native-form-source");source->setCurrentText(formSql);
+        sourceCheck(editor,editor->findChild<QPushButton*>("native-form-source-design"));assert(source->currentText()==formSql);
+        editor->findChild<QPushButton*>("native-form-save")->click();
+    });action(window,"+ Formular")->trigger();
+    QTimer::singleShot(0,&window,[&]{
+        auto* editor=qobject_cast<QDialog*>(QApplication::activeModalWidget());assert(editor&&editor->objectName()=="native-report-designer");
+        editor->findChild<QLineEdit*>("native-report-name")->setText(reportName);auto* source=editor->findChild<QPlainTextEdit*>("native-report-sql");source->setPlainText(formSql);
+        sourceCheck(editor,editor->findChild<QPushButton*>("native-report-source-design"));assert(source->toPlainText()==formSql);
+        editor->findChild<QPushButton*>("native-report-save")->click();
+    });action(window,"+ Bericht")->trigger();
+    NativeStandardModuleHost host(&window,db,[]{});auto commands=host.applicationObject()->member("DoCmd",{}).object;assert(commands);
+    commands->member("OpenForm",{VbaValue::string(formName.toStdString())});AccessFormPreview* form=nullptr;
+    for(const auto& doc:AccessFormPreview::projectDocuments(db))if(doc&&doc->documentName()==formName)form=doc;
+    assert(form&&form->hasDataSource()&&form->findChild<QLineEdit*>("access-control-row id")->text()=="2");
+    commands->member("Close",{VbaValue::integer(2),VbaValue::string(formName.toStdString()),VbaValue::integer(2)});
+    commands->member("OpenReport",{VbaValue::string(reportName.toStdString()),VbaValue::integer(2)});AccessFormPreview* report=nullptr;
+    for(const auto& doc:AccessFormPreview::projectDocuments(db))if(doc&&doc->documentName()==reportName)report=doc;
+    assert(report&&report->hasDataSource());QTemporaryDir output;assert(output.isValid());assert(report->exportReportPdf(output.filePath("reverse-source.pdf")));
+    commands->member("Close",{VbaValue::integer(3),VbaValue::string(reportName.toStdString()),VbaValue::integer(2)});
+    assert(window.deleteDatabaseObject(2,formName).value("error").toInt()==0&&window.deleteDatabaseObject(3,reportName).value("error").toInt()==0&&window.deleteDatabaseObject(1,queryName).value("error").toInt()==0);
+    assert(sql.exec("SELECT count(*) FROM [manual source]")&&sql.next()&&sql.value(0).toInt()==5);sql.finish();assert(sql.exec("DROP TABLE [manual source]"));sql.finish();
+}
+
 void testNativeProjectGuiExtensions(MainWindow& window,QSqlDatabase db,const std::function<void(const char*)>& phase) {
     testNativeFocusedRequery(window,db);
     testNativeDataFieldFocus(window,db);
@@ -3364,6 +3466,7 @@ void testNativeProjectGuiExtensions(MainWindow& window,QSqlDatabase db,const std
     testNativeLayoutAlignment(window,db);phase("native visual form alignment and sizing");
     testNativeReportDesignerHistory(window,db);phase("native report designer undo/redo and revert");
     testNativeFormDesignerRevert(window,db);phase("native form saved-draft revert");
+    testNativeQueryReverse(window,db);phase("native SQL to visual query reverse");
     testNativePhysicalDefaultKeys(window,db);
     testNativeActivePhysicalDefaultKeys(window,db);
     testNativeJoinedQueryDatasheet(window,db);phase("native joined query editable datasheet");

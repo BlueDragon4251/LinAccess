@@ -199,9 +199,13 @@ void exerciseVisualQueryDesigner(MainWindow& window,QSqlDatabase database) {
         source->setPlainText("SELECT id FROM builder_input");const auto original=source->toPlainText();
         QTimer::singleShot(0,editor,[&]{auto* dialog=builder();dialog->findChild<QComboBox*>("native-query-builder-source")->setCurrentText("builder_input");assert(reads==0);dialog->reject();});design->click();assert(source->toPlainText()==original);
         QTimer::singleShot(0,editor,[&]{
-            auto* dialog=builder();auto* tables=dialog->findChild<QComboBox*>("native-query-builder-source");auto* fields=dialog->findChild<QTableWidget*>("native-query-builder-fields");auto* apply=dialog->findChild<QPushButton*>("native-query-builder-apply");assert(tables && fields && apply && !apply->isEnabled());
-            tables->setCurrentText("builder_input");assert(fields->rowCount()==3 && apply->isEnabled());
-            const auto label=fieldRow(fields,"label");fields->item(label,2)->setText("shown");fields->setCurrentCell(label,2);dialog->findChild<QPushButton*>("native-query-builder-up")->click();assert(fields->item(0,1)->text()=="label");
+            auto* dialog=builder();auto* tables=dialog->findChild<QComboBox*>("native-query-builder-source");auto* fields=dialog->findChild<QTableWidget*>("native-query-builder-fields");auto* apply=dialog->findChild<QPushButton*>("native-query-builder-apply");assert(tables && fields && apply && apply->isEnabled());
+            // The input SELECT id is now proved and restored, rather than a
+            // blank replacement. Keep the existing downstream projection,
+            // alias, predicate, expression and callback checks unchanged.
+            assert(tables->currentText()=="builder_input"&&fields->rowCount()==3);
+            assert(fields->item(fieldRow(fields,"id"),0)->checkState()==Qt::Checked&&fields->item(fieldRow(fields,"label"),0)->checkState()==Qt::Unchecked&&fields->item(fieldRow(fields,"score"),0)->checkState()==Qt::Unchecked);
+            const auto label=fieldRow(fields,"label");fields->item(label,0)->setCheckState(Qt::Checked);fields->item(label,2)->setText("shown");fields->setCurrentCell(label,2);dialog->findChild<QPushButton*>("native-query-builder-up")->click();assert(fields->item(0,1)->text()=="label");
             const auto id=fieldRow(fields,"id"),score=fieldRow(fields,"score");qobject_cast<QComboBox*>(fields->cellWidget(id,3))->setCurrentIndex(2);fields->item(score,0)->setCheckState(Qt::Unchecked);
             fields->item(score,4)->setText(">= BuilderProbe()");assert(apply->isEnabled() && reads==0);
             fields->item(id,2)->setText("shown");assert(!apply->isEnabled());fields->item(id,2)->setText("");assert(apply->isEnabled());

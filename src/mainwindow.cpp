@@ -4497,10 +4497,11 @@ void MainWindow::editQuery(const QString& existingName) {
     save->setObjectName("native-query-save"); installDesignerSaveShortcut(dialog,save);
     const auto hash=[](const QString& value){return QString::fromLatin1(QCryptographicHash::hash(value.toUtf8(),QCryptographicHash::Sha256).toHex());};
     connect(design,&QPushButton::clicked,&dialog,[this,sql,visual,checkProject,hash,&dialog]{
-        try{checkProject();const auto initial=visual->value("sql_sha256").toString()==hash(sql->toPlainText()) ? visual->value("design").toObject() : QJsonObject{};
-            const auto edited=linaccess::editNativeQueryDesign(&dialog,db_,initial,checkProject);checkProject();if(!edited)return;
-            auto cursor=sql->textCursor();cursor.beginEditBlock();cursor.select(QTextCursor::Document);cursor.insertText(edited->sql);cursor.endEditBlock();
-            *visual=QJsonObject{{"sql_sha256",hash(edited->sql)},{"design",edited->state}};
+        try{checkProject();const auto originalSql=sql->toPlainText();auto initial=visual->value("sql_sha256").toString()==hash(originalSql) ? visual->value("design").toObject() : QJsonObject{};if(initial.isEmpty())if(const auto reversed=linaccess::nativeQueryDesignFromSql(db_,originalSql))initial=reversed->state;
+            const auto edited=linaccess::editNativeQueryDesign(&dialog,db_,initial,checkProject,true,true,originalSql);checkProject();if(!edited)return;
+            const QJsonObject metadata{{"sql_sha256",hash(edited->sql)},{"design",edited->state}};
+            if(originalSql!=edited->sql){auto cursor=sql->textCursor();cursor.beginEditBlock();cursor.select(QTextCursor::Document);cursor.insertText(edited->sql);cursor.endEditBlock();}
+            if(*visual!=metadata){*visual=metadata;dialog.setWindowModified(true);}
         }catch(const std::exception& error){messageError(&dialog,QString::fromUtf8(error.what()));}
     });
     auto* model = new linaccess::AccessQueryModel(&dialog);
@@ -5040,8 +5041,8 @@ void MainWindow::editForm(const QString& existingName) {
     connect(fields->model(),&QAbstractItemModel::rowsInserted,history,record);connect(fields->model(),&QAbstractItemModel::rowsRemoved,history,record);
     connect(fields->model(),&QAbstractItemModel::rowsMoved,history,record);
     connect(sourceDesign,&QPushButton::clicked,&dialog,[this,source,visual,hash,checkProject,history,&dialog]{
-        try{checkProject();const auto initial=visual->value("sql_sha256").toString()==hash(source->currentText()) ? visual->value("design").toObject() : QJsonObject{};
-            const auto edited=linaccess::editNativeQueryDesign(&dialog,db_,initial,checkProject,false,false);checkProject();if(!edited)return;
+        try{checkProject();const auto originalSql=source->currentText();auto initial=visual->value("sql_sha256").toString()==hash(originalSql) ? visual->value("design").toObject() : QJsonObject{};if(initial.isEmpty())if(const auto reversed=linaccess::nativeQueryDesignFromSql(db_,originalSql))initial=reversed->state;
+            const auto edited=linaccess::editNativeQueryDesign(&dialog,db_,initial,checkProject,false,false,originalSql);checkProject();if(!edited)return;
             const QJsonObject metadata{{"sql_sha256",hash(edited->sql)},{"design",edited->state}};if(*visual==metadata && source->currentText()==edited->sql)return;
             *visual=metadata;source->setCurrentText(edited->sql);if(history)history->record();
         }catch(const std::exception& error){messageError(&dialog,QString::fromUtf8(error.what()));}
@@ -5115,8 +5116,8 @@ void MainWindow::editReport(const QString& existingName) {
     auto* sql=new QPlainTextEdit(&dialog); sql->setObjectName("native-report-sql"); sql->setPlaceholderText("SQL-Datenquelle des Berichts"); sql->setPlainText(old.value("sql").toString()); outer->addWidget(sql,1);
     auto* design=new QPushButton("Datenquelle entwerfen…",&dialog);design->setObjectName("native-report-source-design");outer->addWidget(design);
     connect(design,&QPushButton::clicked,&dialog,[this,sql,visual,checkProject,hash,&dialog,&history]{
-        try{checkProject();if(history)history->checkpoint();const auto initial=visual->value("sql_sha256").toString()==hash(sql->toPlainText()) ? visual->value("design").toObject() : QJsonObject{};
-            const auto edited=linaccess::editNativeQueryDesign(&dialog,db_,initial,checkProject,false,false);checkProject();if(!edited)return;
+        try{checkProject();if(history)history->checkpoint();const auto originalSql=sql->toPlainText();auto initial=visual->value("sql_sha256").toString()==hash(originalSql) ? visual->value("design").toObject() : QJsonObject{};if(initial.isEmpty())if(const auto reversed=linaccess::nativeQueryDesignFromSql(db_,originalSql))initial=reversed->state;
+            const auto edited=linaccess::editNativeQueryDesign(&dialog,db_,initial,checkProject,false,false,originalSql);checkProject();if(!edited)return;
             const QJsonObject metadata{{"sql_sha256",hash(edited->sql)},{"design",edited->state}};
             if(*visual==metadata&&sql->toPlainText()==edited->sql)return;
             *visual=metadata;auto cursor=sql->textCursor();cursor.beginEditBlock();cursor.select(QTextCursor::Document);cursor.insertText(edited->sql);cursor.endEditBlock();
