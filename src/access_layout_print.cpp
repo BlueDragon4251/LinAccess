@@ -1483,10 +1483,12 @@ bool AccessFormPreview::renderReport(QPrinter& printer) {
     }
     if(layout_.reportPrintLimitations.contains("PageBreak")&&(!pageBreakSupported||breakSections.isEmpty()))return controlFailure("ReportPageBreak: Diese Seitenumbruch-Steuerelemente werden noch nicht vollständig unterstützt.");
     // An opaque Access rule can affect font metrics, visibility or colour.
-    // Only a complete, exact design-reference and fixed detail textboxes
-    // with directly typed same-band numeric operands can be recorded.
-    struct ConditionalPaintRule {linaccess::NativeConditionalRule condition;int column;};
-    QMap<QString,std::vector<ConditionalPaintRule>> conditionalPaint;
+    // Only a complete exact design-reference and fixed textboxes can
+    // be recorded: directly typed detail fields or the existing numeric
+    // Sum([field]) calculation in a proved group footer.
+    struct ConditionalPaintRule {linaccess::NativeConditionalRule condition;int column;QString aggregateControl;};
+    struct ConditionalPaintTarget {QString section;int footerLevel=-1;std::vector<ConditionalPaintRule> rules;};
+    QMap<QString,ConditionalPaintTarget> conditionalPaint;
     if(std::any_of(layout_.controls.cbegin(),layout_.controls.cend(),[](const auto& control){return control.conditionalFormatSeen;})){
         const auto failure=[&]{return controlFailure("ReportConditionalFormat: Originale bedingte Formatierung noch nicht vollständig ausgewertet.");};
         const auto source=property("la_conditional_report_source").toByteArray();
@@ -1497,21 +1499,35 @@ bool AccessFormPreview::renderReport(QPrinter& printer) {
             for(const auto& item:layout_.controls){
                 if(!item.conditionalFormatSeen)continue;
                 const auto key=item.name.toCaseFolded();const auto rules=evidence->supported.constFind(key);
-                if(item.conditionalFormatInvalid||item.type!="TextBox"||item.section!="Section"||!item.visible||item.displayWhen==2||
-                   item.backStyle!=1||item.runningSum||!qobject_cast<QLineEdit*>(controls_.value(key).data())||rules==evidence->supported.cend()||rules->empty())return failure();
-                std::vector<ConditionalPaintRule> verified;
+                if(item.conditionalFormatInvalid||item.type!="TextBox"||!item.visible||item.displayWhen==2||
+                   item.backStyle!=1||item.runningSum||!qobject_cast<QLineEdit*>(controls_.value(key).data())||rules==evidence->supported.cend()||rules->empty()||
+                   layout_.sectionCanGrow.value(item.section)||layout_.sectionCanShrink.value(item.section))return failure();
+                ConditionalPaintTarget verified{item.section};
+                if(item.section!="Section"){
+                    for(const auto& section:layout_.reportGroupSections)if(section.section==item.section&&!section.header&&section.levelProven){
+                        if(verified.footerLevel>=0||section.level<0||section.level>=grouping->levels.size()||grouping->levels[section.level].footer!=item.section)return failure();
+                        verified.footerLevel=section.level;
+                    }
+                    if(verified.footerLevel<0)return failure();
+                }
                 for(const auto& rule:*rules){
                     if(rule.textComparison())return failure();
                     const auto name=rule.type==1?QString::fromUtf8(rule.expressionControl).toCaseFolded():key;
                     const auto reference=std::find_if(layout_.controls.cbegin(),layout_.controls.cend(),[&](const auto& c){return c.name.toCaseFolded()==name;});
-                    if(reference==layout_.controls.cend()||reference->type!="TextBox"||reference->section!="Section"||reference->runningSum)return failure();
-                    auto field=reference->controlSource.trimmed();
-                    if(field.startsWith('[')&&field.endsWith(']'))field=field.mid(1,field.size()-2);
+                    if(reference==layout_.controls.cend()||reference->type!="TextBox"||reference->section!=item.section||reference->runningSum)return failure();
+                    auto field=reference->controlSource.trimmed();QString aggregateControl;
+                    if(verified.footerLevel>=0){
+                        static const QRegularExpression sum(R"SUM(^=\s*Sum\s*\(\s*\[([^\[\]]+)\]\s*\)\s*$)SUM",QRegularExpression::CaseInsensitiveOption);
+                        const auto match=sum.match(field);
+                        if(!match.hasMatch())return failure();
+                        field=match.captured(1);aggregateControl=name;
+                    }else if(field.startsWith('[')&&field.endsWith(']'))field=field.mid(1,field.size()-2);
                     int column=-1;
                     for(int i=0;i<dataColumns_.size();++i)if(dataColumns_[i].compare(field,Qt::CaseInsensitive)==0){if(column>=0)return failure();column=i;}
                     if(column<0||!QSet<QString>{"INTEGER","INT","INTEGER1","INTEGER2","INTEGER4","CURRENCY_TICKS","DECIMAL_EXACT"}.contains(runningColumnTypes[column].toUpper()))return failure();
+                    if(!aggregateControl.isEmpty()&&dataTypes_.value(dataColumns_[column].toCaseFolded()).compare(runningColumnTypes[column],Qt::CaseInsensitive)!=0)return failure();
                     (void)resolveOleColor(rule.style.foreColor);(void)resolveOleColor(rule.style.backColor);
-                    verified.push_back({rule,column});
+                    verified.rules.push_back({rule,column,aggregateControl});
                 }
                 conditionalPaint.insert(key,std::move(verified));
             }
@@ -2143,14 +2159,32 @@ bool AccessFormPreview::renderReport(QPrinter& printer) {
         // after every band, including early-return failures.
         QMap<QString,QPalette> originalConditionalPalettes;
         const auto restoreConditionalPalette=qScopeGuard([&]{for(auto it=originalConditionalPalettes.cbegin();it!=originalConditionalPalettes.cend();++it)if(saved.value(it.key()).widget)saved.value(it.key()).widget->setPalette(it.value());});
-        if(band.section=="Section"&&!conditionalPaint.isEmpty()){
-            if(band.record<=0||band.record>recordRows_.size())return controlFailure("ReportConditionalFormat: Datensatz fehlt.");
+        if(!conditionalPaint.isEmpty()){
             try{
                 for(auto it=conditionalPaint.cbegin();it!=conditionalPaint.cend();++it){
+                    if(it->section!=band.section)continue;
+                    if(band.record<=0||band.record>recordRows_.size())return controlFailure("ReportConditionalFormat: Datensatz fehlt.");
+                    if(it->footerLevel>=0){
+                        const auto level=it->footerLevel;
+                        if(!band.group||band.record!=band.group->second||level>=grouping->ranges.size()||band.record>grouping->ranges[level].size()||
+                           grouping->ranges[level][band.record-1]!=*band.group||band.slice)return controlFailure("ReportConditionalFormat: Gruppensumme nicht eindeutig belegt.");
+                    }
                     const auto definition=std::find_if(layout_.controls.cbegin(),layout_.controls.cend(),[&](const auto& c){return c.name.toCaseFolded()==it.key();});
                     auto* widget=saved.value(it.key()).widget.data();
                     if(definition==layout_.controls.cend()||!widget)return controlFailure("ReportConditionalFormat: Steuerelement fehlt.");
-                    for(const auto& rule:it.value())if(rule.condition.matches(linaccess::qtFieldValue(recordRows_[band.record-1].value(rule.column),runningColumnTypes[rule.column]))){
+                    for(const auto& rule:it->rules){
+                        linaccess::VbaValue operand;
+                        if(!rule.aggregateControl.isEmpty()){
+                            const auto* aggregateWidget=controls_.value(rule.aggregateControl).data();
+                            const auto cached=calculatedValues_.value(rule.aggregateControl);
+                            if(!aggregateWidget||!cached||aggregateWidget->property("la_calculation_error").toInt()||!calculatingControls_.isEmpty())
+                                return controlFailure("ReportConditionalFormat: Berechneter Gruppenwert fehlt.");
+                            // The ordinary report calculation just loaded
+                            // this exact group range; no second aggregate or
+                            // arbitrary expression execution during styling.
+                            operand=*cached;
+                        }else operand=linaccess::qtFieldValue(recordRows_[band.record-1].value(rule.column),runningColumnTypes[rule.column]);
+                        if(!rule.condition.matches(operand))continue;
                         originalFonts.insert(it.key(),widget->font());originalConditionalPalettes.insert(it.key(),widget->palette());
                         auto effective=*definition;const auto& style=rule.condition.style;
                         effective.font.weight=style.bold?700:400;effective.font.italic=style.italic;effective.font.underline=style.underline;

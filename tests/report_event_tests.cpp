@@ -631,11 +631,77 @@ End
     std::cout<<"Matched conditional report reference: detail band first-match, row colors, restoration and missing-reference PDF refusal verified\n";
 }
 
+
+void testReportConditionalReferenceGroupSum(bool currency) {
+    using namespace linaccess;
+    QTemporaryDir output;assert(output.isValid());auto db=QSqlDatabase::addDatabase("QSQLITE",currency?"native-group-conditional-currency-reference":"native-group-conditional-reference");db.setDatabaseName(":memory:");assert(db.open());
+    QSqlQuery query(db);
+    assert(query.exec(QString("CREATE TABLE native_group_conditional(id INTEGER4 PRIMARY KEY,grp TEXT,amount ")+(currency?"CURRENCY_TICKS":"INTEGER4")+")"));
+    const QList<qlonglong> values=currency?QList<qlonglong>{60001,40000,-80000,179999}:QList<qlonglong>{6,7,-8,12};
+    assert(query.exec(QString("INSERT INTO native_group_conditional VALUES(1,'A',%1),(2,'A',%2),(3,'B',%3),(4,'B',%4),(5,'C',NULL),(6,'C',NULL)").arg(values[0]).arg(values[1]).arg(values[2]).arg(values[3])));
+    assert(query.exec("CREATE TABLE _la_access_artifacts(id INTEGER PRIMARY KEY,source_sha256 TEXT,source_filename TEXT,kind TEXT,name TEXT,status TEXT,format TEXT,detail TEXT,source_bytes BLOB)"));query.finish();
+    const QString sql="SELECT id,grp,amount FROM native_group_conditional ORDER BY id";
+    const auto stored=nativeStoredReport("GroupSum",QJsonObject{{"sql",sql},{"title","GROUP_SUM"},{"groups",QJsonArray{QJsonObject{{"field","grp"},{"header",true},{"footer_expression","=Sum([amount])"},{"footer_format",currency?"0.0000":"0"}}}}},db);
+    auto source=stored.layout;
+    source.replace("Begin Report\n","Begin Report\nRecordSource =\""+sql.toUtf8()+"\"\n");
+    const QByteArray footer="Name =\"native_group_footer_0\"\nControlSource =\"=Sum([amount])\"";
+    assert(source.contains(footer));source.replace(footer,footer+"\nBackStyle =1\nBackColor =16777215\nForeColor =0\nConditionalFormat = Begin\n0x0102\nEnd");
+    const auto layout=parseAccessFormLayout(QString::fromUtf8(source));assert(layout.reportGroupSections.size()==2);
+    const auto total=std::find_if(layout.controls.cbegin(),layout.controls.cend(),[](const auto& c){return c.name=="native_group_footer_0";});
+    assert(total!=layout.controls.cend()&&total->conditionalFormatSeen&&total->controlSource=="=Sum([amount])");
+    const QJsonObject yellow{{"index",0},{"type",0},{"operator",4},{"expression1",QJsonObject{{"managed_type","Int32"},{"value","10"}}},{"expression2",QJsonValue::Null},{"fore_color",0},{"back_color",65535},{"font_bold",true},{"font_italic",false},{"font_underline",false},{"enabled",true}};
+    auto green=yellow;green["index"]=1;green["operator"]=5;green["back_color"]=65280;
+    const auto addReference=[&](const QString& name,const QByteArray& original,QChar fill) {
+        const QString origin(64,fill),archive(64,'b'),hash=QString::fromLatin1(QCryptographicHash::hash(original,QCryptographicHash::Sha256).toHex());
+        const QJsonObject obj{{"kind","report"},{"name",name},{"source_sha256",hash},{"status","inspected"},{"controls",QJsonArray{
+            QJsonObject{{"control","native_group_footer_0"},{"status","read"},{"count",2},{"rules",QJsonArray{yellow,green}}}}}};
+        const auto packet=QJsonDocument(QJsonObject{{"format","linaccess-access11-conditional-reference-v1"},{"source_sha256",origin},{"handoff_sha256",archive},{"access_version","11.0"},{"view","design"},{"records_read",false},{"vba_requested",false},{"objects",QJsonArray{obj}}}).toJson();
+        assert(query.prepare("INSERT INTO _la_access_artifacts(source_sha256,source_filename,kind,name,status,format,source_bytes) VALUES (?,'synthetic.mdb','report',?,'source_only','access-saveastext',?)"));
+        query.addBindValue(origin);query.addBindValue(name);query.addBindValue(original);assert(query.exec());query.finish();
+        assert(nativeImportConditionalReference(db,packet).inserted);
+    };
+    addReference("GroupSum",source,'a');
+    const auto target=output.filePath("conditional-group-sum.pdf");
+    {
+        AccessFormPreview report("GroupSum",source,{},db);
+        const auto* sum=report.findChild<QLineEdit*>("access-control-native_group_footer_0");assert(sum);
+        const auto palette=sum->palette();const auto font=sum->font();
+        assert(report.hasDataSource()&&report.exportReportPdf(target));
+        assert(sum->palette()==palette&&sum->font()==font&&report.close());
+    }
+    QFile previous(target);assert(previous.open(QIODevice::ReadOnly));const auto pdf=previous.readAll();previous.close();assert(pdf.startsWith("%PDF"));
+    if(const auto tool=QStandardPaths::findExecutable("pdftotext");!tool.isEmpty()){
+        QProcess reader;reader.start(tool,{"-layout",target,"-"});assert(reader.waitForFinished(10000)&&reader.exitCode()==0);
+        const auto text=QString::fromUtf8(reader.readAllStandardOutput());
+        if(currency)assert(text.contains("10.0001")&&text.contains("9.9999"));else assert(text.contains("13")&&text.contains("4"));
+    }
+    if(const auto tool=QStandardPaths::findExecutable("pdftoppm");!tool.isEmpty()){
+        const auto prefix=output.filePath("conditional-group-colors");QProcess raster;raster.start(tool,{"-r","96","-png",target,prefix});assert(raster.waitForFinished(20000)&&raster.exitCode()==0);
+        const QImage page(prefix+"-1.png");assert(!page.isNull());
+        const auto rows=[&](QColor c){QList<int> ys;for(int y=0;y<page.height();++y){int pixels=0;for(int x=0;x<page.width();++x)if(page.pixelColor(x,y)==c)++pixels;if(pixels>=40)ys.append(y);}return ys;};
+        const auto y=rows(Qt::yellow),g=rows(Qt::green);assert(y.size()>=10&&g.size()>=10&&y.last()<g.first());
+        assert(y.last()-y.first()+1<=25&&g.last()-g.first()+1<=25); // exactly one footer of each colour, Null group uncoloured
+    }
+    auto unsupported=source;unsupported.replace("=Sum([amount])","=Sum([amount]*2)");
+    addReference("UnsupportedSum",unsupported,'c');
+    {
+        AccessFormPreview rejected("UnsupportedSum",unsupported,{},db);
+        assert(rejected.hasDataSource()&&!rejected.exportReportPdf(target));
+        assert(rejected.property("la_report_output_error").toString().startsWith("ReportConditionalFormat:")&&rejected.close());
+    }
+    assert(previous.open(QIODevice::ReadOnly)&&previous.readAll()==pdf);previous.close();
+    assert(query.exec("SELECT amount FROM native_group_conditional ORDER BY id"));for(auto value:values)assert(query.next()&&query.value(0).toLongLong()==value);assert(query.next()&&query.value(0).isNull()&&query.next()&&query.value(0).isNull()&&!query.next());query.finish();
+    assert(query.prepare("SELECT source_bytes FROM _la_access_artifacts WHERE kind='report' AND name=?"));query.addBindValue("GroupSum");assert(query.exec()&&query.next()&&query.value(0).toByteArray()==source&&!query.next());query.finish();db.close();
+    std::cout<<"Matched conditional group footer ("<<(currency?"Currency":"Long")<<"): exact cached Sum, group isolation, Null and guarded unsupported expression verified\n";
+}
+
 void testReportEvents() {
     testImportedReportPageGeometry();
     testSortOnlyReportSource();
     testZeroHeightReportFooterControls();
     testReportConditionalReferenceDetail();
+    testReportConditionalReferenceGroupSum(false);
+    testReportConditionalReferenceGroupSum(true);
     testFooterBreakAfterSortOnlyLevels();
     testDirectPrintOutTarget();
     testOpenReport();

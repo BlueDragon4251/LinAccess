@@ -208,3 +208,21 @@ control/operand types are accepted in this lane. The original source,
 reference, report data and existing output file remain unchanged on
 refusal. Synthetic PDF and color checks are not a real Kassa report
 reference or proof of its group settings.
+
+### Referenced fixed group-footer totals
+
+An exact matching complete report design-reference may also format a
+fixed group footer when the native grouping plan proves that band's
+level and range, and its numeric operand is the ordinary calculated
+`=Sum([field])` textbox in that same footer. The renderer uses the
+already evaluated typed group value immediately after loading the
+band, not the last detail value, rendered text, a second arbitrary
+expression evaluation or a prior group's value. Only a fixed numeric
+source, non-running total and supported matching rule set are accepted.
+Group headers, calculated expressions other than this direct Sum,
+unproven group ranges and unsupported metadata still refuse output.
+The synthetic Long and Currency fixtures check distinct group totals (including
+Currency values one unit above and below the threshold) and a
+Null-only group, exact PDF colors, restore and source/data preservation.
+The four original receipt totals remain subject to actual Access 11
+rule reference and their independent missing-source/printer limitations.
