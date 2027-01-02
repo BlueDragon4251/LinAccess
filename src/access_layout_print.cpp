@@ -1551,7 +1551,8 @@ bool AccessFormPreview::renderReport(QPrinter& printer) {
                     const bool textType=QSet<QString>{"TEXT","MEMO","LONGTEXT","CHAR","VARCHAR"}.contains(type);
                     if(rule.textComparison()||(rule.nullTest()&&textType)){
                         if(!textType||!aggregateControl.isEmpty())return failure();
-                    }else if(!QSet<QString>{"INTEGER","INT","INTEGER1","INTEGER2","INTEGER4","CURRENCY_TICKS","DECIMAL_EXACT"}.contains(type))return failure();
+                    }else if(!(rule.nullTest()&&verified.groupLevel<0&&QSet<QString>{"REAL","SINGLE_REAL","DOUBLE","DATETIME","DATE"}.contains(type))&&
+                        !QSet<QString>{"INTEGER","INT","INTEGER1","INTEGER2","INTEGER4","CURRENCY_TICKS","DECIMAL_EXACT"}.contains(type))return failure();
                     if(!aggregateControl.isEmpty()&&dataTypes_.value(dataColumns_[column].toCaseFolded()).compare(runningColumnTypes[column],Qt::CaseInsensitive)!=0)return failure();
                     (void)resolveOleColor(rule.style.foreColor);(void)resolveOleColor(rule.style.backColor);
                     verified.rules.push_back({rule,column,aggregateControl,groupHeader});

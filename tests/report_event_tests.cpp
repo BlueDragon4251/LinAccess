@@ -662,6 +662,18 @@ void testNativeSavedTextGroupConditionalDesign() {
         const auto prefix=output.filePath("text-null-colors");raster(nullFile,prefix);const auto path=prefix+"-1.png";const auto n=rows(path,Qt::red),nonnull=rows(path,Qt::green);assert(n.size()>=10&&nonnull.size()>=2*n.size()-2&&n.last()<nonnull.first());
     }
     assert(q.exec("SELECT marker FROM TextNullRows ORDER BY id")&&q.next()&&q.value(0).isNull()&&q.next()&&!q.value(0).isNull()&&q.value(0).toString().isEmpty()&&q.next()&&q.value(0).toString()=="Österreich"&&!q.next());q.finish();
+    assert(q.exec("CREATE TABLE ScalarNullRows(ID INTEGER4 PRIMARY KEY,stamp DATETIME,wide REAL)"));assert(q.exec("INSERT INTO ScalarNullRows VALUES(1,NULL,NULL),(2,'2026-12-31 13:45:00',-0.125),(3,'2027-01-02 09:00:00',0.0)"));q.finish();
+    for(const QString field:{"stamp","wide"}){
+        auto missing=nullRule;missing["expression1"]="IsNull(["+field+"])";auto present=nonnullRule;present["expression1"]="Not IsNull(["+field+"])";
+        const QString scalarName="Saved scalar Null "+field;
+        const QJsonObject scalarDef{{"sql","SELECT "+field+" FROM ScalarNullRows ORDER BY id"},{"conditional_formats",QJsonObject{{field,QJsonArray{missing,present}}}}};
+        (void)storeNativeDesign(db,"report",scalarName,scalarDef,{});const auto scalarReport=loadNativeStoredReport(db,scalarName);assert(scalarReport);
+        AccessFormPreview scalarPreview(scalarName,scalarReport->layout,scalarReport->code,db,nullptr,false,{},std::nullopt,0,-1,scalarReport->recordSource);const auto scalarPdf=output.filePath(field+"-null.pdf");assert(scalarPreview.exportReportPdf(scalarPdf)&&scalarPreview.close());
+        if(!rasterTool.isEmpty()){
+            const auto prefix=output.filePath(field+"-null-colors");raster(scalarPdf,prefix);const auto path=prefix+"-1.png";const auto n=rows(path,Qt::red),nonnull=rows(path,Qt::green);assert(n.size()>=10&&nonnull.size()>=2*n.size()-2&&n.last()<nonnull.first());
+        }
+    }
+    assert(q.exec("SELECT stamp,wide FROM ScalarNullRows ORDER BY id")&&q.next()&&q.value(0).isNull()&&q.value(1).isNull()&&q.next()&&!q.value(0).isNull()&&q.value(1).toDouble()==-0.125&&q.next()&&!q.value(0).isNull()&&q.value(1).toDouble()==0&&!q.next());q.finish();
     assert(q.exec("SELECT grp,amount FROM TextGroupRuleRows ORDER BY id"));for(int i=0;i<6;++i){assert(q.next()&&q.value(1).toInt()==(i<5?i+6:3));if(i<5)assert(q.value(0).toString()==(i<3?"ALPHA":"BETA"));else assert(q.value(0).isNull());}assert(!q.next());q.finish();
     std::cout<<"Native saved text group conditional report: equality, inequality, constant header expression, Null, repeated header PDF and unchanged source verified\n";
 }

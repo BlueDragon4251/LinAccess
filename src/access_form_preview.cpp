@@ -4264,7 +4264,8 @@ linaccess::VbaValue AccessFormPreview::nativeConditionalOperand(const QString& t
     }
     if(columnIndex(source,dataColumns_)<0)
         throw VbaRuntimeError(3251,"Conditional reference requires a directly bound numeric textbox");
-    if(!QSet<QString>{"INTEGER","INT","INTEGER1","INTEGER2","INTEGER4","CURRENCY_TICKS","DECIMAL_EXACT"}.contains(type))
+    const bool typedNull=rule.nullTest()&&QSet<QString>{"REAL","SINGLE_REAL","DOUBLE","DATETIME","DATE"}.contains(type);
+    if(!typedNull&&!QSet<QString>{"INTEGER","INT","INTEGER1","INTEGER2","INTEGER4","CURRENCY_TICKS","DECIMAL_EXACT"}.contains(type))
         throw VbaRuntimeError(3251,"Conditional reference requires exact numeric data");
     return read();
 }

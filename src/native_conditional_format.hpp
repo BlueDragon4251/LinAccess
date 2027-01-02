@@ -92,8 +92,14 @@ struct NativeConditionalRule {
         if(nullTest()) {
             // IsNull distinguishes missing data from a zero-length string;
             // it performs no text collation or numeric coercion.
-            if(input.kind!=VbaValue::Kind::Null&&input.kind!=VbaValue::Kind::Text&&input.kind!=VbaValue::Kind::Empty)
-                (void)nativeConditionalNumber(input,false);
+            switch(input.kind){
+            case VbaValue::Kind::Null:case VbaValue::Kind::Empty:case VbaValue::Kind::Text:
+            case VbaValue::Kind::Boolean:case VbaValue::Kind::Currency:case VbaValue::Kind::Decimal:break;
+            case VbaValue::Kind::Number:case VbaValue::Kind::Date:
+                if(!std::isfinite(input.number))throw VbaRuntimeError(3251,"Conditional null test requires a finite scalar");
+                break;
+            default:throw VbaRuntimeError(3251,"Conditional null test requires available scalar data");
+            }
             return predicate==Predicate::IsNull ? input.kind==VbaValue::Kind::Null : input.kind!=VbaValue::Kind::Null;
         }
         if(input.kind==VbaValue::Kind::Null)return false;

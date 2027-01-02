@@ -4088,7 +4088,8 @@ void testNativeConditionalExpressionRules() {
     const auto isNull=nativeConditionalExpression(VbaValue::string("IsNull ( [Amount] )"),style);
     const auto notNull=nativeConditionalExpression(VbaValue::string("Not ISNULL([Amount])"),style);
     assert(isNull.matches(VbaValue{})&&!isNull.matches(VbaValue::integer(0))&&!notNull.matches(VbaValue{})&&notNull.matches(VbaValue::integer(0)));
-    for(const auto& text:{VbaValue::string(""),VbaValue::string("Österreich"),VbaValue::empty()})assert(!isNull.matches(text)&&notNull.matches(text));
+    for(const auto& value:{VbaValue::string(""),VbaValue::string("Österreich"),VbaValue::empty(),VbaValue::numeric(-0.125),VbaValue::single(1.25f),VbaValue::dateSerial(45678.5),VbaValue::logical(false)})assert(!isNull.matches(value)&&notNull.matches(value));
+    for(const auto& unproven:{VbaValue::errorValue(13),VbaValue::missing(),VbaValue::byteArray({1,2})}){int error=0;try{(void)notNull.matches(unproven);}catch(const VbaRuntimeError& e){error=e.number;}assert(error==3251);}
     for(const std::string bad:{"Rnd() > 0","[Amount]+1 > 0","[Amount] <= [Limit]","[Amount] <= 120 Or True","IsNull([Amount]) Or True","Not [Amount] <= 3","[Amount] = 1,2","[A[B] = 1","[Amount] = 1e5"}){
         int error=0;try{(void)nativeConditionalExpression(VbaValue::string(bad),style);}catch(const VbaRuntimeError& failure){error=failure.number;}assert(error==3251);
     }
@@ -4395,8 +4396,8 @@ void testNativeConditionalFieldText() {
     }
     error=0;try{(void)nativeConditionalRule(4,VbaValue::string(R"EXPR("Seattle")EXPR"),{},style);}catch(const VbaRuntimeError& e){error=e.number;}assert(error==3251);
     auto db=QSqlDatabase::addDatabase("QSQLITE","native-conditional-field-text");db.setDatabaseName(":memory:");assert(db.open());
-    QSqlQuery query(db);assert(query.exec("CREATE TABLE CityConditionRows(ID INTEGER4 PRIMARY KEY,City TEXT)"));
-    assert(query.exec("INSERT INTO CityConditionRows VALUES(1,'Seattle'),(2,'seattle'),(3,'Portland'),(4,''),(5,NULL),(6,'A\"B')"));query.finish();
+    QSqlQuery query(db);assert(query.exec("CREATE TABLE CityConditionRows(ID INTEGER4 PRIMARY KEY,City TEXT,Stamp DATETIME,Wide REAL)"));
+    assert(query.exec("INSERT INTO CityConditionRows VALUES(1,'Seattle','2026-12-31 13:45:00',-0.125),(2,'seattle',NULL,NULL),(3,'Portland','2027-01-01 08:15:00',0.0),(4,'',NULL,1.25),(5,NULL,NULL,NULL),(6,'A\"B','2027-01-02 09:00:00',2.5)"));query.finish();
     const QByteArray source=R"FORM(Begin Form
 RecordSource ="CityConditionRows"
 DefaultView =0
@@ -4404,7 +4405,7 @@ ViewsAllowed =1
 Width =5000
 AllowAdditions =0
 Begin Section
-Height =900
+Height =1800
 Begin TextBox
 Name ="City"
 ControlSource ="City"
@@ -4418,6 +4419,20 @@ Name ="KeyID"
 ControlSource ="ID"
 Top =400
 Width =1600
+Height =300
+End
+Begin TextBox
+Name ="Stamp"
+ControlSource ="Stamp"
+Top =800
+Width =2600
+Height =300
+End
+Begin TextBox
+Name ="Wide"
+ControlSource ="Wide"
+Top =1200
+Width =2600
 Height =300
 End
 End
@@ -4465,6 +4480,18 @@ End Sub
     root->assignItem("City",VbaValue::string("Österreich"));assert(preview.hasUnsavedChanges());state(false,true);
     root->member("Undo",{});assert(!preview.hasUnsavedChanges()&&root->item("City").kind==VbaValue::Kind::Null);state(true,false);
     record(5);state(false,true);
+    for(const std::string name:{"Stamp","Wide"}){
+        auto collection=root->objectMember(name,{}).object->objectMember("FormatConditions",{}).object;
+        auto missing=collection->objectMember("Add",{VbaValue::integer(1),VbaValue::missing(),VbaValue::string("IsNull(["+name+"])")}).object;
+        auto present=collection->objectMember("Add",{VbaValue::integer(1),VbaValue::missing(),VbaValue::string("Not IsNull(["+name+"])")}).object;
+        missing->assign("ForeColor",VbaValue::integer(255));present->assign("BackColor",VbaValue::longInteger(65280));
+    }
+    const auto typedState=[&](const char* name,bool missing){auto* widget=preview.findChild<QLineEdit*>("access-control-"+QString(name));assert(widget&&!widget->property("la_conditional_error").toInt());assert(widget->palette().color(QPalette::Active,QPalette::Text)==(missing?QColor(Qt::red):QColor(Qt::black)));assert(widget->palette().color(QPalette::Active,QPalette::Base)==(missing?QColor(Qt::white):QColor(Qt::green)));};
+    record(0);assert(root->item("Stamp").kind==VbaValue::Kind::Date&&root->item("Wide").asNumber()==-0.125);typedState("Stamp",false);typedState("Wide",false);
+    record(1);assert(root->item("Stamp").kind==VbaValue::Kind::Null&&root->item("Wide").kind==VbaValue::Kind::Null);typedState("Stamp",true);typedState("Wide",true);
+    record(2);assert(root->item("Wide").asNumber()==0);typedState("Stamp",false);typedState("Wide",false);
+    root->assignItem("Wide",VbaValue{});assert(preview.hasUnsavedChanges());typedState("Wide",true);root->member("Undo",{});typedState("Wide",false);assert(!preview.hasUnsavedChanges());
+    assert(query.exec("SELECT Stamp,Wide FROM CityConditionRows WHERE ID=3")&&query.next()&&!query.value(0).isNull()&&query.value(1).toDouble()==0&&!query.next());query.finish();
     assert(query.exec("SELECT City FROM CityConditionRows ORDER BY ID")&&query.next()&&query.value(0).toString()=="Seattle"&&query.next()&&query.value(0).toString()=="seattle"&&query.next()&&query.value(0).toString()=="Portland"&&query.next()&&query.value(0).toString().isEmpty()&&!query.value(0).isNull()&&query.next()&&query.value(0).isNull()&&query.next()&&query.value(0).toString()=="A\"B"&&!query.next());query.finish();
     assert(preview.close());
     std::cout<<"Native field-value text conditions: quoted literals, case-insensitive equality, Null/empty, VBA Modify and Undo verified\n";
