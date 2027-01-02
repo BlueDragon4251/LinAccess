@@ -38,6 +38,8 @@
 #include "access_form_preview.hpp"
 #include <QPrintPreviewWidget>
 #include <QAbstractScrollArea>
+#include <QScrollBar>
+#include <QLayout>
 #include <QMainWindow>
 #include <QWindow>
 #include "vba_qt_value.hpp"
@@ -2667,6 +2669,12 @@ public:
             if(preview.layout_.width<0||preview.layout_.width>32767)throw linaccess::VbaRuntimeError(6,"Form Width Integer overflow");
             return linaccess::VbaValue::integer(static_cast<std::int16_t>(preview.layout_.width));
         }
+        if(key=="insidewidth"||key=="insideheight") {
+            auto* area=insideFormArea(preview);
+            const qint64 twips=qint64(key=="insidewidth"?area->viewport()->width():area->viewport()->height())*15;
+            if(twips>std::numeric_limits<std::int32_t>::max())throw linaccess::VbaRuntimeError(6,"Form inside extent Long overflow");
+            return linaccess::VbaValue::longInteger(static_cast<std::int32_t>(twips));
+        }
         if(key=="windowleft"||key=="windowtop"||key=="windowwidth"||key=="windowheight") {
             // Access 2003 Window* describes the live window, not the saved
             // form layout. Limit this to mapped normal top-level project forms.
@@ -2853,7 +2861,7 @@ public:
     }
     linaccess::VbaValue objectMember(std::string_view name,const std::vector<linaccess::VbaValue>& args) override {
         const auto key=text(name).toCaseFolded();
-        if (!args.empty() || key=="grouplevel" || (report_ && key=="dategrouping") || key=="page" || key=="pages" || key=="name" || key=="caption" || key=="visible" || key=="tag" || key=="dataentry" || key=="allowadditions" || key=="allowdeletions" || key=="allowedits" || key=="allowfilters" || nativeRectanglePropertyName(key) || key=="recordsource" || key=="recordsettype" || key=="recordset" || key=="recordsetclone" || key=="bookmark" || key=="currentrecord" || key=="openargs" || key=="modal" || key=="popup" || key=="dirty" || key=="newrecord" || key=="controls" || key=="requery" || key=="refresh" || key=="recalc" || key=="repaint" || key=="undo" || key=="onundo" || key=="onerror" || key=="ondblclick" || key=="keypreview" || key=="timerinterval" || key=="cycle" || key=="rowheight" || key=="currentview" || key=="defaultview" || key=="viewsallowed" || key=="width" || key=="windowleft" || key=="windowtop" || key=="windowwidth" || key=="windowheight" || key=="autocenter" || key=="autoresize" || key=="controlbox" || key=="closebutton" || key=="minmaxbuttons" || key=="borderstyle" || key=="navigationbuttons" || key=="recordselectors" || key=="scrollbars" || key=="move" || key=="setfocus" || (!report_&&key=="activecontrol") || key=="filter" || key=="filteron" || key=="orderby" || key=="orderbyon")
+        if (!args.empty() || key=="grouplevel" || (report_ && key=="dategrouping") || key=="page" || key=="pages" || key=="name" || key=="caption" || key=="visible" || key=="tag" || key=="dataentry" || key=="allowadditions" || key=="allowdeletions" || key=="allowedits" || key=="allowfilters" || nativeRectanglePropertyName(key) || key=="recordsource" || key=="recordsettype" || key=="recordset" || key=="recordsetclone" || key=="bookmark" || key=="currentrecord" || key=="openargs" || key=="modal" || key=="popup" || key=="dirty" || key=="newrecord" || key=="controls" || key=="requery" || key=="refresh" || key=="recalc" || key=="repaint" || key=="undo" || key=="onundo" || key=="onerror" || key=="ondblclick" || key=="keypreview" || key=="timerinterval" || key=="cycle" || key=="rowheight" || key=="currentview" || key=="defaultview" || key=="viewsallowed" || key=="width" || key=="insidewidth" || key=="insideheight" || key=="windowleft" || key=="windowtop" || key=="windowwidth" || key=="windowheight" || key=="autocenter" || key=="autoresize" || key=="controlbox" || key=="closebutton" || key=="minmaxbuttons" || key=="borderstyle" || key=="navigationbuttons" || key=="recordselectors" || key=="scrollbars" || key=="move" || key=="setfocus" || (!report_&&key=="activecontrol") || key=="filter" || key=="filteron" || key=="orderby" || key=="orderbyon")
             return member(name,args);
         if (auto value=checked().getModuleMember(name,true)) return *value;
         return objectItem(bytes(checked().controlMemberName(text(name))));
@@ -2883,6 +2891,51 @@ public:
             const auto scalar=linaccess::scalarVbaValue(value);
             if(scalar.kind==linaccess::VbaValue::Kind::Null)throw linaccess::VbaRuntimeError(94,"Invalid Null Form Width");
             checked().setSingleFormExtent({},static_cast<int>(linaccess::coerceVbaModuleValue(scalar,"integer").number));return;
+        }
+        if(key=="insidewidth"||key=="insideheight") {
+            const auto scalar=linaccess::scalarVbaValue(value);
+            if(scalar.kind==linaccess::VbaValue::Kind::Null)throw linaccess::VbaRuntimeError(94,"Invalid Null form inside extent");
+            const auto twips=linaccess::coerceVbaModuleValue(scalar,"long").number;
+            const int desired=qRound(twips/15.0);
+            if(desired<=0)throw linaccess::VbaRuntimeError(5,"Invalid form inside extent");
+            auto& current=checked();QPointer<QAbstractScrollArea> area=insideFormArea(current);
+            if(QApplication::activeModalWidget())throw linaccess::VbaRuntimeError(3251,"Form interior resize is unavailable in a modal context");
+            const auto before=current.size(),inside=area->viewport()->size();
+            const bool horizontal=area->horizontalScrollBar()->isVisible(),vertical=area->verticalScrollBar()->isVisible();
+            const int horizontalValue=area->horizontalScrollBar()->value(),verticalValue=area->verticalScrollBar()->value();
+            const bool width=key=="insidewidth";
+            QSize expected=inside; if(width)expected.setWidth(desired);else expected.setHeight(desired);
+            const auto* canvas=area->viewport()->findChild<QWidget*>("access-form-canvas",Qt::FindDirectChildrenOnly);
+            const auto shown=[](Qt::ScrollBarPolicy policy,int content,int viewport) {
+                return policy==Qt::ScrollBarAlwaysOn||(policy==Qt::ScrollBarAsNeeded&&content>viewport);
+            };
+            // Qt may defer hiding a scrollbar until after setGeometry has
+            // returned. Prove the existing and requested scrollbar regime
+            // from the real content size before touching the window.
+            if(!canvas||shown(area->horizontalScrollBarPolicy(),canvas->width(),inside.width())!=horizontal||
+                shown(area->verticalScrollBarPolicy(),canvas->height(),inside.height())!=vertical||
+                shown(area->horizontalScrollBarPolicy(),canvas->width(),expected.width())!=horizontal||
+                shown(area->verticalScrollBarPolicy(),canvas->height(),expected.height())!=vertical)
+                throw linaccess::VbaRuntimeError(3251,"Exact form interior resize would change the scrollbar layout");
+            const auto target=before+expected-inside;
+            if(target.width()<qMax(1,current.minimumWidth())||target.height()<qMax(1,current.minimumHeight())||
+                target.width()>current.maximumWidth()||target.height()>current.maximumHeight())
+                throw linaccess::VbaRuntimeError(5,"Form inside extent is outside window constraints");
+            // Preserve the other interior dimension. A scrollbar transition
+            // is not a proven equivalent resize, so restore the original size.
+            enterNativeUiExecution();const auto leave=qScopeGuard([]{leaveNativeUiExecution();});
+            current.resize(target);if(current.layout())current.layout()->activate();
+            (void)checked();if(!area)throw linaccess::VbaRuntimeError(3420,"Form interior changed during resize");
+            if(area->viewport()->size()!=expected||area->horizontalScrollBar()->isVisible()!=horizontal||area->verticalScrollBar()->isVisible()!=vertical) {
+                current.resize(before);if(current.layout())current.layout()->activate();
+                area->horizontalScrollBar()->setValue(horizontalValue);area->verticalScrollBar()->setValue(verticalValue);
+                if(current.size()!=before||area->viewport()->size()!=inside||area->horizontalScrollBar()->isVisible()!=horizontal||
+                    area->verticalScrollBar()->isVisible()!=vertical||area->horizontalScrollBar()->value()!=horizontalValue||
+                    area->verticalScrollBar()->value()!=verticalValue)
+                    throw linaccess::VbaRuntimeError(2046,"Original form interior could not be restored");
+                throw linaccess::VbaRuntimeError(3251,"Exact form interior resize cannot be represented");
+            }
+            (void)checked();return;
         }
         if(key=="windowleft"||key=="windowtop"||key=="windowwidth"||key=="windowheight")
             throw linaccess::VbaRuntimeError(383,"Window geometry properties are read-only");
@@ -3122,6 +3175,15 @@ public:
         objectItem(bytes(preview.controlMemberName(text(name)))).object->assign("Value",value);
     }
 private:
+    QAbstractScrollArea* insideFormArea(AccessFormPreview& preview) const {
+        (void)normalWindowProject(preview);
+        const auto areas=preview.findChildren<QAbstractScrollArea*>("access-form-scroll-area");
+        auto* area=areas.size()==1?areas.front():nullptr;
+        if(preview.property("la_form_datasheet_active").toBool()||preview.property("la_form_continuous_active").toBool()||
+            !area||!area->isVisible()||!area->viewport()||!area->viewport()->isVisible()||area->viewport()->size().isEmpty())
+            throw linaccess::VbaRuntimeError(3251,"Form interior requires a visible ordinary form viewport");
+        return area;
+    }
     QMainWindow* normalWindowProject(AccessFormPreview& preview) const {
         auto* project=qobject_cast<QMainWindow*>(preview.parentWidget());
         if(report_||!project||!project->isVisible()||!preview.isWindow()||!preview.isVisible()

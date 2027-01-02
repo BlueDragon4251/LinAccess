@@ -3099,7 +3099,7 @@ private:
             (key=="rowheight"||key=="currentview"||key=="defaultview"||key=="viewsallowed");
     }
     static bool windowGeometryProperty(const QString& key) {
-        return key=="width"||key=="windowleft"||key=="windowtop"||key=="windowwidth"||key=="windowheight";
+        return key=="width"||key=="insidewidth"||key=="insideheight"||key=="windowleft"||key=="windowtop"||key=="windowwidth"||key=="windowheight";
     }
     bool recordProperty(std::string_view name) const {
         const auto key=QString::fromUtf8(name.data(),name.size()).toCaseFolded();

@@ -1,4 +1,6 @@
 #include <QScopeGuard>
+#include <QAbstractScrollArea>
+#include <QScrollBar>
 #include <QLocale>
 #include <QClipboard>
 #include "execution_capabilities.hpp"
@@ -1303,6 +1305,61 @@ End Function
     property(reopenedRoot,"Width",7500);property(reopenedRoot->member("Section",{VbaValue::integer(1)}).object,"Height",900);assert(reopened.close());window.focusDatabaseWindow();
 }
 
+void testNativeFormInterior(MainWindow& window,QSqlDatabase database) {
+    using linaccess::VbaValue;
+    const auto errorFrom=[](const auto& operation){try{operation();}catch(const linaccess::VbaRuntimeError& error){return error.number;}return 0;};
+    const QByteArray source=R"FORM(Begin Form
+Width =15000
+Begin Section
+Height =15000
+Begin Label
+Name ="Title"
+Caption ="Title"
+Left =150
+Top =150
+Width =1800
+Height =450
+End
+End
+End)FORM";
+    const QByteArray code=R"VBA(Sub GrowInterior()
+Me.InsideWidth=Me.InsideWidth+300
+Me.InsideHeight=Me.InsideHeight+150
+End Sub
+Function ReadInsideWidth() As Long
+ReadInsideWidth=Me.InsideWidth
+End Function
+)VBA";
+    AccessFormPreview form("NativeFormInterior",source,code,database,&window);form.show();form.resize(520,360);QApplication::processEvents();QApplication::setActiveWindow(&form);
+    auto root=makePreviewFormObject(form);auto* area=form.findChild<QAbstractScrollArea*>("access-form-scroll-area");
+    auto* label=form.findChild<QLabel*>("access-control-Title");assert(area&&area->viewport()&&label);
+    const auto before=area->viewport()->size(),windowSize=form.size();const auto labelGeometry=label->geometry();
+    const bool horizontal=area->horizontalScrollBar()->isVisible(),vertical=area->verticalScrollBar()->isVisible();assert(horizontal&&vertical);
+    const auto property=[](const auto& object,const std::string& name,int twips){const auto result=object->member(name,{});assert(result.kind==VbaValue::Kind::Number&&result.numericType==VbaValue::NumericType::Long&&result.number==twips);};
+    property(root,"InsideWidth",before.width()*15);property(root,"InsideHeight",before.height()*15);
+    assert(root->member("Width",{}).number==15000);
+    std::vector<VbaValue> args;const auto execution=form.executeProcedure("GrowInterior",args);assert(execution.status==linaccess::VbaExecutionStatus::Completed);
+    const QSize expected=before+QSize(20,10);assert(area->viewport()->size()==expected&&form.size()==windowSize+QSize(20,10));
+    property(root,"InsideWidth",expected.width()*15);property(root,"InsideHeight",expected.height()*15);
+    const auto read=form.executeProcedure("ReadInsideWidth",args);assert(read.status==linaccess::VbaExecutionStatus::Completed&&read.typedReturnValue&&read.typedReturnValue->number==expected.width()*15);
+    linaccess::NativeStandardModuleHost host(&window,database,[] {});
+    const auto standardHeight=linaccess::executeVbaProcedure("Function ReadHeight() As Long\nReadHeight=Forms(\"NativeFormInterior\").InsideHeight\nEnd Function","ReadHeight",host);
+    assert(standardHeight.status==linaccess::VbaExecutionStatus::Completed&&standardHeight.typedReturnValue&&standardHeight.typedReturnValue->number==expected.height()*15);
+    assert(errorFrom([&]{root->assign("InsideWidth",VbaValue{});})==94);
+    assert(errorFrom([&]{root->assign("InsideHeight",VbaValue::longInteger(0));})==5);
+    assert(errorFrom([&]{root->assign("InsideWidth",VbaValue::numeric(2147483648.0));})==6);
+    assert(area->viewport()->size()==expected&&label->geometry()==labelGeometry&&root->member("Width",{}).number==15000);
+    assert(area->horizontalScrollBar()->isVisible()==horizontal&&area->verticalScrollBar()->isVisible()==vertical);
+    area->horizontalScrollBar()->setValue(120);area->verticalScrollBar()->setValue(150);
+    const int horizontalOffset=area->horizontalScrollBar()->value(),verticalOffset=area->verticalScrollBar()->value();
+    assert(horizontalOffset==120&&verticalOffset==150);
+    assert(errorFrom([&]{root->assign("InsideWidth",VbaValue::longInteger(18000));})==3251);
+    assert(area->viewport()->size()==expected&&form.size()==windowSize+QSize(20,10));
+    assert(area->horizontalScrollBar()->value()==horizontalOffset&&area->verticalScrollBar()->value()==verticalOffset);
+    assert(area->horizontalScrollBar()->isVisible()&&area->verticalScrollBar()->isVisible());
+    assert(!root->member("Dirty",{}).boolean&&form.close());window.focusDatabaseWindow();
+}
+
 void testNativeMacroContinuations(MainWindow& window,QSqlDatabase db) {
     using linaccess::VbaValue;QSqlQuery sql(db);assert(sql.exec("CREATE TABLE macro_continuation_gate(id INTEGER PRIMARY KEY,n INTEGER)"));assert(sql.exec("INSERT INTO macro_continuation_gate VALUES(1,0)"));assert(sql.exec("CREATE TABLE macro_continuation_audit(n INTEGER)"));
     sql.prepare("INSERT INTO _la_objects VALUES('module','MacroContinuationCode',?)");sql.addBindValue(QJsonDocument(QJsonObject{{"version",1},{"vba","Public Function MacroContinuationGate() As Boolean\nCurrentDb.Execute \"UPDATE macro_continuation_gate SET n=n+1 WHERE id=1\"\nMacroContinuationGate=(DLookup(\"n\",\"macro_continuation_gate\",\"id=1\") Mod 2)=1\nEnd Function"}}).toJson(QJsonDocument::Compact));assert(sql.exec());sql.finish();
@@ -2047,6 +2104,7 @@ void testNativeProjectGuiExtensions(MainWindow& window,QSqlDatabase db,const std
     testNativeControlGeometry(window,db);
     testNativeChoiceControlGeometry(window,db);
     testNativeFormExtent(window,db);
+    testNativeFormInterior(window,db);
     phase("native form window and control geometry");
     testNativeMacroContinuations(window,db);
     phase("native filters, window commands and macro continuations");
