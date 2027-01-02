@@ -3882,6 +3882,49 @@ void testNativeQueryCalculatedGroupingReverse(MainWindow& window,QSqlDatabase db
     assert(window.deleteDatabaseObject(1,name).value("error").toInt()==0);assert(sql.exec("DROP TABLE reverse_grouped"));
 }
 
+void testNativeQueryAliasExpressionReverse(MainWindow& window,QSqlDatabase db) {
+    using namespace linaccess;
+    QSqlQuery sql(db);assert(sql.exec("CREATE TABLE reverse_alias_totals(stamp DATETIME,amount INTEGER,category TEXT)"));
+    assert(sql.exec("INSERT INTO reverse_alias_totals VALUES('2025-01-03 12:00:00',10,'A'),('2025-01-14 08:00:00',20,'B'),('2025-02-01 09:00:00',7,'A'),('2024-12-10 10:00:00',5,'C')"));sql.finish();
+    const QString name="Native alias total expression";
+    const QString original="SELECT Format$([stamp],'yyyy') AS Jahr, Format$([stamp],'mm') AS Monat, [Monat] & '.' & [Jahr] AS Periode, Sum(amount) AS Summe FROM reverse_alias_totals GROUP BY Format$([stamp],'yyyy'),Format$([stamp],'mm') ORDER BY Format$([stamp],'yyyy') DESC,Format$([stamp],'mm') DESC;";
+    const auto recovered=nativeQueryDesignFromSql(db,original);assert(recovered);
+    const auto fields=recovered->state.value("fields").toArray();assert(fields.size()==4&&fields[2].toObject().value("expression").toString()=="[Monat] & '.' & [Jahr]"&&fields[2].toObject().value("total").toString()=="Expression");
+    const auto before=executeAccessQueryPlan(db,compileAccessQuery(original),{}),after=executeAccessQueryPlan(db,compileAccessQuery(recovered->sql),{});
+    assert(before.columns==after.columns&&before.columnTypes==after.columnTypes&&before.rows==after.rows&&after.rows.size()==3);
+    assert(after.rows[0][2].toString()=="02.2025"&&after.rows[1][2].toString()=="01.2025"&&after.rows[1][3].toDouble()==30);
+    for(const auto* unsupported:{
+        "SELECT [Monat] & '.' & [Jahr] AS Periode,Format$([stamp],'yyyy') AS Jahr,Format$([stamp],'mm') AS Monat,Sum(amount) AS total FROM reverse_alias_totals GROUP BY Format$([stamp],'yyyy'),Format$([stamp],'mm')",
+        "SELECT Format$([stamp],'yyyy') AS Jahr, [Jahr] & [category] AS bad,Sum(amount) AS total FROM reverse_alias_totals GROUP BY Format$([stamp],'yyyy')",
+        "SELECT Format$([stamp],'yyyy') AS category, [category] & 'x' AS collision,Sum(amount) AS total FROM reverse_alias_totals GROUP BY Format$([stamp],'yyyy')"
+    })assert(!nativeQueryDesignFromSql(db,unsupported));
+    QTimer::singleShot(0,&window,[&]{
+        auto* editor=qobject_cast<QDialog*>(QApplication::activeModalWidget());assert(editor&&editor->objectName()=="native-query-designer");
+        editor->findChild<QLineEdit*>("native-query-name")->setText(name);auto* source=editor->findChild<QPlainTextEdit*>("native-query-sql");source->setPlainText(original);
+        const auto open=[&](bool modify){
+            QTimer::singleShot(0,editor,[&,modify]{
+                auto* dialog=qobject_cast<QDialog*>(QApplication::activeModalWidget());assert(dialog&&dialog->objectName()=="native-query-builder");
+                auto* grid=dialog->findChild<QTableWidget*>("native-query-builder-fields");assert(grid&&grid->rowCount()==6);
+                assert(grid->item(2,1)->text()=="[Monat] & '.' & [Jahr]"&&grid->item(2,1)->data(Qt::UserRole+1).toString()=="Expression");
+                QTimer::singleShot(0,dialog,[&]{
+                    auto* totals=qobject_cast<QDialog*>(QApplication::activeModalWidget());assert(totals&&totals->objectName()=="native-query-totals");
+                    auto* modes=totals->findChild<QTableWidget*>("native-query-total-fields");assert(modes&&qobject_cast<QComboBox*>(modes->cellWidget(2,1))->currentText()=="Expression");totals->reject();
+                });dialog->findChild<QPushButton*>("native-query-builder-totals")->click();
+                if(modify)grid->item(2,1)->setText("[Jahr] & '-' & [Monat]");
+                auto* apply=dialog->findChild<QPushButton*>("native-query-builder-apply");assert(apply&&apply->isEnabled());apply->click();
+            });editor->findChild<QPushButton*>("native-query-design")->click();
+        };
+        open(false);assert(source->toPlainText()==original);open(true);assert(source->toPlainText()!=original);
+        const auto rows=executeAccessQueryPlan(db,compileAccessQuery(source->toPlainText()),{});assert(rows.rows.size()==3);
+        QSqlQuery expected(db);assert(expected.exec("SELECT strftime('%Y',stamp)||'-'||strftime('%m',stamp),SUM(amount) FROM reverse_alias_totals GROUP BY strftime('%Y',stamp),strftime('%m',stamp) ORDER BY 1 DESC"));
+        for(const auto& row:rows.rows){assert(expected.next()&&row[2].toString()==expected.value(0).toString()&&row[3].toDouble()==expected.value(1).toDouble());}assert(!expected.next());expected.finish();
+        editor->findChild<QPushButton*>("native-query-run")->click();auto* grid=editor->findChild<QTableView*>();assert(grid&&grid->model()->rowCount()==3&&grid->model()->index(0,2).data().toString()=="2025-02");
+        editor->findChild<QPushButton*>("native-query-save")->click();
+    });action(window,"+ Abfrage")->trigger();
+    const auto revision=findNativeDocument(db,"query",name);assert(revision&&QJsonDocument::fromJson(revision->definition.toUtf8()).object().value("visual_query").toObject().value("design").toObject().value("fields").toArray()[2].toObject().value("total").toString()=="Expression");
+    assert(window.deleteDatabaseObject(1,name).value("error").toInt()==0);assert(sql.exec("DROP TABLE reverse_alias_totals"));
+}
+
 void testNativeProjectGuiExtensions(MainWindow& window,QSqlDatabase db,const std::function<void(const char*)>& phase) {
     testNativeFocusedRequery(window,db);
     testNativeDataFieldFocus(window,db);
@@ -3901,6 +3944,7 @@ void testNativeProjectGuiExtensions(MainWindow& window,QSqlDatabase db,const std
     testNativeQueryWildcardReverse(window,db);phase("native wildcard projection reverse");
     testNativeQueryCalculatedTotalsReverse(window,db);phase("native calculated total operands reverse");
     testNativeQueryCalculatedGroupingReverse(window,db);phase("native calculated grouping and ordering reverse");
+    testNativeQueryAliasExpressionReverse(window,db);phase("native grouped alias expression reverse");
     testNativePhysicalDefaultKeys(window,db);
     testNativeActivePhysicalDefaultKeys(window,db);
     testNativeJoinedQueryDatasheet(window,db);phase("native joined query editable datasheet");

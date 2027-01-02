@@ -54,7 +54,7 @@ std::optional<QJsonArray> editParameters(QWidget* parent,const QJsonArray& initi
     QObject::connect(buttons,&QDialogButtonBox::rejected,&connections,[&]{dialog.reject();});QObject::connect(buttons,&QDialogButtonBox::accepted,&connections,[&]{try{checkProject();auto values=capture();(void)compileAccessQuery(parameterHeader(values)+"SELECT 1");result=values;dialog.accept();}catch(const std::exception& error){status->setText(QString::fromUtf8(error.what()));}});
     dialog.resize(480,360);if(dialog.exec()!=QDialog::Accepted)return {};return result;
 }
-const QStringList totalModes{"Group By","Where","Count","Sum","Avg","Min","Max","First","Last","Var","StDev","VarP","StDevP"};
+const QStringList totalModes{"Group By","Where","Count","Sum","Avg","Min","Max","First","Last","Var","StDev","VarP","StDevP","Expression"};
 struct TotalsDesign {bool enabled;QStringList modes;};
 std::optional<TotalsDesign> editTotals(QWidget* parent,const QJsonObject& initial,const std::function<void()>& checkProject) {
     QDialog dialog(parent);dialog.setObjectName("native-query-totals");dialog.setWindowTitle("Gruppierung und Aggregate");auto* layout=new QVBoxLayout(&dialog);
@@ -73,6 +73,21 @@ public:using QStyledItemDelegate::QStyledItemDelegate;
         return editor;
     }
 };
+// Bounded Access total Expression: a calculation over already projected
+// aliases, not an unproven ungrouped physical field or live object.
+bool aliasOnlyScalar(const QString& expression,const QSet<QString>& previousAliases){
+    static const QRegularExpression lex(R"alias(\G(?:\s+|(\[(?:[^\]]|\]\])+\])|'(?:[^']|'')*'|"(?:[^"]|"")*"|[+-]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][+-]?[0-9]+)?|[()+*/^&-]|\\))alias");
+    qsizetype at=0;bool sawAlias=false;
+    while(at<expression.size()){
+        const auto token=lex.match(expression,at);if(!token.hasMatch()||token.capturedStart()!=at||token.capturedEnd()<=at)return false;
+        at=token.capturedEnd();
+        if(!token.captured(1).isEmpty()){
+            const auto alias=token.captured(1).mid(1,token.captured(1).size()-2).replace("]]","]").toCaseFolded();
+            if(!previousAliases.contains(alias))return false;sawAlias=true;
+        }
+    }
+    return sawAlias;
+}
 QString designSql(QSqlDatabase db,const QJsonObject& design) {
     const auto top=design.value("top").toInt();if(design.contains("top") && (!design.value("top").isDouble() || design.value("top").toDouble()!=top || top<0))throw VbaRuntimeError(5,"TOP benötigt eine nichtnegative ganze Zahl;0 bedeutet alle Datensätze.");
     if(design.contains("topPercent")&&!design.value("topPercent").isBool())throw VbaRuntimeError(5,"Ungültige TOP-Prozentangabe.");const bool topPercent=design.value("topPercent").toBool();if(topPercent&&(top<1||top>100))throw VbaRuntimeError(5,"TOP Prozent benötigt eine ganze Zahl von 1 bis 100.");
@@ -83,7 +98,7 @@ QString designSql(QSqlDatabase db,const QJsonObject& design) {
     const auto rows=design.value("fields").toArray();if(rows.isEmpty() || rows.size()>255) throw VbaRuntimeError(3251,"Abfrageentwurf benötigt1..255 Felder.");
     const auto count=design.value("groups").toInt(1);if(count<1 || count>8)throw VbaRuntimeError(3251,"Abfrageentwurf unterstützt1..8 Kriteriengruppen.");
     const bool activeWildcard=std::any_of(rows.cbegin(),rows.cend(),[](const auto& value){const auto row=value.toObject();return row.contains("wildcard")&&row.value("visible").toBool();});
-    QStringList projection,sort,grouping;QVector<QStringList> predicates(count),having(count);const bool totals=design.value("totals").toBool();QSet<QString> used,labels;bool wildcardSeen=false,wildcardOutput=false;
+    QStringList projection,sort,grouping;QVector<QStringList> predicates(count),having(count);const bool totals=design.value("totals").toBool();QSet<QString> used,labels,previousAliases,physicalNames;for(const auto& names:sources.fields)for(const auto& name:names)physicalNames.insert(name.toCaseFolded());bool wildcardSeen=false,wildcardOutput=false;
     const bool distinct=design.value("distinct").toBool();
     if(design.contains("distinctRow")&&!design.value("distinctRow").isBool())throw VbaRuntimeError(5,"Ungültige DISTINCTROW-Eigenschaft.");const bool distinctRow=design.value("distinctRow").toBool();if(distinctRow&&(distinct||((top>0||totals)&&!design.value("joins").toArray().isEmpty())||design.value("action").toObject().value("type").toString("select")!="select"))throw VbaRuntimeError(3251,"DISTINCTROW mit TOP oder Gruppierung ist hier nur bei einer Auswahlquelle verfügbar.");
     static const QRegularExpression operatorPrefix("^(?:[=<>]|(?:Not\\s+)?Like\\b|Is\\s+(?:Not\\s+)?Null\\b|Between\\b|In\\s*\\()",QRegularExpression::CaseInsensitiveOption);
@@ -108,12 +123,19 @@ QString designSql(QSqlDatabase db,const QJsonObject& design) {
         if(calculated && alias.isEmpty())throw VbaRuntimeError(5,"Berechnetes Feld benötigt einen Alias.");
         const auto total=row.value("total").toString("Group By");if(!totalModes.contains(total))throw VbaRuntimeError(5,"Ungültige Aggregatfunktion.");
         const bool where=totals && total=="Where";
+        const bool expressionTotal=total=="Expression";
         if(where && (visible || row.value("sort").toInt()!=0))throw VbaRuntimeError(5,"Where-Felder müssen ausgeblendet und unsortiert sein.");
+        if(expressionTotal){
+            if(!totals||!calculated||!visible||row.value("sort").toInt()!=0||!row.value("criteria").toString().isEmpty()||
+               !aliasOnlyScalar(row.value("expression").toString(),previousAliases))throw VbaRuntimeError(3251,"Expression benötigt hier eine Berechnung aus zuvor ausgegebenen eindeutigen Aliasnamen.");
+            for(const auto& criterion:row.value("or_criteria").toArray())if(!criterion.toString().isEmpty())throw VbaRuntimeError(3251,"Expression unterstützt hier keine eigenen Kriterien.");
+        }
         if(totals && total=="Group By")grouping.append(reference);
-        if(totals && total!="Group By" && !where)reference=total+'('+reference+')';
+        if(totals && total!="Group By" && !where && !expressionTotal)reference=total+'('+reference+')';
         if(visible) {
             const auto label=alias.isEmpty() ? field : alias;if(labels.contains(label.toCaseFolded())) throw VbaRuntimeError(5,"Ausgabefelder benötigen eindeutige Namen.");labels.insert(label.toCaseFolded());
             projection.append(reference+(alias.isEmpty() ? QString{} : " AS "+quoted(alias)));
+            if(!alias.isEmpty()&&!physicalNames.contains(alias.toCaseFolded()))previousAliases.insert(alias.toCaseFolded());
         }
         const auto direction=row.value("sort").toInt();if(direction<0 || direction>2) throw VbaRuntimeError(5,"Ungültige Sortierung.");
         if(direction) {if(distinct && !visible && !activeWildcard) throw VbaRuntimeError(3251,"Bei eindeutigen Zeilen muss ein Sortierfeld auch ausgegeben werden.");sort.append(reference+(direction==1 ? " ASC" : " DESC"));}
@@ -233,7 +255,7 @@ private:
         const auto before=pos_;
         if(allowAggregate&&pos_<tokens_.size()&&tokens_[pos_].kind==ReverseToken::Word){
             const auto token=tokens_[pos_].text;QString total;
-            for(const auto& mode:totalModes)if(mode!="Group By"&&mode!="Where"&&token.compare(mode,Qt::CaseInsensitive)==0){total=mode;break;}
+            for(const auto& mode:totalModes)if(mode!="Group By"&&mode!="Where"&&mode!="Expression"&&token.compare(mode,Qt::CaseInsensitive)==0){total=mode;break;}
             if(!total.isEmpty()){
                 ++pos_;if(symbol("(")){auto ref=reference(true);requireSymbol(")");return {ref,total};}
                 pos_=before;
@@ -276,7 +298,7 @@ private:
         qsizetype scalarFirst=before,scalarLast=pos_-1;QString mode="Group By";
         if(allowAggregate&&tokens_[before].kind==ReverseToken::Word&&before+2<pos_&&tokens_[before+1].raw=="("&&tokens_[pos_-1].raw==")"){
             for(const auto& candidate:totalModes){
-                if(candidate=="Group By"||candidate=="Where"||tokens_[before].text.compare(candidate,Qt::CaseInsensitive)!=0)continue;
+                if(candidate=="Group By"||candidate=="Where"||candidate=="Expression"||tokens_[before].text.compare(candidate,Qt::CaseInsensitive)!=0)continue;
                 int level=0;bool enclosed=true;
                 for(qsizetype i=before+1;i<pos_;++i){
                     if(tokens_[i].kind==ReverseToken::Symbol&&tokens_[i].raw=="(")++level;
@@ -504,6 +526,19 @@ std::optional<NativeQueryDesign> reverseSelection(QSqlDatabase database,const QS
             }else{
                 const auto field=resolveExpression(item.ref);if(groupKeys.contains(field.key()))throw ReverseReject{};
                 groupKeys.insert(field.key());grouping.append(field);expectedGroupOrder.append(field.key());
+            }
+        }
+        if(totals){
+            QSet<QString> previousAliases,physicalNames;
+            for(const auto& names:schemas)for(const auto& name:names)physicalNames.insert(name.toCaseFolded());
+            for(int i=0;i<output.size();++i){
+                auto& row=output[i];const auto scalar=row.value("expression").toString();
+                if(!scalar.isEmpty()&&row.value("total").toString()=="Group By"&&!groupKeys.contains(SimpleQueryReverse::scalarKey(scalar))){
+                    if(!aliasOnlyScalar(scalar,previousAliases))throw ReverseReject{};
+                    calculatedIndices.remove(modeKey(scalar,"Group By"));calculatedIndices.insert(modeKey(scalar,"Expression"),i);row.insert("total","Expression");
+                }
+                const auto alias=row.value("alias").toString().toCaseFolded();
+                if(!alias.isEmpty()&&!physicalNames.contains(alias))previousAliases.insert(alias);
             }
         }
         const auto validMode=[&](const ReverseResolved& field,const QString& total){

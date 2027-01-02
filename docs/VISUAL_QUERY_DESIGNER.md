@@ -576,3 +576,26 @@ have matching missing-parameter error 3061. No accepted query differs in
 result or availability. This recovers the data-source design, not the
 still-unavailable Access 11 report group metadata or full original report
 printing and closing workflows.
+
+### Expression total mode using earlier projected aliases
+
+The Access 2003 total row includes an Expression mode. This bounded native
+path restores a calculated output assembled from earlier projected, explicit
+aliases (for example a month and year joined into a period string) rather
+than automatically adding that expression to GROUP BY. Alias dependencies
+must already be present in the projection and cannot collide with physical
+field names. The deterministic operand is restricted to alias references,
+literals and scalar operators; forward references, source-field collisions,
+live values, arbitrary functions, and independent sort/criteria on this
+Expression row remain refused. The existing group keys retain their exact
+order.
+
+The real design editor restores the Expression total choice, preserves
+unchanged original SQL, changes a period string, executes and saves it.
+Independent SQL grouping verifies period labels and sums. The pinned Kassa
+comparison additionally recovers qryLotto,
+qryRechnungenUmsatzohneGflTAbschl, qryRechnungen_U_EK_Wert and
+qryRechnungen_U_ohneGeldfluss. 63 of 98 original query artifacts recover;
+60 original/generated typed row multisets match (207,616 rows), and three
+have matching missing-parameter error 3061. No accepted query differs in
+result or availability.
