@@ -1537,7 +1537,8 @@ private:
         for(int i=0;i<preview.layout_.controls.size();++i) {
             auto& definition=preview.layout_.controls[i];
             if(definition.name.compare(name_,Qt::CaseInsensitive)!=0)continue;
-            if((definition.type!="TextBox"&&definition.type!="Label"&&definition.type!="CommandButton")||
+            static const QStringList plainTypes{"TextBox","Label","CommandButton","ComboBox","ListBox","CheckBox","ToggleButton","OptionButton"};
+            if(!plainTypes.contains(definition.type)||
                 definition.attachedControlIndex>=0||definition.optionGroupIndex>=0||definition.tabPageIndex>=0||
                 !preview.layout_.sectionOffsets.contains(definition.section)||!preview.layout_.sectionHeights.contains(definition.section)||
                 widget->geometry()!=projectControlGeometry(definition))

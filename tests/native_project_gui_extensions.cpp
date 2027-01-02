@@ -1114,6 +1114,111 @@ End Function
     assert(reopened.close());window.focusDatabaseWindow();
 }
 
+void testNativeChoiceControlGeometry(MainWindow& window,QSqlDatabase database) {
+    using linaccess::VbaValue;
+    const auto errorFrom=[](const auto& operation) {
+        try {operation();} catch(const linaccess::VbaRuntimeError& error) {return error.number;}
+        return 0;
+    };
+    const QByteArray source=R"FORM(Begin Form
+Width =9000
+Begin Section
+Height =4800
+Begin ComboBox
+Name ="Choice"
+RowSourceType ="Value List"
+RowSource ="red;green;blue"
+Left =300
+Top =300
+Width =1800
+Height =450
+End
+Begin ListBox
+Name ="Choices"
+RowSourceType ="Value List"
+RowSource ="red;green;blue"
+Left =300
+Top =1000
+Width =1800
+Height =1200
+End
+Begin CheckBox
+Name ="Check"
+Caption ="Check"
+Left =3000
+Top =300
+Width =1500
+Height =450
+End
+Begin ToggleButton
+Name ="Toggle"
+Caption ="Toggle"
+Left =3000
+Top =1000
+Width =1500
+Height =450
+End
+Begin OptionButton
+Name ="Option"
+Caption ="Option"
+Left =3000
+Top =1800
+Width =1500
+Height =450
+End
+Begin TextBox
+Name ="Attached"
+Left =6000
+Top =300
+Width =1500
+Height =450
+Begin Label
+Name ="AttachedLabel"
+Caption ="Attachment"
+Left =4800
+Top =300
+Width =900
+Height =450
+End
+End
+End
+End)FORM";
+    const QByteArray code=R"VBA(Sub ResizeChoices()
+Me!Choice.Width=2100
+Me!Choices.Height=1500
+Me!Check.Left=3300
+Me!Toggle.Top=1200
+Me!Option.Width=1800
+End Sub
+)VBA";
+    AccessFormPreview form("NativeChoiceGeometry",source,code,database,&window);
+    form.show();QApplication::processEvents();QApplication::setActiveWindow(&form);
+    auto root=makePreviewFormObject(form);
+    auto combo=root->objectItem("Choice").object, list=root->objectItem("Choices").object;
+    auto check=root->objectItem("Check").object,toggle=root->objectItem("Toggle").object,option=root->objectItem("Option").object;
+    auto* comboWidget=form.findChild<QComboBox*>("access-control-Choice");
+    auto* listWidget=form.findChild<QTreeView*>("access-control-Choices");
+    auto* checkWidget=form.findChild<QCheckBox*>("access-control-Check");
+    auto* toggleWidget=form.findChild<QPushButton*>("access-control-Toggle");
+    auto* optionWidget=form.findChild<QCheckBox*>("access-control-Option");
+    assert(comboWidget&&listWidget&&checkWidget&&toggleWidget&&optionWidget);
+    const auto comboCount=combo->member("ListCount",{}).number,listCount=list->member("ListCount",{}).number;
+    assert(comboCount==3&&listCount==3);
+    const auto checkBefore=checkWidget->checkState(),optionBefore=optionWidget->checkState();const auto toggleBefore=toggleWidget->isChecked();
+    const auto property=[](const auto& object,const std::string& name,int twips){ const auto result=object->member(name,{});assert(result.kind==VbaValue::Kind::Number&&result.numericType==VbaValue::NumericType::Integer&&result.number==twips);};
+    property(combo,"Width",1800);property(list,"Height",1200);property(check,"Left",3000);property(toggle,"Top",1000);property(option,"Width",1500);
+    std::vector<VbaValue> args;const auto execution=form.executeProcedure("ResizeChoices",args);assert(execution.status==linaccess::VbaExecutionStatus::Completed);
+    property(combo,"Width",2100);property(list,"Height",1500);property(check,"Left",3300);property(toggle,"Top",1200);property(option,"Width",1800);
+    assert(comboWidget->geometry()==QRect(20,20,140,30)&&listWidget->geometry()==QRect(20,67,120,100));
+    assert(checkWidget->geometry()==QRect(220,20,100,30)&&toggleWidget->geometry()==QRect(200,80,100,30)&&optionWidget->geometry()==QRect(200,120,120,30));
+    assert(combo->member("ListCount",{}).number==comboCount&&list->member("ListCount",{}).number==listCount);
+    assert(checkWidget->checkState()==checkBefore&&optionWidget->checkState()==optionBefore&&toggleWidget->isChecked()==toggleBefore);
+    auto attached=root->objectItem("Attached").object, attachedLabel=root->objectItem("AttachedLabel").object;
+    assert(errorFrom([&]{attached->assign("Left",VbaValue::integer(6300));})==3251);
+    assert(errorFrom([&]{attachedLabel->member("Left",{});})==3251);
+    assert(!root->member("Dirty",{}).boolean&&form.close());window.focusDatabaseWindow();
+}
+
 void testNativeMacroContinuations(MainWindow& window,QSqlDatabase db) {
     using linaccess::VbaValue;QSqlQuery sql(db);assert(sql.exec("CREATE TABLE macro_continuation_gate(id INTEGER PRIMARY KEY,n INTEGER)"));assert(sql.exec("INSERT INTO macro_continuation_gate VALUES(1,0)"));assert(sql.exec("CREATE TABLE macro_continuation_audit(n INTEGER)"));
     sql.prepare("INSERT INTO _la_objects VALUES('module','MacroContinuationCode',?)");sql.addBindValue(QJsonDocument(QJsonObject{{"version",1},{"vba","Public Function MacroContinuationGate() As Boolean\nCurrentDb.Execute \"UPDATE macro_continuation_gate SET n=n+1 WHERE id=1\"\nMacroContinuationGate=(DLookup(\"n\",\"macro_continuation_gate\",\"id=1\") Mod 2)=1\nEnd Function"}}).toJson(QJsonDocument::Compact));assert(sql.exec());sql.finish();
@@ -1856,6 +1961,7 @@ void testNativeProjectGuiExtensions(MainWindow& window,QSqlDatabase db,const std
     testNativeWindowStateCommands(window,db);
     testNativeMoveSize(window,db);
     testNativeControlGeometry(window,db);
+    testNativeChoiceControlGeometry(window,db);
     phase("native form window and control geometry");
     testNativeMacroContinuations(window,db);
     phase("native filters, window commands and macro continuations");
