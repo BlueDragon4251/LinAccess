@@ -4585,6 +4585,45 @@ End
     q.addBindValue(origin);assert(q.exec()&&q.next()&&q.value(0).toByteArray()==source);q.finish();
 }
 
+void testNativeConditionalDesigner(MainWindow& window,QSqlDatabase db) {
+    using namespace linaccess;
+    QSqlQuery q(db);assert(q.exec("CREATE TABLE conditional_design_gui(id INTEGER PRIMARY KEY, amount INTEGER)"));
+    assert(q.exec("INSERT INTO conditional_design_gui VALUES(1,10)"));q.finish();
+    const QString name="Conditional design GUI";
+    QTimer::singleShot(0,&window,[&]{
+        auto* designer=qobject_cast<QDialog*>(QApplication::activeModalWidget());assert(designer&&designer->objectName()=="native-form-designer");
+        designer->findChild<QLineEdit*>("native-form-name")->setText(name);
+        designer->findChild<QComboBox*>("native-form-source")->setCurrentText("conditional_design_gui");
+        auto* launch=designer->findChild<QPushButton*>("native-form-conditional");assert(launch);
+        auto edit=[&](const QString& text,bool accept){
+            QTimer::singleShot(0,designer,[&,text,accept]{
+                auto* modal=qobject_cast<QDialog*>(QApplication::activeModalWidget());assert(modal&&modal->objectName()=="native-conditional-designer");
+                auto* target=modal->findChild<QComboBox*>("conditional-target");assert(target&&target->findData("amount")>=0);target->setCurrentIndex(target->findData("amount"));
+                modal->findChild<QSpinBox*>("conditional-count")->setValue(1);
+                modal->findChild<QComboBox*>("conditional-operator-1")->setCurrentIndex(5);
+                modal->findChild<QLineEdit*>("conditional-first-1")->setText(text);
+                modal->findChild<QCheckBox*>("conditional-bold-1")->setChecked(true);
+                modal->findChild<QDialogButtonBox*>("conditional-buttons")->button(accept?QDialogButtonBox::Ok:QDialogButtonBox::Cancel)->click();
+            });launch->click();
+        };
+        edit("20",true);edit("5",false);
+        auto* undo=designer->findChild<QPushButton*>("native-designer-undo");auto* redo=designer->findChild<QPushButton*>("native-designer-redo");assert(undo&&redo&&undo->isEnabled());undo->click();
+        QTimer::singleShot(0,designer,[&]{auto* modal=qobject_cast<QDialog*>(QApplication::activeModalWidget());assert(modal&&modal->objectName()=="native-conditional-designer");auto* target=modal->findChild<QComboBox*>("conditional-target");target->setCurrentIndex(target->findData("amount"));assert(modal->findChild<QSpinBox*>("conditional-count")->value()==0);modal->findChild<QDialogButtonBox*>("conditional-buttons")->button(QDialogButtonBox::Cancel)->click();});
+        launch->click();assert(redo->isEnabled());redo->click();
+        auto* title=designer->findChild<QLineEdit*>("native-form-caption");
+        QApplication::setActiveWindow(designer);designer->activateWindow();title->setFocus();QTest::keyClick(title,Qt::Key_S,Qt::ControlModifier);QApplication::processEvents();
+        const auto revision=findNativeDocument(db,"form",name);assert(revision);
+        const auto body=QJsonDocument::fromJson(revision->definition.toUtf8()).object();
+        const auto rules=body.value("conditional_formats").toObject().value("amount").toArray();
+        assert(rules.size()==1&&rules[0].toObject().value("expression1").toString()=="20"&&rules[0].toObject().value("font_bold").toBool());
+        designer->reject();
+    });action(window,"+ Formular")->trigger();
+    const auto stored=loadNativeStoredForm(db,name);assert(stored);AccessFormPreview preview(stored->name,stored->layout,stored->code,db);
+    auto* amount=preview.findChild<QLineEdit*>("access-control-amount");assert(amount&&amount->text()=="10"&&amount->font().bold()&&preview.close());
+    assert(window.deleteDatabaseObject(2,name).value("error").toInt()==0);
+    assert(q.exec("DROP TABLE conditional_design_gui"));
+}
+
 void testNativeProjectGuiExtensions(MainWindow& window,QSqlDatabase db,const std::function<void(const char*)>& phase) {
     testNativeFocusedRequery(window,db);
     testNativeDataFieldFocus(window,db);
@@ -4657,4 +4696,5 @@ void testNativeProjectGuiExtensions(MainWindow& window,QSqlDatabase db,const std
     testNativeCapabilityReport(window,db);
     testNativeConditionCoercions(window,db);
     testNativeConditionalReferenceImport(window,db);phase("native conditional-format reference import");
+    testNativeConditionalDesigner(window,db);phase("native conditional-format designer");
 }

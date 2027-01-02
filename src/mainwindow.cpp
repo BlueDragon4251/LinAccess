@@ -69,6 +69,7 @@
 #include "access_form_objects.hpp"
 #include "bridge_importer.hpp"
 #include "native_conditional_reference.hpp"
+#include "native_conditional_designer.hpp"
 #include "vba_analyzer.hpp"
 #include "vba_runtime.hpp"
 #include "dao_database.hpp"
@@ -4656,6 +4657,7 @@ void MainWindow::editForm(const QString& existingName) {
     QJsonObject formEvents,priorFieldOptions;QMap<QString,QMap<QString,QString>> priorFieldEvents;int formTimerInterval=0;
     QPointer<linaccess::NativeDesignerHistory> history;
     QJsonArray extraControls=old.value("controls").toArray();
+    QJsonObject conditionalDraft=old.value("conditional_formats").toObject();
     if(old.contains("controls") && !old.value("controls").isArray()) {messageError(this,"Ungültiger Steuerelementkatalog.");return;}
     try {
         formEvents=linaccess::nativeEventObject(linaccess::nativeEventOverrides(old.value("events"),linaccess::nativeFormMacroEvents()));formTimerInterval=linaccess::nativeFormTimerInterval(old.value("timer_interval"));
@@ -4816,6 +4818,26 @@ void MainWindow::editForm(const QString& existingName) {
             const auto next=candidateControls(elements);if(next!=extraControls){extraControls=next;changed=true;}if(changed){updateGeometry();dialog.setWindowModified(true);if(history)history->checkpoint();}
         }catch(const std::exception& error){messageError(&dialog,QString::fromUtf8(error.what()));}
     });
+    auto* conditionalEditor=new QPushButton("Bedingte Formatierung…",&dialog);conditionalEditor->setObjectName("native-form-conditional");propertyButtons->addWidget(conditionalEditor);
+    connect(conditionalEditor,&QPushButton::clicked,&dialog,[&]{
+        try{
+            checkProject();QJsonArray chosen;QJsonObject options,overrides;
+            for(int i=0;i<fields->count();++i)if(fields->item(i)->checkState()==Qt::Checked){
+                const auto* item=fields->item(i);const auto key=item->data(Qt::UserRole).toString();chosen.append(key);
+                const auto properties=item->data(Qt::UserRole+4).toJsonObject();if(!properties.isEmpty())options.insert(key.toCaseFolded(),properties);
+                const auto mode=item->data(Qt::UserRole+5).toString();if(!mode.isEmpty())overrides.insert(key.toCaseFolded(),mode);
+            }
+            const auto prior=revision->has_value()?QJsonDocument::fromJson((**revision).definition.toUtf8()).object():old;
+            const auto lookups=linaccess::inheritedNativeFormLookups(db_,source->currentText(),chosen,prior,options,overrides);
+            QJsonObject draft{{"table",source->currentText()},{"fields",chosen},{"controls",extraControls},{"field_options",options},{"field_lookups",lookups}};
+            if(auto* code=dialog.findChild<QPlainTextEdit*>("native-form-vba"))draft.insert("vba",code->toPlainText());
+            if(!formOptions->isEmpty())draft.insert("form_options",*formOptions);
+            // The final save validates the complete design again, including current VBA and bindings.
+            const auto stored=linaccess::nativeStoredForm(name->text().trimmed(),draft,db_);auto layout=linaccess::parseAccessFormLayout(QString::fromUtf8(stored.layout));
+            auto edited=linaccess::editNativeConditionalDesign(&dialog,layout,conditionalDraft);checkProject();
+            if(edited&&*edited!=conditionalDraft){conditionalDraft=*edited;dialog.setWindowModified(true);if(history)history->record();}
+        }catch(const std::exception& e){messageError(&dialog,QString::fromUtf8(e.what()));}
+    });
     auto* eventEditor=new QPushButton("Ereignisse zuordnen...",&dialog);eventEditor->setObjectName("native-form-event-bindings");propertyButtons->addWidget(eventEditor);
     auto* fieldEditor=new QPushButton("Feldeigenschaften…",&dialog);fieldEditor->setObjectName("native-form-field-properties");propertyButtons->addWidget(fieldEditor);outer->addLayout(propertyButtons);
     connect(eventEditor,&QPushButton::clicked,&dialog,[&] {
@@ -4903,7 +4925,7 @@ void MainWindow::editForm(const QString& existingName) {
             lines << "Noch nicht implementierte Abhängigkeit: " + QString::fromStdString(issue);
         findings->setPlainText(lines.join('\n'));
     });
-    connect(save, &QPushButton::clicked, &dialog, [this, &dialog, name, caption, source, fields, vba, importedBytes,old,&formEvents,&formTimerInterval,&history,&extraControls,visual,hash,checkProject,revision,startView,formOptions] {
+    connect(save, &QPushButton::clicked, &dialog, [this, &dialog, name, caption, source, fields, vba, importedBytes,old,&formEvents,&formTimerInterval,&history,&extraControls,&conditionalDraft,visual,hash,checkProject,revision,startView,formOptions] {
         try{checkProject();}catch(const std::exception& error){messageError(&dialog,QString::fromUtf8(error.what()));return;}
         QJsonArray chosen; QJsonObject captions,positions,eventBindings,fieldOptions,editedFormats,lookupOverrides,places;
         for(int index=0;index<fields->count();++index) if(fields->item(index)->checkState()==Qt::Checked) {
@@ -4944,6 +4966,7 @@ void MainWindow::editForm(const QString& existingName) {
         content.insert("caption",caption->text()); content.insert("field_captions",captions); content.insert("vba",vba->toPlainText());
         content.insert("field_layout",positions);
         content.insert("controls",extraControls);
+        if(conditionalDraft.isEmpty())content.remove("conditional_formats");else content.insert("conditional_formats",conditionalDraft);
         content.insert("events",formEvents);content.insert("field_events",eventBindings);content.insert("timer_interval",formTimerInterval);
         content.insert("original_vba_base64",QString::fromLatin1(importedBytes->toBase64())); content.insert("language","vba_subset_experimental");
         try {
@@ -4962,7 +4985,7 @@ void MainWindow::editForm(const QString& existingName) {
     });
     trackDesignerChanges(dialog);
     auto* historyButtons=new QHBoxLayout;outer->insertLayout(2,historyButtons);
-    const auto capture=[name,caption,source,fields,vba,importedBytes,&formEvents,&formTimerInterval,&extraControls,visual,checkProject,startView,formOptions] {
+    const auto capture=[name,caption,source,fields,vba,importedBytes,&formEvents,&formTimerInterval,&extraControls,&conditionalDraft,visual,checkProject,startView,formOptions] {
         checkProject();
         QJsonArray items;
         for(int row=0;row<fields->count();++row) {
@@ -4977,9 +5000,9 @@ void MainWindow::editForm(const QString& existingName) {
         }
         return QJsonObject{{"name",name->text()},{"caption",caption->text()},{"source",source->currentText()},
             {"fields",items},{"vba",vba->toPlainText()},{"original_vba",QString::fromLatin1(importedBytes->toBase64())},
-            {"events",formEvents},{"timer_interval",formTimerInterval},{"controls",extraControls},{"visual_query",*visual},{"start_view",*startView},{"form_options",*formOptions}};
+            {"events",formEvents},{"timer_interval",formTimerInterval},{"controls",extraControls},{"conditional_formats",conditionalDraft},{"visual_query",*visual},{"start_view",*startView},{"form_options",*formOptions}};
     };
-    const auto restore=[name,caption,source,fields,vba,importedBytes,findings,updateGeometry,populate,&formEvents,&formTimerInterval,&extraControls,visual,checkProject,startView,formOptions](const QJsonObject& state) {
+    const auto restore=[name,caption,source,fields,vba,importedBytes,findings,updateGeometry,populate,&formEvents,&formTimerInterval,&extraControls,&conditionalDraft,visual,checkProject,startView,formOptions](const QJsonObject& state) {
         checkProject();*visual=state.value("visual_query").toObject();*startView=state.value("start_view").toObject();*formOptions=state.value("form_options").toObject();
         const QSignalBlocker blockName(name),blockCaption(caption),blockSource(source),blockFields(fields),blockModel(fields->model()),blockCode(vba);
         const auto current=fields->currentItem() ? fields->currentItem()->data(Qt::UserRole).toString() : QString{};
@@ -4999,7 +5022,7 @@ void MainWindow::editForm(const QString& existingName) {
         }
         fields->setCurrentRow(selection>=0 ? selection : fields->count() ? 0 : -1);updateGeometry();
         vba->setPlainText(state.value("vba").toString());*importedBytes=QByteArray::fromBase64(state.value("original_vba").toString().toLatin1());
-        formEvents=state.value("events").toObject();formTimerInterval=state.value("timer_interval").toInt();extraControls=state.value("controls").toArray();findings->clear();
+        formEvents=state.value("events").toObject();formTimerInterval=state.value("timer_interval").toInt();extraControls=state.value("controls").toArray();conditionalDraft=state.value("conditional_formats").toObject();findings->clear();
     };
     const auto checkRevert=[this,revision,checkProject]{
         checkProject();if(!revision->has_value())throw linaccess::VbaRuntimeError(3420,"Kein gespeicherter Formularentwurf verfügbar.");

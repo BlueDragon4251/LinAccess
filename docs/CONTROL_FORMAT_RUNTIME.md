@@ -305,3 +305,17 @@ footer's last record. Mixed or unsupported group values refuse output
 before replacing an existing PDF. The synthetic grouped report tests
 a constant value, nonmatch, Null group and subsequently changed
 mixed group with unchanged prior output.
+
+### Native graphical condition editor
+
+The native form designer's **Bedingte Formatierung…** dialog offers eligible
+standalone detail textboxes, up to three ordered conditions, the supported
+field-value comparison operators or expression predicates, and explicit
+font/color styles. Rules can be removed by reducing the count to zero.
+Switching between targets edits the same unsaved draft; Cancel leaves that
+draft unchanged. The native designer's Undo, Redo and saved-revision revert
+include these rule edits. The complete generated layout and current design
+are validated again before saving; unsupported expressions or targets are
+not silently translated into a different rule. Imported Access metadata is
+not modified. Focus and enabled/disabled-condition behavior, other control
+types and unsupported views remain outside this authoring scope.
