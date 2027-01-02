@@ -293,3 +293,15 @@ Reopening restores the saved authoring definition. This core native
 metadata path is tested with actual stored revisions; the graphical
 condition editor is a separate step, and no imported source is
 modified or inferred from it.
+
+### Proven invariant group-header operands
+
+A fixed group-footer Expression Is condition can reference a
+directly bound numeric textbox in the same proven group's header
+when every actual row of that exact group has the same typed field
+value (including a consistently Null group). This does not guess
+whether Access would otherwise use the header's first record or the
+footer's last record. Mixed or unsupported group values refuse output
+before replacing an existing PDF. The synthetic grouped report tests
+a constant value, nonmatch, Null group and subsequently changed
+mixed group with unchanged prior output.

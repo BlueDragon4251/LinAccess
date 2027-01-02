@@ -699,6 +699,59 @@ void testReportConditionalReferenceGroupSum(bool currency) {
     std::cout<<"Matched conditional group footer ("<<(currency?"Currency":"Long")<<"): exact cached Sum, group isolation, Null and guarded unsupported expression verified\n";
 }
 
+
+void testReportConditionalHeaderInvariant() {
+    using namespace linaccess;
+    QTemporaryDir output;assert(output.isValid());auto db=QSqlDatabase::addDatabase("QSQLITE","native-group-conditional-invariant");db.setDatabaseName(":memory:");assert(db.open());
+    QSqlQuery query(db);
+    assert(query.exec("CREATE TABLE native_header_conditional(id INTEGER4 PRIMARY KEY,grp TEXT,kind INTEGER4,amount INTEGER4)"));
+    assert(query.exec("INSERT INTO native_header_conditional VALUES(1,'A',3,6),(2,'A',3,7),(3,'B',4,8),(4,'B',4,9),(5,'C',NULL,1),(6,'C',NULL,2)"));
+    assert(query.exec("CREATE TABLE _la_access_artifacts(id INTEGER PRIMARY KEY,source_sha256 TEXT,source_filename TEXT,kind TEXT,name TEXT,status TEXT,format TEXT,detail TEXT,source_bytes BLOB)"));query.finish();
+    const QString sql="SELECT id,grp,kind,amount FROM native_header_conditional ORDER BY id";
+    const auto stored=nativeStoredReport("GroupHeaderRule",QJsonObject{{"sql",sql},{"title","GROUP_HEADER_RULE"},{"groups",QJsonArray{QJsonObject{{"field","grp"},{"header",true},{"footer_expression","=Sum([amount])"}}}}},db);
+    auto source=stored.layout;source.replace("Begin Report\n","Begin Report\nRecordSource =\""+sql.toUtf8()+"\"\n");
+    const auto header=source.indexOf("Begin BreakHeader\n");assert(header>=0);
+    const auto pos=source.indexOf("Begin TextBox\n",header);assert(pos>header);
+    source.insert(pos,"Begin TextBox\nName =\"KindCode\"\nControlSource =\"kind\"\nVisible =0\nLeft =30\nTop =30\nWidth =1000\nHeight =300\nEnd\n");
+    const QByteArray footer="Name =\"native_group_footer_0\"\nControlSource =\"=Sum([amount])\"";
+    assert(source.contains(footer));source.replace(footer,footer+"\nBackStyle =1\nBackColor =16777215\nForeColor =0\nConditionalFormat = Begin\n0x0102\nEnd");
+    const QString origin(64,'a'),archive(64,'b'),hash=QString::fromLatin1(QCryptographicHash::hash(source,QCryptographicHash::Sha256).toHex());
+    const QJsonObject condition{{"index",0},{"type",1},{"operator",QJsonValue::Null},{"expression1",QJsonObject{{"managed_type","String"},{"value","[KindCode]<>4"}}},{"expression2",QJsonValue::Null},{"fore_color",0},{"back_color",65535},{"font_bold",true},{"font_italic",false},{"font_underline",false},{"enabled",true}};
+    const QJsonObject obj{{"kind","report"},{"name","GroupHeaderRule"},{"source_sha256",hash},{"status","inspected"},{"controls",QJsonArray{
+        QJsonObject{{"control","native_group_footer_0"},{"status","read"},{"count",1},{"rules",QJsonArray{condition}}}}}};
+    const auto packet=QJsonDocument(QJsonObject{{"format","linaccess-access11-conditional-reference-v1"},{"source_sha256",origin},{"handoff_sha256",archive},{"access_version","11.0"},{"view","design"},{"records_read",false},{"vba_requested",false},{"objects",QJsonArray{obj}}}).toJson();
+    assert(query.prepare("INSERT INTO _la_access_artifacts(source_sha256,source_filename,kind,name,status,format,source_bytes) VALUES (?,'synthetic.mdb','report','GroupHeaderRule','source_only','access-saveastext',?)"));
+    query.addBindValue(origin);query.addBindValue(source);assert(query.exec());query.finish();assert(nativeImportConditionalReference(db,packet).inserted);
+    const auto target=output.filePath("conditional-header-invariant.pdf");
+    {
+        AccessFormPreview report("GroupHeaderRule",source,{},db);
+        const auto* sum=report.findChild<QLineEdit*>("access-control-native_group_footer_0");assert(sum);
+        const auto palette=sum->palette();const auto font=sum->font();
+        assert(report.hasDataSource()&&report.exportReportPdf(target));
+        assert(sum->palette()==palette&&sum->font()==font&&report.close());
+    }
+    QFile previous(target);assert(previous.open(QIODevice::ReadOnly));const auto pdf=previous.readAll();previous.close();assert(pdf.startsWith("%PDF"));
+    if(const auto tool=QStandardPaths::findExecutable("pdftotext");!tool.isEmpty()){
+        QProcess reader;reader.start(tool,{"-layout",target,"-"});assert(reader.waitForFinished(10000)&&reader.exitCode()==0);
+        const auto text=QString::fromUtf8(reader.readAllStandardOutput());assert(text.contains("13")&&text.contains("17"));
+    }
+    if(const auto tool=QStandardPaths::findExecutable("pdftoppm");!tool.isEmpty()){
+        const auto prefix=output.filePath("conditional-header-colors");QProcess raster;raster.start(tool,{"-r","96","-png",target,prefix});assert(raster.waitForFinished(20000)&&raster.exitCode()==0);
+        const QImage page(prefix+"-1.png");assert(!page.isNull());QList<int> ys;
+        for(int y=0;y<page.height();++y){int pixels=0;for(int x=0;x<page.width();++x)if(page.pixelColor(x,y)==QColor(Qt::yellow))++pixels;if(pixels>=40)ys.append(y);}
+        assert(ys.size()>=10&&ys.last()-ys.first()+1<=25);
+    }
+    assert(query.exec("UPDATE native_header_conditional SET kind=4 WHERE id=2"));query.finish();
+    {
+        AccessFormPreview rejected("GroupHeaderRule",source,{},db);
+        assert(rejected.hasDataSource()&&!rejected.exportReportPdf(target));
+        assert(rejected.property("la_report_output_error").toString().contains("nicht konstant")&&rejected.close());
+    }
+    assert(previous.open(QIODevice::ReadOnly)&&previous.readAll()==pdf);previous.close();
+    assert(query.exec("SELECT amount FROM native_header_conditional ORDER BY id"));for(int value:{6,7,8,9,1,2})assert(query.next()&&query.value(0).toInt()==value);assert(!query.next());query.finish();db.close();
+    std::cout<<"Matched header reference in group footer: constant typed group value, Null exclusion, mixed-group refusal and protected PDF verified\n";
+}
+
 void testReportEvents() {
     testImportedReportPageGeometry();
     testSortOnlyReportSource();
@@ -706,6 +759,7 @@ void testReportEvents() {
     testReportConditionalReferenceDetail();
     testReportConditionalReferenceGroupSum(false);
     testReportConditionalReferenceGroupSum(true);
+    testReportConditionalHeaderInvariant();
     testFooterBreakAfterSortOnlyLevels();
     testDirectPrintOutTarget();
     testOpenReport();

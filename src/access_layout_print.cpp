@@ -1486,7 +1486,7 @@ bool AccessFormPreview::renderReport(QPrinter& printer) {
     // Only a complete exact design-reference and fixed textboxes can
     // be recorded: directly typed detail numeric/text fields or the
     // existing numeric Sum([field]) in a proved group footer.
-    struct ConditionalPaintRule {linaccess::NativeConditionalRule condition;int column;QString aggregateControl;};
+    struct ConditionalPaintRule {linaccess::NativeConditionalRule condition;int column;QString aggregateControl;bool groupConstantField{};};
     struct ConditionalPaintTarget {QString section;int footerLevel=-1;std::vector<ConditionalPaintRule> rules;};
     QMap<QString,ConditionalPaintTarget> conditionalPaint;
     if(std::any_of(layout_.controls.cbegin(),layout_.controls.cend(),[](const auto& control){return control.conditionalFormatSeen;})){
@@ -1514,9 +1514,15 @@ bool AccessFormPreview::renderReport(QPrinter& printer) {
                     if(rule.textComparison()&&verified.footerLevel>=0)return failure();
                     const auto name=rule.type==1?QString::fromUtf8(rule.expressionControl).toCaseFolded():key;
                     const auto reference=std::find_if(layout_.controls.cbegin(),layout_.controls.cend(),[&](const auto& c){return c.name.toCaseFolded()==name;});
-                    if(reference==layout_.controls.cend()||reference->type!="TextBox"||reference->section!=item.section||reference->runningSum)return failure();
+                    if(reference==layout_.controls.cend()||reference->type!="TextBox"||reference->runningSum)return failure();
+                    // A footer may reference a textbox in its own proven
+                    // group header only when every actual row of that
+                    // precise group has the same typed field value.
+                    const bool groupHeader=rule.type==1&&verified.footerLevel>=0&&reference->section!=item.section&&
+                        !grouping->levels[verified.footerLevel].header.isEmpty()&&reference->section==grouping->levels[verified.footerLevel].header;
+                    if(reference->section!=item.section&&!groupHeader)return failure();
                     auto field=reference->controlSource.trimmed();QString aggregateControl;
-                    if(verified.footerLevel>=0){
+                    if(verified.footerLevel>=0&&!groupHeader){
                         static const QRegularExpression sum(R"SUM(^=\s*Sum\s*\(\s*\[([^\[\]]+)\]\s*\)\s*$)SUM",QRegularExpression::CaseInsensitiveOption);
                         const auto match=sum.match(field);
                         if(!match.hasMatch())return failure();
@@ -1531,7 +1537,7 @@ bool AccessFormPreview::renderReport(QPrinter& printer) {
                     }else if(!QSet<QString>{"INTEGER","INT","INTEGER1","INTEGER2","INTEGER4","CURRENCY_TICKS","DECIMAL_EXACT"}.contains(type))return failure();
                     if(!aggregateControl.isEmpty()&&dataTypes_.value(dataColumns_[column].toCaseFolded()).compare(runningColumnTypes[column],Qt::CaseInsensitive)!=0)return failure();
                     (void)resolveOleColor(rule.style.foreColor);(void)resolveOleColor(rule.style.backColor);
-                    verified.rules.push_back({rule,column,aggregateControl});
+                    verified.rules.push_back({rule,column,aggregateControl,groupHeader});
                 }
                 conditionalPaint.insert(key,std::move(verified));
             }
@@ -2187,6 +2193,18 @@ bool AccessFormPreview::renderReport(QPrinter& printer) {
                             // this exact group range; no second aggregate or
                             // arbitrary expression execution during styling.
                             operand=*cached;
+                        }else if(rule.groupConstantField){
+                            if(!band.group||band.group->first<0||band.group->second<=band.group->first||band.group->second>recordRows_.size())
+                                return controlFailure("ReportConditionalFormat: Gruppenbereich fehlt.");
+                            const auto type=runningColumnTypes[rule.column];
+                            operand=linaccess::qtFieldValue(recordRows_[band.group->first].value(rule.column),type);
+                            const bool isNull=operand.kind==linaccess::VbaValue::Kind::Null;
+                            const auto exact=isNull?linaccess::VbaValue{}:linaccess::nativeConditionalNumber(operand,false);
+                            for(int row=band.group->first+1;row<band.group->second;++row){
+                                const auto value=linaccess::qtFieldValue(recordRows_[row].value(rule.column),type);
+                                if((value.kind==linaccess::VbaValue::Kind::Null)!=isNull||(!isNull&&linaccess::decimalCompare(linaccess::nativeConditionalNumber(value,false),exact)!=0))
+                                    return controlFailure("ReportConditionalFormat: Gruppen-Kopfwert ist nicht konstant.");
+                            }
                         }else operand=linaccess::qtFieldValue(recordRows_[band.record-1].value(rule.column),runningColumnTypes[rule.column]);
                         if(!rule.condition.matches(operand))continue;
                         originalFonts.insert(it.key(),widget->font());originalConditionalPalettes.insert(it.key(),widget->palette());
