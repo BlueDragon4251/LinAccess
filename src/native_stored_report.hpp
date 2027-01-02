@@ -3,6 +3,7 @@
 #include "native_source_view.hpp"
 #include "native_document_precision.hpp"
 #include "native_report_groups.hpp"
+#include "native_conditional_design.hpp"
 #include "vba_analyzer.hpp"
 #include "vba_conditional.hpp"
 #include "vba_runtime.hpp"
@@ -205,7 +206,15 @@ inline NativeStoredReport nativeStoredReport(QString name,const QJsonObject& def
     }
     lines<<"Begin PageFooter"<<"Height =360"<<"Begin TextBox"<<"Name ="+quoted(unique("native_report_page"))
         <<"ControlSource =\"=CStr([Page]) & Chr(47) & CStr([Pages])\""<<"Top =30"<<"Width =900"<<"Height =270"<<"End"<<"End"<<"End";
-    return {std::move(name),lines.join('\n').toUtf8(),bytes,source,!plan.parameters.isEmpty()};
+    auto layout=lines.join('\n').toUtf8();
+    if(definition.contains("conditional_formats")){
+        const auto value=definition.value("conditional_formats");
+        if(!nativeConditionalDesign(value,parseAccessFormLayout(QString::fromUtf8(layout)),true).isEmpty()){
+            const auto end=layout.indexOf('\n');
+            layout.insert(end,QByteArray(nativeReportConditionalDesignMarker)+char(34)+nativeConditionalDesignRevision(value.toObject())+char(34));
+        }
+    }
+    return {std::move(name),layout,bytes,source,!plan.parameters.isEmpty()};
 }
 inline std::optional<NativeStoredReport> loadNativeStoredReport(QSqlDatabase database,const QString& name) {
     if (!database.isOpen() || !database.tables().contains("_la_objects",Qt::CaseInsensitive)) return {};

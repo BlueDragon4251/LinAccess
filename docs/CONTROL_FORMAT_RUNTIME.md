@@ -410,3 +410,15 @@ control and editor receive the matched font and palette; no per-row
 dropdown formatting is claimed. Native stored design and runtime
 creation, selection, Null, navigation, Undo and real focus transitions
 are exercised. Unbound and unsupported lookup targets remain guarded.
+
+### Saved native report conditional design
+
+Native saved reports can author up to three ordered field-value or
+expression rules on fixed detail textboxes, using the same bounded typed
+numeric/text evaluator as complete matched Access references. A separate
+native revision marker binds the generated report layout to its exact
+saved definition, VBA and RecordSource; a changed revision or SQL override
+is refused. No fabricated Access binary is written. Focus rules and
+unsupported group/control layouts remain outside this native authoring
+lane. The actual generated PDF is tested for per-row colors and unchanged
+data; existing imported reference and group footer tests remain intact.

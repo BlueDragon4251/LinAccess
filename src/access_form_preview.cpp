@@ -3328,6 +3328,18 @@ AccessFormPreview::AccessFormPreview(QString formName, const QByteArray& source,
         setProperty("la_native_conditional_rules",QJsonDocument(definition.value("conditional_formats").toObject()).toJson(QJsonDocument::Compact));
     }
 
+    if(source.contains(linaccess::nativeReportConditionalDesignMarker)){
+        if(embedded||linkedSubform_||layout_.kind!=linaccess::AccessDocumentKind::Report||!recordSourceOverride)
+            throw linaccess::VbaRuntimeError(3251,"Native report conditional design requires exact saved report source");
+        const auto revision=linaccess::findNativeDocument(db_,"report",formName_);
+        if(!revision||revision->name!=formName_)throw linaccess::VbaRuntimeError(3420,"Native report conditional design revision unavailable");
+        const auto decoded=QJsonDocument::fromJson(revision->definition.toUtf8());if(!decoded.isObject())throw linaccess::VbaRuntimeError(3251,"Invalid native report conditional design");
+        const auto definition=decoded.object();const auto stored=linaccess::nativeStoredReport(revision->name,definition,db_);
+        if(stored.layout!=source||stored.code!=vbaSource||stored.recordSource!=*recordSourceOverride||linaccess::nativeConditionalDesign(definition.value("conditional_formats"),layout_,true).isEmpty())
+            throw linaccess::VbaRuntimeError(3420,"Native report conditional revision or source changed");
+        setProperty("la_native_report_conditional_rules",QJsonDocument(definition.value("conditional_formats").toObject()).toJson(QJsonDocument::Compact));
+    }
+
     // A runtime layout may be saved only back to the exact native design
     // used to open this standalone, non-eventful, physical-table form.
     // Imported sources and other previews have no such save capability.

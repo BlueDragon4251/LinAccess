@@ -550,6 +550,39 @@ End Sub
 }
 
 
+void testNativeSavedReportConditionalDesign() {
+    using namespace linaccess;
+    QTemporaryDir output;assert(output.isValid());auto db=QSqlDatabase::addDatabase("QSQLITE","native-saved-report-conditional");db.setDatabaseName(":memory:");assert(db.open());
+    QSqlQuery q(db);assert(q.exec("CREATE TABLE SavedConditionalRows(ID INTEGER4 PRIMARY KEY, amount INTEGER4, marker TEXT)"));
+    assert(q.exec("INSERT INTO SavedConditionalRows VALUES(1,99,'FIRST_ROW'),(2,100,'SECOND_ROW'),(3,NULL,'NULL_ROW')"));
+    assert(q.exec("CREATE TABLE _la_objects(kind TEXT NOT NULL,name TEXT NOT NULL,definition TEXT NOT NULL,PRIMARY KEY(kind,name))"));
+    assert(q.exec("CREATE TABLE _la_access_artifacts(id INTEGER PRIMARY KEY,kind TEXT,name TEXT,source_bytes BLOB,source_sha256 TEXT,status TEXT,format TEXT)"));q.finish();
+    const QJsonObject yellow{{"type",0},{"operator",5},{"expression1","100"},{"font_bold",true},{"font_italic",false},{"font_underline",false},{"fore_color",0},{"back_color",65535}};
+    auto green=yellow;green["operator"]=6;green["back_color"]=65280;
+    auto blue=yellow;blue["type"]=1;blue.remove("operator");blue["expression1"]="[amount] = 100";blue["back_color"]=16711680;blue["fore_color"]=16777215;
+    const QJsonObject def{{"sql","SELECT amount,marker FROM SavedConditionalRows ORDER BY ID"},{"title","Native conditions"},{"conditional_formats",QJsonObject{{"amount",QJsonArray{yellow,green}},{"marker",QJsonArray{blue}}}}};
+    const QString name="Saved conditional report";
+    const auto revision=storeNativeDesign(db,"report",name,def,{});const auto stored=loadNativeStoredReport(db,name);assert(stored&&stored->layout.contains(nativeReportConditionalDesignMarker));
+    const auto parsed=parseAccessFormLayout(QString::fromUtf8(stored->layout));assert(std::none_of(parsed.controls.cbegin(),parsed.controls.cend(),[](const auto& c){return c.conditionalFormatSeen;}));
+    const auto file=output.filePath("native-conditional.pdf");QByteArray pdf;
+    {
+        AccessFormPreview preview(name,stored->layout,stored->code,db,nullptr,false,{},std::nullopt,0,-1,stored->recordSource);assert(preview.hasDataSource());
+        assert(preview.exportReportPdf(file)&&preview.close());QFile content(file);assert(content.open(QIODevice::ReadOnly));pdf=content.readAll();assert(pdf.startsWith("%PDF"));
+    }
+    if(const auto tool=QStandardPaths::findExecutable("pdftoppm");!tool.isEmpty()){
+        const auto prefix=output.filePath("native-condition-colors");QProcess raster;raster.start(tool,{"-r","96","-png",file,prefix});assert(raster.waitForFinished(20000)&&raster.exitCode()==0);
+        const QImage page(prefix+"-1.png");assert(!page.isNull());auto rows=[&](QColor c){QList<int> ys;for(int y=0;y<page.height();++y){int pixels=0;for(int x=0;x<page.width();++x)if(page.pixelColor(x,y)==c)++pixels;if(pixels>=40)ys.append(y);}return ys;};
+        const auto y=rows(Qt::yellow),g=rows(Qt::green),b=rows(Qt::blue);assert(!y.isEmpty()&&!g.isEmpty()&&!b.isEmpty()&&y.last()<g.first()&&g.first()==b.first());
+    }
+    int error=0;try{AccessFormPreview stale(name,stored->layout,stored->code,db,nullptr,false,{},std::nullopt,0,-1,QString("SELECT amount,marker FROM SavedConditionalRows WHERE 1=0"));}catch(const VbaRuntimeError& e){error=e.number;}assert(error==3420);
+    auto changed=def;auto lower=yellow;lower["expression1"]="80";changed["conditional_formats"]=QJsonObject{{"amount",QJsonArray{lower,green}}};(void)storeNativeDesign(db,"report",name,changed,revision);
+    error=0;try{AccessFormPreview stale(name,stored->layout,stored->code,db,nullptr,false,{},std::nullopt,0,-1,stored->recordSource);}catch(const VbaRuntimeError& e){error=e.number;}assert(error==3420);
+    QFile unchanged(file);assert(unchanged.open(QIODevice::ReadOnly)&&unchanged.readAll()==pdf);unchanged.close();
+    auto invalid=def;auto focus=yellow;focus["type"]=2;focus.remove("operator");focus.remove("expression1");invalid["conditional_formats"]=QJsonObject{{"amount",QJsonArray{focus}}};error=0;try{(void)nativeStoredReport(name,invalid,db);}catch(const VbaRuntimeError& e){error=e.number;}assert(error==3251);
+    assert(q.exec("SELECT amount FROM SavedConditionalRows ORDER BY ID")&&q.next()&&q.value(0).toInt()==99&&q.next()&&q.value(0).toInt()==100&&q.next()&&q.value(0).isNull()&&!q.next());q.finish();
+    std::cout<<"Native saved conditional report: actual PDF row colors, exact stored revision and source refusal, unchanged data verified\n";
+}
+
 void testReportConditionalReferenceDetail() {
     using namespace linaccess;
     QTemporaryDir output;assert(output.isValid());auto db=QSqlDatabase::addDatabase("QSQLITE","native-report-conditional-reference");db.setDatabaseName(":memory:");assert(db.open());
@@ -756,6 +789,7 @@ void testReportEvents() {
     testImportedReportPageGeometry();
     testSortOnlyReportSource();
     testZeroHeightReportFooterControls();
+    testNativeSavedReportConditionalDesign();
     testReportConditionalReferenceDetail();
     testReportConditionalReferenceGroupSum(false);
     testReportConditionalReferenceGroupSum(true);

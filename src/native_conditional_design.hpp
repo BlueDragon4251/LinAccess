@@ -15,21 +15,22 @@ namespace linaccess {
 // Access ConditionalFormat binary or an Access 11 reference observation.
 using NativeConditionalDesign=QMap<QString,std::vector<NativeConditionalRule>>;
 inline constexpr char nativeConditionalDesignMarker[]="\n    LinAccessNativeConditionalDesign = ";
+inline constexpr char nativeReportConditionalDesignMarker[]="\n    LinAccessNativeReportConditionalDesign = ";
 
-inline NativeConditionalDesign nativeConditionalDesign(const QJsonValue& value,const AccessFormLayout& layout) {
+inline NativeConditionalDesign nativeConditionalDesign(const QJsonValue& value,const AccessFormLayout& layout,bool report=false) {
     if(value.isUndefined())return {};
     if(!value.isObject()||value.toObject().size()>255)throw VbaRuntimeError(5,"Invalid native conditional-format design");
     const auto body=value.toObject();
     if(body.isEmpty())return {};
-    if(layout.kind!=AccessDocumentKind::Form||layout.defaultView!=0||layout.viewsAllowed==2)
-        throw VbaRuntimeError(3251,"Native conditional design requires single Form View");
+    if(report?layout.kind!=AccessDocumentKind::Report:(layout.kind!=AccessDocumentKind::Form||layout.defaultView!=0||layout.viewsAllowed==2))
+        throw VbaRuntimeError(3251,"Native conditional design requires supported Form View or fixed report detail");
     const auto control=[&](const QString& name)->const AccessVisualControl*{
         const AccessVisualControl* found=nullptr;
         for(const auto& item:layout.controls)if(item.name.compare(name,Qt::CaseInsensitive)==0){
             if(found)throw VbaRuntimeError(5,"Ambiguous conditional design control");
             found=&item;
         }
-        if(!found||(found->type!="TextBox"&&!(found->type=="ComboBox"&&!found->controlSource.trimmed().isEmpty()&&!found->controlSource.trimmed().startsWith('=')))||found->section!="Section"||found->tabPageIndex>=0||found->optionGroupIndex>=0)
+        if(!found||(found->type!="TextBox"&&!(!report&&found->type=="ComboBox"&&!found->controlSource.trimmed().isEmpty()&&!found->controlSource.trimmed().startsWith('=')))||found->section!="Section"||found->tabPageIndex>=0||found->optionGroupIndex>=0||(report&&found->runningSum))
             throw VbaRuntimeError(3251,"Conditional design requires a supported standalone textbox or bound lookup");
         return found;
     };
@@ -66,6 +67,7 @@ inline NativeConditionalDesign nativeConditionalDesign(const QJsonValue& value,c
                 integer(rule.value("fore_color"),0,0xffffff),integer(rule.value("back_color"),0,0xffffff)};
             NativeConditionalRule parsed;
             if(type==2){
+                if(report)throw VbaRuntimeError(3251,"Report conditions do not use input focus");
                 if(rule.contains("operator")||rule.contains("expression1")||rule.contains("expression2"))throw VbaRuntimeError(5,"Focus condition has no operands");
                 parsed=nativeConditionalFocus(style);
             }else if(type==1){

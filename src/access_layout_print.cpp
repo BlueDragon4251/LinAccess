@@ -1,6 +1,7 @@
 #include <algorithm>
 #include "access_form_preview.hpp"
 #include <QLineEdit>
+#include <QJsonDocument>
 #include "access_format.hpp"
 #include "native_report_text_layout.hpp"
 #include "native_printout_arguments.hpp"
@@ -11,6 +12,7 @@
 #include "native_report_control_geometry.hpp"
 #include "native_report_combo_lookup.hpp"
 #include "native_conditional_reference.hpp"
+#include "native_conditional_design.hpp"
 #include "vba_qt_value.hpp"
 #include "vba_runtime.hpp"
 #include "vba_expression.hpp"
@@ -1489,18 +1491,30 @@ bool AccessFormPreview::renderReport(QPrinter& printer) {
     struct ConditionalPaintRule {linaccess::NativeConditionalRule condition;int column;QString aggregateControl;bool groupConstantField{};};
     struct ConditionalPaintTarget {QString section;int footerLevel=-1;std::vector<ConditionalPaintRule> rules;};
     QMap<QString,ConditionalPaintTarget> conditionalPaint;
-    if(std::any_of(layout_.controls.cbegin(),layout_.controls.cend(),[](const auto& control){return control.conditionalFormatSeen;})){
-        const auto failure=[&]{return controlFailure("ReportConditionalFormat: Originale bedingte Formatierung noch nicht vollständig ausgewertet.");};
-        const auto source=property("la_conditional_report_source").toByteArray();
-        const auto evidence=linaccess::nativeConditionalReferenceFromProject(db_,source,"report",formName_);
-        if(source.isEmpty()||!evidence||!evidence->complete()||detailPrint||detailFormat||groupPrint||groupFormat||pageBorder||
+    const bool opaqueConditional=std::any_of(layout_.controls.cbegin(),layout_.controls.cend(),[](const auto& control){return control.conditionalFormatSeen;});
+    const auto nativeConditional=property("la_native_report_conditional_rules");
+    if(opaqueConditional||nativeConditional.isValid()){
+        const auto failure=[&]{return controlFailure("ReportConditionalFormat: Bedingte Berichtsformatierung noch nicht vollständig ausgewertet.");};
+        if(detailPrint||detailFormat||groupPrint||groupFormat||pageBorder||
            !growers.isEmpty()||!shrinkers.isEmpty()||!hideDupColumns.isEmpty()||layout_.sectionCanGrow.value("Section")||layout_.sectionCanShrink.value("Section"))return failure();
         try {
+            linaccess::NativeConditionalDesign supported;
+            if(opaqueConditional){
+                if(nativeConditional.isValid())return failure();
+                const auto source=property("la_conditional_report_source").toByteArray();
+                const auto evidence=linaccess::nativeConditionalReferenceFromProject(db_,source,"report",formName_);
+                if(source.isEmpty()||!evidence||!evidence->complete())return failure();supported=evidence->supported;
+            }else{
+                const auto decoded=QJsonDocument::fromJson(nativeConditional.toByteArray());
+                if(!decoded.isObject())return failure();supported=linaccess::nativeConditionalDesign(decoded.object(),layout_,true);
+                if(supported.isEmpty())return failure();
+            }
             for(const auto& item:layout_.controls){
-                if(!item.conditionalFormatSeen)continue;
-                const auto key=item.name.toCaseFolded();const auto rules=evidence->supported.constFind(key);
+                const auto key=item.name.toCaseFolded();
+                if(opaqueConditional?!item.conditionalFormatSeen:!supported.contains(key))continue;
+                const auto rules=supported.constFind(key);
                 if(item.conditionalFormatInvalid||item.type!="TextBox"||!item.visible||item.displayWhen==2||
-                   item.backStyle!=1||item.runningSum||!qobject_cast<QLineEdit*>(controls_.value(key).data())||rules==evidence->supported.cend()||rules->empty()||
+                   item.backStyle!=1||item.runningSum||!qobject_cast<QLineEdit*>(controls_.value(key).data())||rules==supported.cend()||rules->empty()||
                    layout_.sectionCanGrow.value(item.section)||layout_.sectionCanShrink.value(item.section))return failure();
                 ConditionalPaintTarget verified{item.section};
                 if(item.section!="Section"){
