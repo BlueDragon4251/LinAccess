@@ -92,6 +92,38 @@ function Read-ConditionalRule($Rule,[int]$Index) {
         enabled=(Read-Boolean $Rule.Enabled)
     }
 }
+# Access 11 can reject a named COM Item lookup even when the design
+# object itself opened. Fall back only to a fully observed bounded numeric
+# enumeration, and retain exactly one matching Name. No data/control values.
+function Find-ExactDesignControl($Controls,[string]$Name) {
+    $candidate=$null; $selected=$null
+    try {
+        try {
+            $candidate=$Controls.Item($Name)
+            if ($null -ne $candidate) {
+                $selected=$candidate; $candidate=$null
+            }
+        } catch { } finally { Release-Reference $candidate; $candidate=$null }
+        if ($null -eq $selected) {
+            $count=Read-Integer $Controls.Count 0 4096
+            for ($index=0;$index -lt $count;$index++) {
+                try {
+                    $candidate=$Controls.Item([int]$index)
+                    if ($null -eq $candidate) { throw 'Unavailable numbered design control.' }
+                    $actual=[string]$candidate.Name
+                    if ([string]::IsNullOrWhiteSpace($actual)) { throw 'Missing numbered design control name.' }
+                    if ($actual -ceq $Name) {
+                        if ($null -ne $selected) { throw 'Duplicate exact design control.' }
+                        $selected=$candidate; $candidate=$null
+                    }
+                } finally { Release-Reference $candidate; $candidate=$null }
+            }
+        }
+        if ($null -eq $selected) { throw 'Exact design control not found.' }
+        $result=$selected; $selected=$null
+        return ,$result
+    } finally { Release-Reference $selected }
+}
 function Read-ConditionalControl($Control,[string]$Name) {
     $conditions=$null; $stage='FormatConditions'
     $rules=New-Object 'System.Collections.Generic.List[object]'
@@ -195,6 +227,29 @@ if ($SelfTest) {
     Assert-Test ($x.status -eq 'read_empty' -and $x.rules.Count -eq 0) 'Empty collection was misreported.'
     $list.Count=4;$x=Read-ConditionalControl $ctrl 'Amount'
     Assert-Test ($x.status -eq 'unavailable' -and $x.stage -eq 'Count') 'Non-Access-2003 rule count accepted.'
+    # A name lookup failure must never force selecting a control by position.
+    $lookupMock=[pscustomobject]@{Count=3;Items=@(
+        [pscustomobject]@{Name='Other'},
+        [pscustomobject]@{Name='Amount';FormatConditions=$list},
+        [pscustomobject]@{Name='amount'}
+    );FailIndex=-1}
+    $lookupMock | Add-Member ScriptMethod Item {
+        param($key)
+        if ($key -is [string]) { throw 'Named lookup unavailable.' }
+        if ([int]$key -eq $this.FailIndex) { throw 'Numbered lookup unavailable.' }
+        return $this.Items[[int]$key]
+    }
+    $actual=Find-ExactDesignControl $lookupMock 'Amount'
+    Assert-Test ($actual.Name -ceq 'Amount') 'Exact numeric fallback selected wrong control.'
+    $failed=$false;try { $null=Find-ExactDesignControl $lookupMock 'Missing' } catch { $failed=$true }
+    Assert-Test $failed 'Missing control guessed from position.'
+    $lookupMock.Items[2].Name='Amount'
+    $failed=$false;try { $null=Find-ExactDesignControl $lookupMock 'Amount' } catch { $failed=$true }
+    Assert-Test $failed 'Duplicate exact name accepted.'
+    $lookupMock.Items[2].Name='Last';$lookupMock.FailIndex=2
+    $failed=$false;try { $null=Find-ExactDesignControl $lookupMock 'Amount' } catch { $failed=$true }
+    Assert-Test $failed 'Incomplete enumeration accepted a match.'
+    $lookupMock.FailIndex=-1
     $testTargets=@(@{kind='form';name='Example';controls=@('A')})
     $expected='a'*64
     $testManifest=[pscustomobject]@{objects=@([pscustomobject]@{kind='form';name='Example';status='source_only';sha256=$expected;file='objects/000001_form.txt'})}
@@ -249,13 +304,14 @@ try {
             if ($objectType -eq 3) { $obj=$access.Reports.Item($target.name) }
             else { $obj=$access.Forms.Item($target.name) }
             foreach ($controlName in $target.controls) {
-                $control=$null
+                $control=$null;$controlCollection=$null
                 try {
-                    $control=$obj.Controls.Item($controlName)
+                    $controlCollection=$obj.Controls
+                    $control=Find-ExactDesignControl $controlCollection $controlName
                     $controls.Add((Read-ConditionalControl $control $controlName))
                 } catch {
                     $controls.Add([ordered]@{control=$controlName;status='unavailable';stage='Control';hresult=('0x{0:X8}' -f $_.Exception.HResult)})
-                } finally {Release-Reference $control}
+                } finally {Release-Reference $control; Release-Reference $controlCollection}
             }
             $observations.Add([ordered]@{kind=$target.kind;name=$target.name;source_sha256=$target.source_hash;status='inspected';controls=@($controls.ToArray())})
         } catch {

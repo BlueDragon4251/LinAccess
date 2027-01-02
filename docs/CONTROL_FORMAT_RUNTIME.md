@@ -364,3 +364,16 @@ zero can therefore use an ordinarily cached fractional calculation such
 as DSum. Both endpoints must be zero for Between/Not Between. Arbitrary
 nonzero fractional comparisons still require the existing exact-number
 proof; non-finite values and unsupported conversions remain refused.
+
+### Exact control-lookup fallback in the Access 11 reference exporter
+
+If Access 11 refuses the ordinary named Controls.Item lookup in a design
+object, the existing read-only exporter now tries a bounded complete
+numeric enumeration (at most 4096 controls) using names only. It accepts
+exactly one case-exact source control name; missing, duplicate or
+incompletely observed controls remain unavailable, never guessed by
+position. The normal named lookup path, pinned archive and source hashes,
+design-only rule metadata, macro-disabled temporary copy, and no automatic
+upload remain unchanged. The non-COM self-test covers all fallback
+boundaries and the actual pinned handoff preflight. This is not a claim
+that Access 11 will return any of the previously unavailable report rules.
