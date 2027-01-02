@@ -3631,6 +3631,62 @@ void testNativeQueryCriteriaReverse(MainWindow& window,QSqlDatabase db) {
     assert(sql.exec("SELECT count(*) FROM reverse_criteria")&&sql.next()&&sql.value(0).toInt()==7);sql.finish();assert(sql.exec("DROP TABLE reverse_criteria"));
 }
 
+void testNativeQueryCalculatedReverse(MainWindow& window,QSqlDatabase db) {
+    using namespace linaccess;
+    QSqlQuery sql(db);assert(sql.exec("CREATE TABLE Rückgabe(id INTEGER PRIMARY KEY,Betrag INTEGER,Kategorie TEXT)"));
+    assert(sql.exec("INSERT INTO Rückgabe VALUES(1,10,'A'),(2,20,'B'),(3,NULL,'C'),(4,-5,'A')"));sql.finish();
+    const auto compareSql=[&](const QString& candidate,const QString& reference){
+        QSqlQuery actual(db),expected(db);assert(actual.exec(compileAccessQuery(candidate).sql)&&expected.exec(reference));int count=0;
+        while(expected.next()){assert(actual.next());for(int i=0;i<expected.record().count();++i)assert(actual.value(i)==expected.value(i));++count;}
+        assert(!actual.next());return count;
+    };
+    const QString name="Native calculated recovered";
+    const QString original="SELECT id, IIf([Betrag] Is Null,0,[Betrag]*2) AS Ergebnis, [Kategorie] & '-' AS Kennung FROM Rückgabe WHERE id>0 ORDER BY id;";
+    const auto recovered=nativeQueryDesignFromSql(db,original);assert(recovered);
+    const auto fields=recovered->state.value("fields").toArray();
+    assert(fields.size()==3&&fields[0].toObject().value("name").toString()=="id");
+    assert(fields[1].toObject().value("expression").toString()=="IIf([Betrag] Is Null,0,[Betrag]*2)"&&fields[1].toObject().value("alias").toString()=="Ergebnis");
+    assert(fields[2].toObject().value("expression").toString()=="[Kategorie] & '-'"&&fields[2].toObject().value("alias").toString()=="Kennung");
+    assert(compareSql(recovered->sql,"SELECT id,CASE WHEN Betrag IS NULL THEN 0 ELSE Betrag*2 END AS Ergebnis,Kategorie||'-' AS Kennung FROM Rückgabe WHERE id>0 ORDER BY id")==4);
+    const auto unicode=nativeQueryDesignFromSql(db,"SELECT Rückgabe.Betrag AS Größe FROM Rückgabe ORDER BY id");assert(unicode&&compareSql(unicode->sql,"SELECT Betrag AS Größe FROM Rückgabe ORDER BY id")==4);
+    const auto arithmetic=nativeQueryDesignFromSql(db,"SELECT id, (Betrag+2)*3 AS Wert FROM Rückgabe ORDER BY id");assert(arithmetic&&compareSql(arithmetic->sql,"SELECT id,(Betrag+2)*3 AS Wert FROM Rückgabe ORDER BY id")==4);
+    assert(sql.exec("CREATE TABLE reverse_calc_join(id INTEGER PRIMARY KEY,note TEXT)"));assert(sql.exec("INSERT INTO reverse_calc_join VALUES(1,'one'),(6,'six')"));sql.finish();
+    const auto joined=nativeQueryDesignFromSql(db,"SELECT Rückgabe.id, Rückgabe.Betrag*2 AS Wert FROM Rückgabe LEFT JOIN reverse_calc_join ON Rückgabe.id=reverse_calc_join.id ORDER BY Rückgabe.id");
+    assert(joined&&compareSql(joined->sql,"SELECT Rückgabe.id,Rückgabe.Betrag*2 AS Wert FROM Rückgabe LEFT JOIN reverse_calc_join ON Rückgabe.id=reverse_calc_join.id ORDER BY Rückgabe.id")==4);
+    for(const auto* unsupported:{
+        "SELECT reverse_calc_join.id, Rückgabe.Betrag*2 AS Wert FROM Rückgabe RIGHT JOIN reverse_calc_join ON Rückgabe.id=reverse_calc_join.id",
+        "SELECT Betrag*2 FROM Rückgabe",
+        "SELECT id,Now() AS Uhr FROM Rückgabe",
+        "SELECT id,[Forms]![Any]![Value] AS Feld FROM Rückgabe",
+        "SELECT id, (SELECT Betrag FROM Rückgabe) AS Wert FROM Rückgabe",
+        "SELECT Kategorie, Betrag*2 AS Wert FROM Rückgabe GROUP BY Kategorie,Betrag",
+        "SELECT Betrag*2 AS Wert FROM Rückgabe ORDER BY Wert",
+        "SELECT Count(*) AS Gesamt FROM Rückgabe"
+    })assert(!nativeQueryDesignFromSql(db,unsupported));
+    QTimer::singleShot(0,&window,[&]{
+        auto* editor=qobject_cast<QDialog*>(QApplication::activeModalWidget());assert(editor&&editor->objectName()=="native-query-designer");
+        editor->findChild<QLineEdit*>("native-query-name")->setText(name);auto* source=editor->findChild<QPlainTextEdit*>("native-query-sql");source->setPlainText(original);
+        const auto open=[&](bool modify){
+            QTimer::singleShot(0,editor,[&,modify]{
+                auto* dialog=qobject_cast<QDialog*>(QApplication::activeModalWidget());assert(dialog&&dialog->objectName()=="native-query-builder");
+                auto* grid=dialog->findChild<QTableWidget*>("native-query-builder-fields");assert(grid&&grid->rowCount()==5);
+                assert(grid->item(3,1)->text()=="Betrag"&&grid->item(3,0)->checkState()==Qt::Unchecked&&grid->item(4,1)->text()=="Kategorie"&&grid->item(4,0)->checkState()==Qt::Unchecked);
+                assert(grid->item(1,1)->data(Qt::UserRole).toBool()&&grid->item(1,1)->text()=="IIf([Betrag] Is Null,0,[Betrag]*2)"&&grid->item(1,2)->text()=="Ergebnis");
+                assert(grid->item(2,1)->data(Qt::UserRole).toBool()&&grid->item(2,2)->text()=="Kennung");
+                if(modify)grid->item(1,1)->setText("IIf([Betrag] Is Null,0,[Betrag]*3)");
+                auto* apply=dialog->findChild<QPushButton*>("native-query-builder-apply");assert(apply&&apply->isEnabled());apply->click();
+            });editor->findChild<QPushButton*>("native-query-design")->click();
+        };
+        open(false);assert(source->toPlainText()==original);open(true);assert(source->toPlainText()!=original);
+        assert(compareSql(source->toPlainText(),"SELECT id,CASE WHEN Betrag IS NULL THEN 0 ELSE Betrag*3 END AS Ergebnis,Kategorie||'-' AS Kennung FROM Rückgabe WHERE id>0 ORDER BY id")==4);
+        editor->findChild<QPushButton*>("native-query-run")->click();auto* result=editor->findChild<QTableView*>();assert(result&&result->model()->rowCount()==4&&result->model()->index(1,1).data().toInt()==60&&result->model()->index(2,1).data().toInt()==0);
+        editor->findChild<QPushButton*>("native-query-save")->click();
+    });action(window,"+ Abfrage")->trigger();
+    const auto revision=findNativeDocument(db,"query",name);assert(revision&&QJsonDocument::fromJson(revision->definition.toUtf8()).object().value("visual_query").toObject().value("design").toObject().value("fields").toArray()[1].toObject().value("expression").toString()=="IIf([Betrag] Is Null,0,[Betrag]*3)");
+    assert(window.deleteDatabaseObject(1,name).value("error").toInt()==0);
+    assert(sql.exec("SELECT count(*) FROM Rückgabe")&&sql.next()&&sql.value(0).toInt()==4);sql.finish();assert(sql.exec("DROP TABLE reverse_calc_join"));assert(sql.exec("DROP TABLE Rückgabe"));
+}
+
 void testNativeProjectGuiExtensions(MainWindow& window,QSqlDatabase db,const std::function<void(const char*)>& phase) {
     testNativeFocusedRequery(window,db);
     testNativeDataFieldFocus(window,db);
@@ -3645,6 +3701,7 @@ void testNativeProjectGuiExtensions(MainWindow& window,QSqlDatabase db,const std
     testNativeQueryJoinReverse(window,db);phase("native joined SQL to visual query reverse");
     testNativeQueryTotalsReverse(window,db);phase("native totals and saved-query source reverse");
     testNativeQueryCriteriaReverse(window,db);phase("native alternative criteria reverse");
+    testNativeQueryCalculatedReverse(window,db);phase("native calculated projection reverse");
     testNativePhysicalDefaultKeys(window,db);
     testNativeActivePhysicalDefaultKeys(window,db);
     testNativeJoinedQueryDatasheet(window,db);phase("native joined query editable datasheet");

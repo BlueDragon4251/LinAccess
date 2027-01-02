@@ -452,3 +452,28 @@ comparison still yields 34 recoverable queries, 31 identical typed row
 multisets (176,357 rows) and three matching missing-parameter errors, with
 no mismatch. This improvement expands the native design vocabulary but
 does not by itself increase the number of recoverable Kassa queries.
+
+### Explicit calculated output fields
+
+Existing selection SQL can recover an explicitly aliased deterministic scalar
+projection as an editable calculated row, alongside ordinary visible or
+hidden physical fields. Original expression spelling is retained. The bounded
+parser recognizes Unicode identifier letters and marks, and retains the
+existing native scalar validation: clocks, external/live objects, unsupported
+functions, additional clauses or subqueries remain outside this recovery.
+Grouped calculated expressions and ordering through output aliases are not
+inferred.
+
+The actual grid restores IIf, arithmetic and text concatenation, keeps the
+unused physical fields available but unchecked, preserves unchanged SQL, then
+edits the calculation and runs/saves the resulting query. Independent SQL
+checks verify null handling, the Unicode table/alias and a LEFT JOIN case.
+
+During the pinned Kassa differential comparison, the original
+qryArtNrOPfrei completed while the reconstructed RIGHT JOIN with calculated
+output exceeded the existing SQL execution budget (DAO 3035). This combination
+remains in SQL view pending runtime proof; the budget is not weakened and the
+original query is not rewritten. In the corrected bounded scope, 40 of 98
+original query artifacts are recoverable. Of those, 37 return identical
+typed row multisets (176,385 rows), and three return matching missing-parameter
+errors (3061). There are no mismatched accepted results.

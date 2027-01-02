@@ -134,10 +134,10 @@ QString designSql(QSqlDatabase db,const QJsonObject& design) {
 // Access 2003 Help "View or edit the SQL statement of a query"; switching
 // views need not preserve the historic arrangement, but must keep SQL meaning.
 struct ReverseReject {};
-struct ReverseToken { enum Kind{Word,Identifier,Literal,Number,Symbol} kind;QString text,raw; };
+struct ReverseToken { enum Kind{Word,Identifier,Literal,Number,Symbol} kind;QString text,raw;qsizetype start{},end{}; };
 struct ReverseRef { QString table,field; };
 struct ReverseExpression {ReverseRef ref;QString total{"Group By"};};
-struct ReverseProjection { ReverseRef ref;QString alias,total{"Group By"}; };
+struct ReverseProjection { ReverseRef ref;QString alias,total{"Group By"},calculated; };
 struct ReverseCriterion { ReverseRef ref;QString tail,total{"Group By"}; };
 using ReverseGroups=QList<QList<ReverseCriterion>>;
 struct ReverseOrder { ReverseRef ref;int direction{1};QString total{"Group By"}; };
@@ -146,9 +146,9 @@ struct ReverseJoin {QString table,alias,kind;QList<ReverseJoinCondition> conditi
 struct ReverseResolved {QString table,field;QString key()const{return table.toCaseFolded()+QChar(0)+field.toCaseFolded();}};
 class SimpleQueryReverse {
 public:
-    explicit SimpleQueryReverse(const QString& sql){
+    explicit SimpleQueryReverse(const QString& sql):sql_(sql){
         if(sql.isEmpty()||sql.size()>16384||sql.contains(QChar(0)))throw ReverseReject{};
-        static const QRegularExpression lex(R"lex(\G(?:\s+|(\[(?:[^\]]|\]\])+\])|('(?:[^']|'')*'|"(?:[^"]|"")*"|#[^#\r\n]+#)|([A-Za-z_][A-Za-z0-9_]*)|([+-]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][+-]?[0-9]+)?)|(<>|<=|>=|[=<>.,;()])))lex");
+        static const QRegularExpression lex(R"lex(\G(?:\s+|(\[(?:[^\]]|\]\])+\])|('(?:[^']|'')*'|"(?:[^"]|"")*"|#[^#\r\n]+#)|([\p{L}_][\p{L}\p{M}\p{N}_]*\$?)|([+-]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][+-]?[0-9]+)?)|(<>|<=|>=|[=<>.,;()+*/^&%!-]|\\)))lex");
         qsizetype at=0;
         while(at<sql.size()){
             const auto part=lex.match(sql,at);if(!part.hasMatch()||part.capturedStart()!=at||part.capturedEnd()<=at)throw ReverseReject{};
@@ -160,6 +160,7 @@ public:
             else if(!part.captured(3).isEmpty())tokens_.append({ReverseToken::Word,part.captured(3),part.captured(3)});
             else if(!part.captured(4).isEmpty())tokens_.append({ReverseToken::Number,part.captured(4),part.captured(4)});
             else tokens_.append({ReverseToken::Symbol,part.captured(5),part.captured(5)});
+            tokens_.last().start=part.capturedStart();tokens_.last().end=part.capturedEnd();
         }
     }
     void parse(){
@@ -170,9 +171,7 @@ public:
             topPercent=word("PERCENT");if(topPercent&&top>100)throw ReverseReject{};
         }
         do{
-            const auto expr=expression(true);ReverseProjection item{expr.ref,{},expr.total};
-            if(word("AS"))item.alias=identifier();
-            projection.append(item);if(projection.size()>255)throw ReverseReject{};
+            projection.append(projectionItem());if(projection.size()>255)throw ReverseReject{};
         }while(symbol(","));
         requireWord("FROM");sourceExpression(0);
         if(word("WHERE"))criteria=disjunction(0,false);
@@ -219,6 +218,38 @@ private:
             }
         }
         return {reference(true),"Group By"};
+    }
+    bool atWord(const QString& name)const{return pos_<tokens_.size()&&tokens_[pos_].kind==ReverseToken::Word&&tokens_[pos_].text.compare(name,Qt::CaseInsensitive)==0;}
+    bool atSymbol(const QString& value)const{return pos_<tokens_.size()&&tokens_[pos_].kind==ReverseToken::Symbol&&tokens_[pos_].text==value;}
+    ReverseProjection projectionItem(){
+        const auto before=pos_;
+        // Preserve the existing field and aggregate path, including the
+        // physical field identity. Only explicitly aliased scalar expressions
+        // use the separate calculated row path.
+        try{
+            const auto expr=expression(true);ReverseProjection item{expr.ref,{},expr.total,{}};
+            if(word("AS"))item.alias=identifier();
+            if(!atSymbol(",")&&!atWord("FROM"))throw ReverseReject{};
+            return item;
+        }catch(const ReverseReject&){pos_=before;}
+        int depth=0;
+        while(pos_<tokens_.size()){
+            if(atWord("AS")&&depth==0)break;
+            if(depth==0&&(atSymbol(",")||atSymbol(";")||atWord("FROM")))throw ReverseReject{};
+            if(atSymbol("(")){if(++depth>16)throw ReverseReject{};}
+            else if(atSymbol(")")){if(--depth<0)throw ReverseReject{};}
+            ++pos_;
+        }
+        if(depth||pos_==before||!atWord("AS"))throw ReverseReject{};
+        const auto start=tokens_[before].start,end=tokens_[pos_-1].end;
+        const auto scalar=sql_.mid(start,end-start).trimmed();
+        if(scalar.isEmpty()||scalar.size()>4096)throw ReverseReject{};
+        // Identical documented expression validator used by manually
+        // authored calculated grid rows; no live objects or external values.
+        (void)accessScalarDomainExpression(scalar,true);
+        requireWord("AS");const auto alias=identifier();
+        if(!atSymbol(",")&&!atWord("FROM"))throw ReverseReject{};
+        return {{},alias,"Group By",scalar};
     }
     QString literal(){
         int depth=0;while(symbol("("))if(++depth>8)throw ReverseReject{};
@@ -301,7 +332,7 @@ private:
             if(joins.size()>8)throw ReverseReject{};
         }
     }
-    QList<ReverseToken> tokens_;qsizetype pos_{};
+    QString sql_;QList<ReverseToken> tokens_;qsizetype pos_{};
 };
 
 std::optional<NativeQueryDesign> reverseSelection(QSqlDatabase database,const QString& sql){
@@ -372,6 +403,17 @@ std::optional<NativeQueryDesign> reverseSelection(QSqlDatabase database,const QS
         };
         QList<QJsonObject> output;QMap<QString,int> indices;QSet<QString> aliases;
         for(const auto& item:parsed.projection){
+            if(!item.calculated.isEmpty()){
+                // Grouped expression ordering/identity is not inferred.
+                if(totals||item.alias.isEmpty())throw ReverseReject{};
+                // Original qryArtNrOPfrei proves that the reconstructed
+                // RIGHT JOIN plus calculated projection can exceed the
+                // current execution budget while the original succeeds.
+                // Keep this combination in SQL view pending runtime proof.
+                for(const auto& join:parsed.joins)if(join.kind=="RIGHT")throw ReverseReject{};
+                aliases.insert(item.alias.toCaseFolded());
+                auto row=fieldRow({table,{}},true,item.alias);row.insert("expression",item.calculated);output.append(row);continue;
+            }
             const auto field=resolve(item.ref);const auto key=field.key();
             if(indices.contains(key))throw ReverseReject{};
             indices.insert(key,output.size());
@@ -391,7 +433,7 @@ std::optional<NativeQueryDesign> reverseSelection(QSqlDatabase database,const QS
             if(totals&&total!="Where"&&(groupKeys.contains(field.key())!=(total=="Group By")))throw ReverseReject{};
         };
         const auto rowKey=[](const QJsonObject& row){return ReverseResolved{row.value("table").toString(),row.value("name").toString()}.key();};
-        for(const auto& item:parsed.projection)validMode(resolve(item.ref),item.total);
+        for(const auto& item:parsed.projection)if(item.calculated.isEmpty())validMode(resolve(item.ref),item.total);
         QList<QJsonObject> rows;QSet<QString> sortKeys;
         int nextVisible=0;
         for(const auto& item:parsed.order){
