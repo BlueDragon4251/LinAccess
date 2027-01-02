@@ -18,7 +18,19 @@ using NativeConditionalDesign=QMap<QString,std::vector<NativeConditionalRule>>;
 inline constexpr char nativeConditionalDesignMarker[]="\n    LinAccessNativeConditionalDesign = ";
 inline constexpr char nativeReportConditionalDesignMarker[]="\n    LinAccessNativeReportConditionalDesign = ";
 
-// Only the fixed-detail and proved fixed group-band rendering lanes.
+// Only the fixed-detail, proved fixed group-band and report-total rendering lanes.
+struct NativeConditionalAggregate {
+    QString field;
+    bool count{},allRecords{};
+};
+inline std::optional<NativeConditionalAggregate> nativeConditionalAggregate(const QString& source) {
+    static const QRegularExpression aggregate(R"AGG(^=\s*(Sum|Count)\s*\(\s*\[([^\[\]]+)\]\s*\)\s*$)AGG",QRegularExpression::CaseInsensitiveOption);
+    static const QRegularExpression countAll(R"AGG(^=\s*Count\s*\(\s*\*\s*\)\s*$)AGG",QRegularExpression::CaseInsensitiveOption);
+    if(countAll.match(source.trimmed()).hasMatch())return NativeConditionalAggregate{{},true,true};
+    const auto match=aggregate.match(source.trimmed());
+    if(!match.hasMatch())return {};
+    return NativeConditionalAggregate{match.captured(2),match.captured(1).compare("Count",Qt::CaseInsensitive)==0,false};
+}
 inline const AccessReportGroupSection* nativeConditionalGroupBand(const AccessFormLayout& layout,const AccessVisualControl& control) {
     const AccessReportGroupSection* found=nullptr;
     for(const auto& section:layout.reportGroupSections)if(section.section==control.section&&section.levelProven){
@@ -31,8 +43,7 @@ inline bool nativeConditionalReportTarget(const AccessFormLayout& layout,const A
     if(control.section=="Section")return true;
     const auto* band=nativeConditionalGroupBand(layout,control);
     if(band&&band->header){const auto source=control.controlSource.trimmed();return !source.isEmpty()&&!source.startsWith('=');}
-    static const QRegularExpression sum(R"SUM(^=\s*Sum\s*\(\s*\[([^\[\]]+)\]\s*\)\s*$)SUM",QRegularExpression::CaseInsensitiveOption);
-    return band&&!band->header&&sum.match(control.controlSource.trimmed()).hasMatch();
+    return (control.section=="FormFooter"||(band&&!band->header))&&nativeConditionalAggregate(control.controlSource).has_value();
 }
 inline bool nativeConditionalReportReference(const AccessFormLayout& layout,const AccessVisualControl& target,const AccessVisualControl& reference) {
     if(reference.section==target.section)return nativeConditionalReportTarget(layout,reference);

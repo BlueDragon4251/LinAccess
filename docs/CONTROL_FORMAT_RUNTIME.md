@@ -422,3 +422,43 @@ is refused. No fabricated Access binary is written. Focus rules and
 unsupported group/control layouts remain outside this native authoring
 lane. The actual generated PDF is tested for per-row colors and unchanged
 data; existing imported reference and group footer tests remain intact.
+
+### Fixed group headers, report totals and Null tests
+
+The native report designer and the exact-match reference renderer now
+support fixed group header textboxes on proven typed fields, including
+an expression in the associated footer referencing a header whose raw
+value is invariant across that exact group. A varying value (even
+case-only variation) is not evidence for the Access-selected group row.
+Repeated group header styles follow the actual repeated band.
+
+An overall report footer can also format its ordinary calculated
+`=Sum([field])`, `=Count([field])` or `=Count(*)` value; group footers
+accept the same aggregate forms at their proven scope. The sum retains
+its supported exact numeric type. Count reads Null presence, not the
+field's display or numeric conversion. Only an already evaluated
+aggregate in the fixed footer is consumed; a count uses the full
+report/group range, including the zero-row report. No arbitrary
+aggregate expression, running value or cross-band detail reference is
+inferred. The unsaved designer preview and saved PDF use the same
+verified rule path, without implicitly saving the draft.
+
+`IsNull` and `Not IsNull` distinguish an actual Null from a zero-length
+string, nonempty Unicode text, zero and supported finite floating-point
+and Date values. Direct typed floating-point and Date fields are
+supported by these predicates in native forms and fixed report details,
+not by arbitrary numeric comparisons or group-header comparisons. Error,
+Missing and unavailable operands remain guarded. The original source
+bytes or the normal typed field value are never replaced with the
+painted text.
+
+The existing GUI and report-layout regression bundles exercise the
+native designer's saved and unsaved report footer, original row
+navigation and Undo for synthetic typed values, exact Currency sum,
+count of non-Null text (including empty strings), count of all rows,
+zero-row count, group and overall footer colors, repeated header colors
+on three pages and unchanged source rows. These are native tests, not
+Windows Access 11.0 render or grouping oracles. Incomplete imported
+rule metadata, conditional Enabled semantics, unsupported band geometry
+or events, and the original missing receipt and daily-report reference
+dependencies remain explicitly unresolved.

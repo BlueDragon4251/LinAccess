@@ -1487,9 +1487,9 @@ bool AccessFormPreview::renderReport(QPrinter& printer) {
     // An opaque Access rule can affect font metrics, visibility or colour.
     // Only a complete exact design-reference and fixed textboxes can
     // be recorded: directly typed detail numeric/text fields or the
-    // existing numeric Sum([field]) in a proved group footer.
+    // existing numeric Sum or Count in a proved group/report footer.
     struct ConditionalPaintRule {linaccess::NativeConditionalRule condition;int column;QString aggregateControl;bool groupConstantField{};};
-    struct ConditionalPaintTarget {QString section;int groupLevel=-1;bool header{};std::vector<ConditionalPaintRule> rules;};
+    struct ConditionalPaintTarget {QString section;int groupLevel=-1;bool header{},reportFooter{};std::vector<ConditionalPaintRule> rules;};
     QMap<QString,ConditionalPaintTarget> conditionalPaint;
     const bool opaqueConditional=std::any_of(layout_.controls.cbegin(),layout_.controls.cend(),[](const auto& control){return control.conditionalFormatSeen;});
     const auto nativeConditional=property("la_native_report_conditional_rules");
@@ -1517,7 +1517,8 @@ bool AccessFormPreview::renderReport(QPrinter& printer) {
                    item.backStyle!=1||item.runningSum||!qobject_cast<QLineEdit*>(controls_.value(key).data())||rules==supported.cend()||rules->empty()||
                    layout_.sectionCanGrow.value(item.section)||layout_.sectionCanShrink.value(item.section))return failure();
                 ConditionalPaintTarget verified{item.section};
-                if(item.section!="Section"){
+                verified.reportFooter=item.section=="FormFooter";
+                if(item.section!="Section"&&!verified.reportFooter){
                     for(const auto& section:layout_.reportGroupSections)if(section.section==item.section&&section.levelProven){
                         if(verified.groupLevel>=0||section.level<0||section.level>=grouping->levels.size()||
                            (section.header?grouping->levels[section.level].header:grouping->levels[section.level].footer)!=item.section)return failure();
@@ -1537,23 +1538,30 @@ bool AccessFormPreview::renderReport(QPrinter& printer) {
                     if(reference->section!=item.section&&!footerHeader)return failure();
                     const bool groupHeader=verified.header||footerHeader;
                     auto field=reference->controlSource.trimmed();QString aggregateControl;
-                    if(verified.groupLevel>=0&&!groupHeader){
+                    bool countAggregate=false;
+                    if(verified.reportFooter||(verified.groupLevel>=0&&!groupHeader)){
                         if(rule.textComparison())return failure();
-                        static const QRegularExpression sum(R"SUM(^=\s*Sum\s*\(\s*\[([^\[\]]+)\]\s*\)\s*$)SUM",QRegularExpression::CaseInsensitiveOption);
-                        const auto match=sum.match(field);
-                        if(!match.hasMatch())return failure();
-                        field=match.captured(1);aggregateControl=name;
+                        const auto aggregate=linaccess::nativeConditionalAggregate(field);
+                        if(!aggregate)return failure();
+                        field=aggregate->field;aggregateControl=name;countAggregate=aggregate->count;
+                        if(aggregate->allRecords){
+                            (void)resolveOleColor(rule.style.foreColor);(void)resolveOleColor(rule.style.backColor);
+                            verified.rules.push_back({rule,-1,aggregateControl,false});
+                            continue;
+                        }
                     }else if(field.startsWith('[')&&field.endsWith(']'))field=field.mid(1,field.size()-2);
                     int column=-1;
                     for(int i=0;i<dataColumns_.size();++i)if(dataColumns_[i].compare(field,Qt::CaseInsensitive)==0){if(column>=0)return failure();column=i;}
                     if(column<0)return failure();
                     const auto type=runningColumnTypes[column].toUpper();
                     const bool textType=QSet<QString>{"TEXT","MEMO","LONGTEXT","CHAR","VARCHAR"}.contains(type);
-                    if(rule.textComparison()||(rule.nullTest()&&textType)){
+                    if(countAggregate){
+                        // Count only examines NULL presence, never coerces its field to a number.
+                    }else if(rule.textComparison()||(rule.nullTest()&&textType)){
                         if(!textType||!aggregateControl.isEmpty())return failure();
                     }else if(!(rule.nullTest()&&verified.groupLevel<0&&QSet<QString>{"REAL","SINGLE_REAL","DOUBLE","DATETIME","DATE"}.contains(type))&&
                         !QSet<QString>{"INTEGER","INT","INTEGER1","INTEGER2","INTEGER4","CURRENCY_TICKS","DECIMAL_EXACT"}.contains(type))return failure();
-                    if(!aggregateControl.isEmpty()&&dataTypes_.value(dataColumns_[column].toCaseFolded()).compare(runningColumnTypes[column],Qt::CaseInsensitive)!=0)return failure();
+                    if(!aggregateControl.isEmpty()&&!countAggregate&&dataTypes_.value(dataColumns_[column].toCaseFolded()).compare(runningColumnTypes[column],Qt::CaseInsensitive)!=0)return failure();
                     (void)resolveOleColor(rule.style.foreColor);(void)resolveOleColor(rule.style.backColor);
                     verified.rules.push_back({rule,column,aggregateControl,groupHeader});
                 }
@@ -2191,7 +2199,10 @@ bool AccessFormPreview::renderReport(QPrinter& printer) {
             try{
                 for(auto it=conditionalPaint.cbegin();it!=conditionalPaint.cend();++it){
                     if(it->section!=band.section)continue;
-                    if(band.record<=0||band.record>recordRows_.size())return controlFailure("ReportConditionalFormat: Datensatz fehlt.");
+                    if(it->reportFooter){
+                        if(band.group||band.record!=recordRows_.size()||band.slice||band.height!=height(band.section))
+                            return controlFailure("ReportConditionalFormat: Berichtsbereich nicht eindeutig belegt.");
+                    }else if(band.record<=0||band.record>recordRows_.size())return controlFailure("ReportConditionalFormat: Datensatz fehlt.");
                     if(it->groupLevel>=0){
                         const auto level=it->groupLevel;
                         if(!band.group||band.record!=(it->header?band.group->first+1:band.group->second)||level>=grouping->ranges.size()||band.record>grouping->ranges[level].size()||
@@ -2208,7 +2219,7 @@ bool AccessFormPreview::renderReport(QPrinter& printer) {
                             if(!aggregateWidget||!cached||aggregateWidget->property("la_calculation_error").toInt()||!calculatingControls_.isEmpty())
                                 return controlFailure("ReportConditionalFormat: Berechneter Gruppenwert fehlt.");
                             // The ordinary report calculation just loaded
-                            // this exact group range; no second aggregate or
+                            // this exact group or report range; no second aggregate or
                             // arbitrary expression execution during styling.
                             operand=*cached;
                         }else if(rule.groupConstantField){
