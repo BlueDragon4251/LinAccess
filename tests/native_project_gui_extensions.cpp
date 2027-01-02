@@ -1529,6 +1529,91 @@ End Sub
     assert(sql.exec("SELECT count(*) FROM native_report_event_geometry")&&sql.next()&&sql.value(0).toInt()==3);sql.finish();window.focusDatabaseWindow();
 }
 
+void testNativeGroupedEventGeometry(MainWindow& window,QSqlDatabase database) {
+    QSqlQuery sql(database);assert(sql.exec("CREATE TABLE native_group_event_geometry(id INTEGER PRIMARY KEY,grp TEXT,marker TEXT,head TEXT,foot TEXT)"));
+    assert(sql.exec("INSERT INTO native_group_event_geometry VALUES(1,'B','ROW_BMARK','HEADER_B','FOOTER_B'),(2,'A','ROW_AMARK','HEADER_A','FOOTER_A')"));sql.finish();
+    const QByteArray source=R"REPORT(Begin Report
+RecordSource ="SELECT id,grp,marker,head,foot FROM native_group_event_geometry ORDER BY id"
+Width =5000
+Begin BreakLevel
+ControlSource ="grp"
+SortOrder =0
+GroupHeader =-1
+GroupFooter =-1
+GroupOn =0
+GroupInterval =1
+KeepTogether =0
+End
+Begin BreakHeader
+Name ="GeometryHeader"
+BreakLevel =0
+Height =900
+OnPrint ="[Event Procedure]"
+Begin TextBox
+Name ="HeaderText"
+ControlSource ="head"
+Left =150
+Top =120
+Width =2400
+Height =300
+End
+End
+Begin Section
+Name ="GeometryDetail"
+Height =900
+Begin TextBox
+Name ="RowText"
+ControlSource ="marker"
+Left =300
+Top =150
+Width =2400
+Height =300
+End
+End
+Begin BreakFooter
+Name ="GeometryFooter"
+BreakLevel =0
+Height =900
+OnPrint ="[Event Procedure]"
+Begin TextBox
+Name ="FooterText"
+ControlSource ="foot"
+Left =450
+Top =180
+Width =2400
+Height =300
+End
+End
+End)REPORT";
+    const QByteArray code=R"VBA(Option Explicit
+Private Sub GeometryHeader_Print(Cancel As Integer, PrintCount As Integer)
+If Me!HeaderText.Section = 5 And Me!HeaderText.Top = 120 And Me!grp = "A" Then Cancel = True
+End Sub
+Private Sub GeometryFooter_Print(Cancel As Integer, PrintCount As Integer)
+If Me!FooterText.Section = 6 And Me!FooterText.Left = 450 And Me!grp = "B" Then Cancel = True
+End Sub
+)VBA";
+    QTemporaryDir output;assert(output.isValid());
+    const auto generate=[&](const QString& name,const QByteArray& layout,const QByteArray& vba,const QString& pdf){
+        AccessFormPreview report(name,layout,vba,database,&window);assert(report.exportReportPdf(pdf));assert(report.close());
+        QFile file(pdf);assert(file.open(QIODevice::ReadOnly)&&file.read(5)=="%PDF-"&&file.size()>1000);
+    };
+    auto baseline=source;baseline.replace("OnPrint =\"[Event Procedure]\"","OnPrint =\"\"");
+    const auto baselinePath=output.filePath("baseline.pdf"),actualPath=output.filePath("actual.pdf");
+    generate("Group geometry baseline",baseline,{},baselinePath);generate("Group geometry events",source,code,actualPath);
+    const auto textTool=QStandardPaths::findExecutable("pdftotext");
+    if(!textTool.isEmpty()) {
+        const auto textOf=[&](const QString& path){QProcess process;process.start(textTool,{"-layout",path,"-"});assert(process.waitForFinished(5000)&&process.exitCode()==0);return process.readAllStandardOutput();};
+        const auto before=textOf(baselinePath),after=textOf(actualPath);
+        assert(before.contains("HEADER_A")&&before.contains("HEADER_B")&&before.contains("FOOTER_A")&&before.contains("FOOTER_B"));
+        assert(!after.contains("HEADER_A")&&after.contains("HEADER_B")&&after.contains("FOOTER_A")&&!after.contains("FOOTER_B"));
+        assert(after.contains("ROW_AMARK")&&after.contains("ROW_BMARK"));
+    }
+    auto badCode=code;badCode.replace("Me!grp = \"A\"","Me!HeaderText = \"HEADER_A\"");
+    AccessFormPreview refused("Group geometry alias refused",source,badCode,database,&window);assert(!refused.exportReportPdf(output.filePath("refused.pdf")));assert(refused.close());
+    assert(sql.exec("SELECT count(*) FROM native_group_event_geometry")&&sql.next()&&sql.value(0).toInt()==2);sql.finish();window.focusDatabaseWindow();
+}
+
 void testNativeMacroContinuations(MainWindow& window,QSqlDatabase db) {
     using linaccess::VbaValue;QSqlQuery sql(db);assert(sql.exec("CREATE TABLE macro_continuation_gate(id INTEGER PRIMARY KEY,n INTEGER)"));assert(sql.exec("INSERT INTO macro_continuation_gate VALUES(1,0)"));assert(sql.exec("CREATE TABLE macro_continuation_audit(n INTEGER)"));
     sql.prepare("INSERT INTO _la_objects VALUES('module','MacroContinuationCode',?)");sql.addBindValue(QJsonDocument(QJsonObject{{"version",1},{"vba","Public Function MacroContinuationGate() As Boolean\nCurrentDb.Execute \"UPDATE macro_continuation_gate SET n=n+1 WHERE id=1\"\nMacroContinuationGate=(DLookup(\"n\",\"macro_continuation_gate\",\"id=1\") Mod 2)=1\nEnd Function"}}).toJson(QJsonDocument::Compact));assert(sql.exec());sql.finish();
@@ -2276,6 +2361,7 @@ void testNativeProjectGuiExtensions(MainWindow& window,QSqlDatabase db,const std
     testNativeFormInterior(window,db);
     testNativeReportControlGeometry(window,db);
     testNativeReportEventGeometry(window,db);
+    testNativeGroupedEventGeometry(window,db);
     phase("native form window and control geometry");
     testNativeMacroContinuations(window,db);
     phase("native filters, window commands and macro continuations");

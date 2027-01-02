@@ -60,6 +60,13 @@ namespace {
 // external calls can escape a preview render. The syntax gate is not an evaluator.
 // Detached control appearance can only modify a recorded detail band. The
 // native report, design definition and database are never exposed to VBA.
+std::optional<QMap<QString,int>> fixedEventGeometry(const linaccess::AccessFormLayout& layout,const linaccess::AccessVisualControl& control,int section) {
+    if(control.runningSum||control.canGrow||control.canShrink||!linaccess::nativeReportControlGeometry(layout,control))return {};
+    const qint64 top=qint64(control.top)-layout.sectionOffsets.value(control.section);
+    const auto integer=[](qint64 value){return value>=-32768&&value<=32767;};
+    if(!integer(control.left)||!integer(top)||!integer(control.width)||!integer(control.height))return {};
+    return QMap<QString,int>{{"left",control.left},{"top",static_cast<int>(top)},{"width",control.width},{"height",control.height},{"section",section}};
+}
 struct ReportEventAppearance {
     std::optional<QFont> font;
     std::optional<bool> isVisible;
@@ -1081,15 +1088,8 @@ bool AccessFormPreview::renderReport(QPrinter& printer) {
             // The ungrouped detail adapter already rejects dynamic growth,
             // shrinkage and running totals. A fixed source rectangle can be
             // read without exposing live widgets to callback VBA.
-            if((bound||control.type=="Label"||control.type=="Line"||control.type=="Rectangle")&&
-                linaccess::nativeReportControlGeometry(layout_,control)) {
-                const qint64 top=qint64(control.top)-layout_.sectionOffsets.value(control.section);
-                const auto integer=[](qint64 value){return value>=-32768&&value<=32767;};
-                if(integer(control.left)&&integer(top)&&integer(control.width)&&integer(control.height)) {
-                    geometryReads.insert(key);
-                    geometryValues.insert(key,{{"left",control.left},{"top",static_cast<int>(top)},{"width",control.width},{"height",control.height},{"section",0}});
-                }
-            }
+            if(bound||control.type=="Label"||control.type=="Line"||control.type=="Rectangle")
+                if(const auto geometry=fixedEventGeometry(layout_,control,0)) {geometryReads.insert(key);geometryValues.insert(key,*geometry);}
             if(supportsControlFont(control)&&(control.type=="Label"||bound))fontControls.insert(key);
             if(bound)visibilityReads.insert(key);
             if(control.displayWhen!=2&&(control.type=="Label"||control.type=="Line"||control.type=="Rectangle"))visibilityControls.insert(key);
@@ -1147,10 +1147,33 @@ bool AccessFormPreview::renderReport(QPrinter& printer) {
             if(control.type!="TextBox"||source.compare(dataColumns_[printFields.value(key)],Qt::CaseInsensitive)!=0)
                 return printFailure("Mehrdeutiges Gruppenfeld und Steuerelement.");
         }
+        QSet<QString> geometryReads;
+        // Group callbacks keep their existing source-field-only scalar
+        // namespace. Only immutable geometry of proved fixed source bands
+        // is added; no appearance assignment or dynamic layout is admitted.
+        bool fixedLayout=true;
+        for(const auto& control:layout_.controls)if(control.runningSum||control.canGrow||control.canShrink)fixedLayout=false;
+        for(bool grows:layout_.sectionCanGrow)if(grows)fixedLayout=false;
+        for(bool shrinks:layout_.sectionCanShrink)if(shrinks)fixedLayout=false;
+        if(fixedLayout) {
+            QMap<QString,int> controlCounts;for(const auto& control:layout_.controls)++controlCounts[control.name.toCaseFolded()];
+            for(const auto& control:layout_.controls) {
+                const auto key=control.name.toCaseFolded();
+                if(key.isEmpty()||controlCounts.value(key)!=1||reserved.contains(key)||
+                    (control.type!="Label"&&control.type!="TextBox"&&control.type!="Line"&&control.type!="Rectangle"))continue;
+                static const QStringList bands{"Section","FormHeader","FormFooter","PageHeader","PageFooter"};
+                int section=bands.indexOf(control.section);
+                if(section<0)for(const auto& group:layout_.reportGroupSections)if(group.section==control.section&&group.levelProven&&group.level>=0&&group.level<grouping->levels.size()) {
+                    section=5+2*group.level+(group.header?0:1);break;
+                }
+                if(section<0)continue;
+                if(const auto geometry=fixedEventGeometry(layout_,control,section)){geometryReads.insert(key);geometryValues.insert(key,*geometry);}
+            }
+        }
         QStringList prints=groupPrintHandlers.values(),formats=groupFormatHandlers.values();
         if(detailPrint)prints.append(printHandler);
         if(detailFormat)formats.append(formatHandler);
-        if(!closedReportProcedures(sectionModule,prints,formats,names,{},{},{},{},geometryTargets,fontTargets,formatVisibility,printVisibility))
+        if(!closedReportProcedures(sectionModule,prints,formats,names,{},{},{},geometryReads,geometryTargets,fontTargets,formatVisibility,printVisibility))
             return printFailure("Gruppen-Format/Print unterstützt nur lesende Cancel-Prozeduren.");
     }
 
