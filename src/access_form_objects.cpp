@@ -275,6 +275,14 @@ public:
         auto& preview = checked();
         auto* widget = control();
         const auto key = text(name).toCaseFolded();
+        if(controlGeometryProperty(key)) {
+            if(!args.empty())throw linaccess::VbaRuntimeError(450,"Control geometry property takes no arguments");
+            const auto& definition=geometryDefinition(preview,widget);
+            const qint64 twips=key=="left"?definition.left:key=="top"?qint64(definition.top)-preview.layout_.sectionOffsets.value(definition.section):key=="width"?definition.width:definition.height;
+            if(twips<std::numeric_limits<std::int16_t>::min()||twips>std::numeric_limits<std::int16_t>::max())
+                throw linaccess::VbaRuntimeError(6,"Control geometry Integer overflow");
+            return linaccess::VbaValue::integer(static_cast<std::int16_t>(twips));
+        }
         if(key=="columnwidth"||key=="columnhidden"||key=="columnorder") {
             if(!args.empty())throw linaccess::VbaRuntimeError(450,"Datasheet column property takes no arguments");
             return preview.formDatasheetColumnProperty(name_,key);
@@ -828,6 +836,39 @@ public:
     void assign(std::string_view name,const linaccess::VbaValue& value) override {
         auto& preview = checked(); auto* widget = control();
         const auto key = text(name).toCaseFolded();
+        if(controlGeometryProperty(key)) {
+            const QPointer<QWidget> initial(widget);
+            const auto scalar=linaccess::scalarVbaValue(value);
+            if(scalar.kind==linaccess::VbaValue::Kind::Null)throw linaccess::VbaRuntimeError(94,"Invalid Null control geometry");
+            const int twips=static_cast<int>(linaccess::coerceVbaModuleValue(scalar,"integer").number);
+            auto& current=checked();if(control()!=initial.data())throw linaccess::VbaRuntimeError(3420,"Control changed during geometry evaluation");
+            auto& definition=geometryDefinition(current,widget);
+            auto proposed=definition;
+            const int sectionTop=current.layout_.sectionOffsets.value(definition.section);
+            if(twips<0||((key=="width"||key=="height")&&twips==0))throw linaccess::VbaRuntimeError(5,"Invalid control geometry");
+            if(key=="left")proposed.left=twips;
+            else if(key=="top"){
+                if(qint64(sectionTop)+twips>std::numeric_limits<int>::max())throw linaccess::VbaRuntimeError(6,"Control position overflow");
+                proposed.top=sectionTop+twips;
+            } else if(key=="width")proposed.width=twips;
+            else proposed.height=twips;
+            // Do not guess auto-expansion of the form or its sections, or
+            // change a control whose native geometry would be clamped.
+            if(qint64(proposed.left)+proposed.width>current.layout_.width||
+                qint64(proposed.top)-sectionTop+proposed.height>current.layout_.sectionHeights.value(definition.section)||
+                proposed.width<180||proposed.height<210)
+                throw linaccess::VbaRuntimeError(3251,"Control geometry is outside the verified section layout");
+            const auto target=projectControlGeometry(proposed);
+            if(target.width()<widget->minimumWidth()||target.height()<widget->minimumHeight()||
+                target.width()>widget->maximumWidth()||target.height()>widget->maximumHeight())
+                throw linaccess::VbaRuntimeError(3251,"Control geometry cannot be represented by the native widget");
+            const auto old=widget->geometry();
+            widget->setGeometry(target);
+            if(widget->geometry()!=target){widget->setGeometry(old);throw linaccess::VbaRuntimeError(3251,"Control geometry was not accepted");}
+            definition.left=proposed.left;definition.top=proposed.top;
+            definition.width=proposed.width;definition.height=proposed.height;
+            return;
+        }
         if(key=="columnwidth"||key=="columnhidden"||key=="columnorder") {
             const QPointer<QWidget> initial(widget);const auto scalar=linaccess::scalarVbaValue(value);
             auto& current=checked();if(control()!=initial.data())throw linaccess::VbaRuntimeError(3420,"Control changed during datasheet property evaluation");
@@ -1481,6 +1522,32 @@ public:
         preview.pendingControls_.remove(name_); preview.editOriginals_.remove(name_); preview.rememberControlEdit(widget);
     }
 private:
+    static bool controlGeometryProperty(const QString& key) {
+        return key=="left"||key=="top"||key=="width"||key=="height";
+    }
+    static QRect projectControlGeometry(const linaccess::AccessVisualControl& definition) {
+        const auto pixels=[](int value){return qMax(1,qRound(value/15.0));};
+        return {pixels(definition.left),pixels(definition.top),qMax(12,pixels(definition.width)),qMax(14,pixels(definition.height))};
+    }
+    linaccess::AccessVisualControl& geometryDefinition(AccessFormPreview& preview,QWidget* widget) const {
+        if(preview.layout_.kind!=linaccess::AccessDocumentKind::Form||preview.layout_.defaultView!=0||
+            preview.property("la_form_continuous_active").toBool()||preview.property("la_form_datasheet_active").toBool()||
+            !widget->parentWidget()||widget->parentWidget()->objectName()!="access-form-canvas")
+            throw linaccess::VbaRuntimeError(3251,"Control geometry requires an ordinary single-form canvas");
+        for(int i=0;i<preview.layout_.controls.size();++i) {
+            auto& definition=preview.layout_.controls[i];
+            if(definition.name.compare(name_,Qt::CaseInsensitive)!=0)continue;
+            if((definition.type!="TextBox"&&definition.type!="Label"&&definition.type!="CommandButton")||
+                definition.attachedControlIndex>=0||definition.optionGroupIndex>=0||definition.tabPageIndex>=0||
+                !preview.layout_.sectionOffsets.contains(definition.section)||!preview.layout_.sectionHeights.contains(definition.section)||
+                widget->geometry()!=projectControlGeometry(definition))
+                throw linaccess::VbaRuntimeError(3251,"Control geometry requires a directly represented standalone control");
+            for(const auto& peer:preview.layout_.controls)if(peer.attachedControlIndex==i)
+                throw linaccess::VbaRuntimeError(3251,"Attached-label geometry is not supported");
+            return definition;
+        }
+        throw linaccess::VbaRuntimeError(2465,"Control definition unavailable");
+    }
     QComboBox* listCombo() const {
         auto& preview=checked();
         for(const auto& definition:preview.layout_.controls)

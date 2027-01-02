@@ -1007,6 +1007,113 @@ End Sub
     window.setGeometry(projectGeometry);
 }
 
+void testNativeControlGeometry(MainWindow& window,QSqlDatabase database) {
+    using linaccess::VbaValue;
+    const auto errorFrom=[](const auto& operation) {
+        try {operation();} catch(const linaccess::VbaRuntimeError& error) {return error.number;}
+        return 0;
+    };
+    QSqlQuery sql(database);
+    assert(sql.exec("CREATE TABLE native_control_geometry_rows(id INTEGER PRIMARY KEY,n INTEGER)"));
+    assert(sql.exec("INSERT INTO native_control_geometry_rows VALUES(1,10)"));
+    const QByteArray source=R"FORM(Begin Form
+RecordSource ="native_control_geometry_rows"
+Width =7500
+Begin FormHeader
+Height =900
+Begin Label
+Name ="Title"
+Caption ="Header"
+Left =150
+Top =150
+Width =1800
+Height =450
+End
+End
+Begin Section
+Height =3000
+Begin TextBox
+Name ="Value"
+ControlSource ="n"
+Left =300
+Top =450
+Width =1800
+Height =450
+End
+Begin CommandButton
+Name ="SizeButton"
+Caption ="Button"
+Left =3000
+Top =450
+Width =1200
+Height =450
+End
+End
+End)FORM";
+    const QByteArray code=R"VBA(Sub Reposition()
+Me!Value.Left = 600
+Me!Value.Top = 750
+Me!Value.Width = 2100
+Me!Value.Height = 600
+Me!SizeButton.Height = 750
+Me!Title.Top = 300
+End Sub
+Function ReadControlTop() As Integer
+ReadControlTop = Me!Value.Top
+End Function
+)VBA";
+    AccessFormPreview form("NativeControlGeometry",source,code,database,&window);
+    form.show();QApplication::processEvents();QApplication::setActiveWindow(&form);
+    auto root=makePreviewFormObject(form);
+    auto value=root->objectItem("Value").object;
+    auto title=root->objectItem("Title").object;
+    auto button=root->objectItem("SizeButton").object;
+    auto* valueWidget=form.findChild<QLineEdit*>("access-control-Value");
+    auto* titleWidget=form.findChild<QLabel*>("access-control-Title");
+    auto* buttonWidget=form.findChild<QPushButton*>("access-control-SizeButton");
+    assert(valueWidget&&titleWidget&&buttonWidget);
+    const auto property=[](const auto& object,const std::string& name,int twips){
+        const auto result=object->member(name,{});
+        assert(result.kind==VbaValue::Kind::Number&&result.numericType==VbaValue::NumericType::Integer&&result.number==twips);
+    };
+    property(value,"Left",300);property(value,"Top",450);property(value,"Width",1800);property(value,"Height",450);
+    property(title,"Top",150);property(button,"Top",450);
+    assert(valueWidget->geometry()==QRect(20,90,120,30));
+    assert(titleWidget->geometry()==QRect(10,10,120,30));
+    assert(buttonWidget->geometry()==QRect(200,90,80,30));
+    value->assign("Value",VbaValue::integer(77));
+    const auto formGeometry=form.geometry();
+    std::vector<VbaValue> args;
+    const auto execution=form.executeProcedure("Reposition",args);
+    assert(execution.status==linaccess::VbaExecutionStatus::Completed);
+    property(value,"Left",600);property(value,"Top",750);property(value,"Width",2100);property(value,"Height",600);
+    property(button,"Height",750);property(title,"Top",300);
+    assert(valueWidget->geometry()==QRect(40,110,140,40));
+    assert(titleWidget->geometry()==QRect(10,20,120,30));
+    assert(buttonWidget->geometry()==QRect(200,90,80,50));
+    const auto top=form.executeProcedure("ReadControlTop",args);
+    assert(top.status==linaccess::VbaExecutionStatus::Completed&&top.typedReturnValue&&top.typedReturnValue->number==750);
+    linaccess::NativeStandardModuleHost host(&window,database,[] {});
+    const auto standardWidth=linaccess::executeVbaProcedure("Sub ResizeField()\nForms(\"NativeControlGeometry\").Controls(\"Value\").Width=2250\nEnd Sub","ResizeField",host);
+    assert(standardWidth.status==linaccess::VbaExecutionStatus::Completed);
+    property(value,"Width",2250);assert(valueWidget->geometry()==QRect(40,110,150,40));
+    assert(errorFrom([&]{value->member("Top",{VbaValue::integer(1)});})==450);
+    assert(errorFrom([&]{value->assign("Width",VbaValue{});})==94);
+    assert(errorFrom([&]{value->assign("Width",VbaValue::integer(0));})==5);
+    assert(errorFrom([&]{value->assign("Left",VbaValue::integer(-15));})==5);
+    assert(errorFrom([&]{value->assign("Top",VbaValue::integer(2900));})==3251);
+    assert(errorFrom([&]{value->assign("Width",VbaValue::longInteger(32768));})==6);
+    property(value,"Width",2250);property(value,"Top",750);
+    assert(form.geometry()==formGeometry&&valueWidget->geometry()==QRect(40,110,150,40));
+    assert(root->member("Dirty",{}).boolean&&value->member("Value",{}).number==77);
+    assert(sql.exec("SELECT n FROM native_control_geometry_rows")&&sql.next()&&sql.value(0).toInt()==10);sql.finish();
+    root->member("Undo",{});assert(form.close());
+    AccessFormPreview reopened("NativeControlGeometry",source,code,database,&window);reopened.show();QApplication::processEvents();
+    auto reopenedValue=makePreviewFormObject(reopened)->objectItem("Value").object;
+    property(reopenedValue,"Left",300);property(reopenedValue,"Top",450);property(reopenedValue,"Width",1800);property(reopenedValue,"Height",450);
+    assert(reopened.close());window.focusDatabaseWindow();
+}
+
 void testNativeMacroContinuations(MainWindow& window,QSqlDatabase db) {
     using linaccess::VbaValue;QSqlQuery sql(db);assert(sql.exec("CREATE TABLE macro_continuation_gate(id INTEGER PRIMARY KEY,n INTEGER)"));assert(sql.exec("INSERT INTO macro_continuation_gate VALUES(1,0)"));assert(sql.exec("CREATE TABLE macro_continuation_audit(n INTEGER)"));
     sql.prepare("INSERT INTO _la_objects VALUES('module','MacroContinuationCode',?)");sql.addBindValue(QJsonDocument(QJsonObject{{"version",1},{"vba","Public Function MacroContinuationGate() As Boolean\nCurrentDb.Execute \"UPDATE macro_continuation_gate SET n=n+1 WHERE id=1\"\nMacroContinuationGate=(DLookup(\"n\",\"macro_continuation_gate\",\"id=1\") Mod 2)=1\nEnd Function"}}).toJson(QJsonDocument::Compact));assert(sql.exec());sql.finish();
@@ -1748,6 +1855,8 @@ void testNativeProjectGuiExtensions(MainWindow& window,QSqlDatabase db,const std
     testNativeSelectionValueKinds(window,db,phase);phase("event-bound advanced form filters");
     testNativeWindowStateCommands(window,db);
     testNativeMoveSize(window,db);
+    testNativeControlGeometry(window,db);
+    phase("native form window and control geometry");
     testNativeMacroContinuations(window,db);
     phase("native filters, window commands and macro continuations");
     testNativeSqlObjectProperties(window,db);
