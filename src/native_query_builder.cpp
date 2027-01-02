@@ -566,6 +566,14 @@ private:
 std::optional<NativeQueryDesign> reverseSelection(QSqlDatabase database,const QString& sql){
     try{
         SimpleQueryReverse parsed(sql);parsed.parse();
+        // A right-nested leaf orientation can leave a simple initial
+        // physical RIGHT pair. Swap just that pair, not any subsequent
+        // outer/inner join, under the same exact integer-equijoin proof
+        // applied to the other reversed leaves. The normal two-table
+        // design (including its original RIGHT orientation) is unchanged.
+        if(parsed.outerReversed&&parsed.joins.size()>1&&parsed.joins.first().kind=="RIGHT"&&parsed.joins.first().alias.isEmpty()){
+            std::swap(parsed.table,parsed.joins.first().table);parsed.joins.first().kind="LEFT";
+        }
         if(parsed.reordered||parsed.outerReversed){
             if(parsed.top||parsed.distinctRow)return {};
             const auto orderSensitive=[](const QString& mode){return mode=="First"||mode=="Last";};

@@ -4323,6 +4323,47 @@ void testNativeGroupedPhysicalExpressionReverse(MainWindow& window,QSqlDatabase 
     assert(window.deleteDatabaseObject(1,name).value("error").toInt()==0);assert(sql.exec("DROP TABLE reverse_group_expr"));
 }
 
+void testNativeCalculatedNestedRightRootReverse(MainWindow& window,QSqlDatabase db) {
+    using namespace linaccess;
+    QSqlQuery sql(db);
+    assert(sql.exec("CREATE TABLE reverse_nested_a(id INTEGER PRIMARY KEY)"));
+    assert(sql.exec("CREATE TABLE reverse_nested_b(id INTEGER PRIMARY KEY)"));
+    assert(sql.exec("CREATE TABLE reverse_nested_c(cid INTEGER PRIMARY KEY,a INTEGER,b INTEGER)"));
+    assert(sql.exec("CREATE TABLE reverse_nested_d(id INTEGER PRIMARY KEY,c INTEGER,marker TEXT)"));
+    assert(sql.exec("INSERT INTO reverse_nested_a VALUES(1),(2)"));
+    assert(sql.exec("INSERT INTO reverse_nested_b VALUES(10),(20)"));
+    assert(sql.exec("INSERT INTO reverse_nested_c VALUES(100,1,10),(101,9,10),(102,2,99),(103,NULL,NULL)"));
+    assert(sql.exec("INSERT INTO reverse_nested_d VALUES(1,100,'one'),(2,100,'two'),(3,102,'three')"));sql.finish();
+    const QString name="Native calculated nested right pair";
+    const QString original="SELECT reverse_nested_c.cid,reverse_nested_a.id AS aid,reverse_nested_b.id AS bid,reverse_nested_d.marker,IIf([reverse_nested_b].[id] Is Null,'missing','present') AS presence FROM (reverse_nested_a RIGHT JOIN (reverse_nested_b RIGHT JOIN reverse_nested_c ON reverse_nested_b.id=reverse_nested_c.b) ON reverse_nested_a.id=reverse_nested_c.a) INNER JOIN reverse_nested_d ON reverse_nested_c.cid=reverse_nested_d.c ORDER BY reverse_nested_c.cid,reverse_nested_d.marker;";
+    const auto recovered=nativeQueryDesignFromSql(db,original);assert(recovered);
+    const auto joins=recovered->state.value("joins").toArray();assert(recovered->state.value("table").toString()=="reverse_nested_c"&&joins.size()==3);
+    assert(joins[0].toObject().value("table").toString()=="reverse_nested_b"&&joins[0].toObject().value("kind").toString()=="LEFT"&&joins[1].toObject().value("table").toString()=="reverse_nested_a"&&joins[1].toObject().value("kind").toString()=="LEFT"&&joins[2].toObject().value("kind").toString()=="INNER");
+    const auto before=executeAccessQueryPlan(db,compileAccessQuery(original),{}),after=executeAccessQueryPlan(db,compileAccessQuery(recovered->sql),{});
+    assert(before.columns==after.columns&&before.columnTypes==after.columnTypes&&before.rows==after.rows&&after.rows.size()==3);
+    assert(after.rows[0][0].toInt()==100&&after.rows[1][0].toInt()==100&&after.rows[0][4].toString()=="present"&&after.rows[2][0].toInt()==102&&after.rows[2][2].isNull()&&after.rows[2][4].toString()=="missing");
+    assert(!nativeQueryDesignFromSql(db,"SELECT TOP 1 reverse_nested_c.cid FROM reverse_nested_a RIGHT JOIN (reverse_nested_b RIGHT JOIN reverse_nested_c ON reverse_nested_b.id=reverse_nested_c.b) ON reverse_nested_a.id=reverse_nested_c.a"));
+    QTimer::singleShot(0,&window,[&]{
+        auto* editor=qobject_cast<QDialog*>(QApplication::activeModalWidget());assert(editor&&editor->objectName()=="native-query-designer");
+        editor->findChild<QLineEdit*>("native-query-name")->setText(name);auto* source=editor->findChild<QPlainTextEdit*>("native-query-sql");source->setPlainText(original);
+        const auto open=[&](bool modify){
+            QTimer::singleShot(0,editor,[&,modify]{
+                auto* dialog=qobject_cast<QDialog*>(QApplication::activeModalWidget());assert(dialog&&dialog->objectName()=="native-query-builder");
+                auto* grid=dialog->findChild<QTableWidget*>("native-query-builder-fields");assert(grid&&grid->rowCount()==9&&grid->item(0,1)->text()=="reverse_nested_c.cid");
+                assert(dialog->findChild<QComboBox*>("native-query-builder-source")->currentText()=="reverse_nested_c");
+                if(modify)grid->item(0,4)->setText(">= 102");
+                auto* apply=dialog->findChild<QPushButton*>("native-query-builder-apply");assert(apply&&apply->isEnabled());apply->click();
+            });editor->findChild<QPushButton*>("native-query-design")->click();
+        };
+        open(false);assert(source->toPlainText()==original);open(true);assert(source->toPlainText()!=original);
+        auto changed=executeAccessQueryPlan(db,compileAccessQuery(source->toPlainText()),{});assert(changed.rows.size()==1&&changed.rows[0][0].toInt()==102&&changed.rows[0][2].isNull()&&changed.rows[0][4].toString()=="missing");
+        editor->findChild<QPushButton*>("native-query-run")->click();auto* grid=editor->findChild<QTableView*>();assert(grid&&grid->model()->rowCount()==1&&grid->model()->index(0,4).data().toString()=="missing");
+        editor->findChild<QPushButton*>("native-query-save")->click();
+    });action(window,"+ Abfrage")->trigger();
+    const auto revision=findNativeDocument(db,"query",name);assert(revision&&QJsonDocument::fromJson(revision->definition.toUtf8()).object().value("visual_query").toObject().value("design").toObject().value("table").toString()=="reverse_nested_c");
+    assert(window.deleteDatabaseObject(1,name).value("error").toInt()==0);assert(sql.exec("DROP TABLE reverse_nested_a"));assert(sql.exec("DROP TABLE reverse_nested_b"));assert(sql.exec("DROP TABLE reverse_nested_c"));assert(sql.exec("DROP TABLE reverse_nested_d"));
+}
+
 void testNativeProjectGuiExtensions(MainWindow& window,QSqlDatabase db,const std::function<void(const char*)>& phase) {
     testNativeFocusedRequery(window,db);
     testNativeDataFieldFocus(window,db);
@@ -4352,6 +4393,7 @@ void testNativeProjectGuiExtensions(MainWindow& window,QSqlDatabase db,const std
     testNativeQueryDirectFormValuesReverse(window,db);phase("native direct form control SQL reverse");
     testNativeQueryRepeatedFieldsReverse(window,db);phase("native repeated physical field reverse");
     testNativeGroupedPhysicalExpressionReverse(window,db);phase("native grouped physical expression reverse");
+    testNativeCalculatedNestedRightRootReverse(window,db);phase("native calculated nested right root reverse");
     testNativePhysicalDefaultKeys(window,db);
     testNativeActivePhysicalDefaultKeys(window,db);
     testNativeJoinedQueryDatasheet(window,db);phase("native joined query editable datasheet");

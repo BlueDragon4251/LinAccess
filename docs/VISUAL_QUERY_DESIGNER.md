@@ -820,3 +820,21 @@ source tables confirms the expected counts, and the original/reconstructed
 typed row multisets agree. The original source data and query definitions
 remain unchanged. This validates the open-item selection query, not the
 subsequent settlement or invoice printing workflow.
+
+## Nested RIGHT leaf with an initial RIGHT pair
+
+When an already reversed right-nested leaf still begins with a simple
+unaliased physical RIGHT pair, the reverse designer swaps that initial pair
+to LEFT without reassociating any subsequent join. The existing physical
+integer-equijoin proof and exclusions for order-sensitive aggregates, TOP,
+wildcards and DISTINCTROW still apply. Ordinary two-table RIGHT designs are
+unchanged.
+
+The actual calculation and dialog test compares nested RIGHT and canonical
+LEFT results including duplicate detail rows and an unmatched lookup,
+edits a criterion and saves the real design. The pinned Kassa comparison
+now also recovers qryRechnungenSearchPrint: 78 of 98 original artifacts
+accepted, 70 exact typed row multiset matches (236,310 rows), eight matched
+missing-context errors, zero mismatches. The recovered original receipt
+search adds 14,131 rows to the differential proof; this does not establish
+receipt output or daily-close success.
