@@ -2232,23 +2232,32 @@ End)REPORT";
     const QByteArray code=R"VBA(Option Explicit
 Private Sub VisibilityHeader_Format(Cancel As Integer, FormatCount As Integer)
 Me!HeaderSource.Visible=(Me!grp="B")
+If Me!HeaderSource.Visible<>(Me!grp="B") Then Cancel=True
 End Sub
 Private Sub VisibilityHeader_Print(Cancel As Integer, PrintCount As Integer)
 Me!HeaderMirror.IsVisible=Me!HeaderSource.IsVisible
+If Me!HeaderSource.Visible<>Me!HeaderSource.IsVisible Then Cancel=True
+If Not Me!HeaderMirror.Visible Then Cancel=True
 If Me!HeaderMirror.IsVisible And Me!grp="A" Then Cancel=True
 End Sub
 Private Sub VisibilityDetail_Format(Cancel As Integer, FormatCount As Integer)
 Me!DetailSource.Visible=(Me!grp="A")
+If Me!DetailSource.Visible<>(Me!grp="A") Then Cancel=True
 End Sub
 Private Sub VisibilityDetail_Print(Cancel As Integer, PrintCount As Integer)
 Me!DetailMirror.IsVisible=Me!DetailSource.IsVisible
+If Me!DetailSource.Visible<>Me!DetailSource.IsVisible Then Cancel=True
+If Not Me!DetailMirror.Visible Then Cancel=True
 If Me!DetailMirror.IsVisible And Me!grp="B" Then Cancel=True
 End Sub
 Private Sub VisibilityFooter_Format(Cancel As Integer, FormatCount As Integer)
 Me!FooterSource.Visible=(Me!grp="A")
+If Me!FooterSource.Visible<>(Me!grp="A") Then Cancel=True
 End Sub
 Private Sub VisibilityFooter_Print(Cancel As Integer, PrintCount As Integer)
 Me!FooterMirror.IsVisible=Me!FooterSource.IsVisible
+If Me!FooterSource.Visible<>Me!FooterSource.IsVisible Then Cancel=True
+If Not Me!FooterMirror.Visible Then Cancel=True
 If Me!FooterMirror.IsVisible And Me!grp="B" Then Cancel=True
 End Sub
 )VBA";
@@ -2265,6 +2274,8 @@ End Sub
     }
     auto cross=code;cross.replace("Me!HeaderMirror.IsVisible=", "Me!FooterMirror.IsVisible=");
     AccessFormPreview crossRefused("Grouped cross-band IsVisible write refusal",source,cross,database,&window);assert(!crossRefused.exportReportPdf(output.filePath("cross.pdf"))&&crossRefused.close());
+    auto crossPropertyRead=code;crossPropertyRead.replace("Me!HeaderSource.Visible<>Me!HeaderSource.IsVisible","Me!FooterSource.Visible<>Me!HeaderSource.IsVisible");
+    AccessFormPreview refusedProperty("Grouped cross-band Visible read refusal",source,crossPropertyRead,database,&window);assert(!refusedProperty.exportReportPdf(output.filePath("cross-visible-read.pdf"))&&refusedProperty.close());
     auto overlap=code;overlap.replace("Me!HeaderMirror.IsVisible=", "Me!HeaderSource.IsVisible=");
     AccessFormPreview overlapRefused("Grouped overlapping visibility refusal",source,overlap,database,&window);assert(!overlapRefused.exportReportPdf(output.filePath("overlap.pdf"))&&overlapRefused.close());
     assert(sql.exec("SELECT count(*) FROM group_print_visible_rows")&&sql.next()&&sql.value(0).toInt()==4);sql.finish();

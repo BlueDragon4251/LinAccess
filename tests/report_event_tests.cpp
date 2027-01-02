@@ -1051,14 +1051,26 @@ Me!header_marker.FontName = "DejaVu Sans"
 Me!header_marker.FontSize = IIf(Me!grp = "A", 18, 8)
 Me!header_marker.FontWeight = 400
 Me!header_marker.FontBold = (Me!grp = "A")
-Me!HeaderStyle.FontSize = IIf(Me!grp = "B", 16, 8)
+Me!HeaderStyle.FontSize = IIf(Me!grp = "B", Me!HeaderStyle.FontSize * 2, Me!HeaderStyle.FontSize)
 If Me!header_marker <> header_marker Then Cancel = True
+If Me!header_marker.FontName <> "DejaVu Sans" Then Cancel = True
+If Me!header_marker.FontSize <> IIf(Me!grp = "A", 18, 8) Then Cancel = True
+If Me!header_marker.FontWeight <> IIf(Me!grp = "A", 700, 400) Then Cancel = True
+If Me!header_marker.FontBold <> (Me!grp = "A") Then Cancel = True
+If Me!HeaderStyle.FontSize <> IIf(Me!grp = "B", 16, 8) Then Cancel = True
 End Sub
 Private Sub CustomerDetail_Print(Cancel As Integer, PrintCount As Integer)
-Me!row_marker.FontSize = IIf(Me!row_marker = "GROUP_B_LAST", 16, 8)
+If Me!row_marker = "GROUP_B_LAST" Then
+Me!row_marker.FontSize = 16
+Else
+Me!row_marker.FontSize = 8
+End If
 Me!row_marker.FontItalic = (Me!row_marker = "GROUP_B_LAST")
 Me!row_marker.FontUnderline = (Me!row_marker = "GROUP_B_LAST")
 If Me!row_marker <> row_marker Then Cancel = True
+If Me!row_marker.FontSize <> IIf(Me!row_marker = "GROUP_B_LAST", 16, 8) Then Cancel = True
+If Me!row_marker.FontItalic <> (Me!row_marker = "GROUP_B_LAST") Then Cancel = True
+If Me!row_marker.FontUnderline <> (Me!row_marker = "GROUP_B_LAST") Then Cancel = True
 End Sub
 Private Sub CustomerFooter_Print(Cancel As Integer, PrintCount As Integer)
 Me!footer_marker.FontSize = IIf(Me!grp = "B", 18, 8)
@@ -1100,6 +1112,8 @@ End Sub
         }
         assert(groupedFontReport.exportReportPdf(output.filePath("group-font-repeat.pdf")));unchangedFonts();
         auto crossBandFont=groupedFontCode;crossBandFont.replace("Me!header_marker.FontName","Me!footer_marker.FontName");refused(groupedFontLayout,crossBandFont);
+        auto crossBandFontRead=groupedFontCode;crossBandFontRead.replace("Me!HeaderStyle.FontSize * 2","Me!footer_marker.FontSize * 2");refused(groupedFontLayout,crossBandFontRead);
+        auto incompleteFont=groupedFontCode;incompleteFont.replace("Else\nMe!row_marker.FontSize = 8\nEnd If","End If");refused(groupedFontLayout,incompleteFont);
         auto invalidGroupedFont=groupedFontCode;invalidGroupedFont.replace("IIf(Me!grp = \"A\", 18, 8)","IIf(Me!grp = \"A\", 0, 8)");refused(groupedFontLayout,invalidGroupedFont);
         assert(query.exec("SELECT count(*) FROM native_group_print")&&query.next()&&query.value(0).toInt()==4);query.finish();
         assert(groupedFontReport.close()&&groupedFontNormal.close());
@@ -1362,6 +1376,7 @@ Me!Companion.Visible = True
 Else
 Me!Companion.Visible = False
 End If
+If Me!Companion.Visible <> (Me!RowMarker = "VIS_R2" Or Me!RowMarker = "VIS_R4") Then Cancel = True
 End Sub
 )VBA");
         auto visibilityPrint=visibilityLayout;visibilityPrint.replace("Name =\"SalesDetail\"","Name =\"SalesDetail\"\nOnPrint =\"[Event Procedure]\"");
@@ -1373,6 +1388,9 @@ Me!Companion.Visible = True
 Else
 Me!Companion.Visible = False
 End If
+If Not Me!CategoryName.Visible Then Cancel = True
+If Me!Companion.Visible <> Me!CategoryName.IsVisible Then Cancel = True
+If Me!Companion.IsVisible <> Me!CategoryName.IsVisible Then Cancel = True
 End Sub
 )VBA");
         AccessFormPreview visibleBaseline("Visibility baseline",visibilityLayout,{},db);
